@@ -287,7 +287,10 @@ fn load_plugin_dir(dir: &Path) -> Result<Plugin> {
 fn report_gate(plugin: &Plugin) {
     let name = &plugin.manifest.name;
     let mut deps = BTreeSet::new();
-    plugin.manifest.predicates.collect_dep_names(&mut deps);
+    plugin
+        .manifest
+        .predicates
+        .collect_dep_names(crate::pm::CARGO_PM, &mut deps);
     let deps: Vec<String> = deps.iter().map(|dep| format!("`{dep}`")).collect();
     if deps.is_empty() {
         info(format!(
