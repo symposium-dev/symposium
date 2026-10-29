@@ -56,17 +56,15 @@ async fn use_in(
 
     // `disable` outranks every way of enabling a plugin, `use` included, so
     // recording an entry here would report success and then install nothing.
-    // Re-enabling is dropping the `disable` entry first with `use --remove`,
-    // a deliberate step rather than something `use` undoes on the user's behalf.
-    if sym.config.plugins.is_disabled(pms, &found).await {
-        if sym.config.plugins.disable.iter().any(|entry| entry == "*") {
-            bail!(
-                "`{name}` is disabled by `\"*\"` in `[plugins] disable`; remove that entry to enable it"
-            );
-        }
-        bail!(
-            "`{name}` is disabled in `[plugins] disable`; `symposium use {name} --remove` drops that entry"
-        );
+    // Re-enabling is dropping the `disable` entry, which is a deliberate edit
+    // rather than something `use` undoes on the user's behalf.
+    let resolve = crate::discovery::Names::new(&registry.plugins, deps.dep_ids().await, pms);
+    let mut spellings = resolve.spellings(&sym.config.plugins).await;
+    resolve
+        .spell(&sym.config.plugins, &id, &mut spellings)
+        .await;
+    if sym.config.plugins.is_disabled(&id, &spellings) {
+        bail!("`{name}` is disabled in `[plugins] disable`; remove that entry to enable it again");
     }
 
     // A configured registry is a trust root: what it offers is already
@@ -104,13 +102,10 @@ async fn use_in(
         bail!("{e}; pass --global to enable `{name}` everywhere");
     }
 
-    let recorded = registry_plugin.map_or(&found.name, |p| &p.manifest.name);
+    let plugin = crate::config::PluginRef::new(&id.pm, &id.name);
     let entry = match &workspace_root {
-        _ if global => UseEntry::Global(recorded.clone()),
-        Some(root) => UseEntry::Workspace {
-            name: recorded.clone(),
-            workspace: root.clone(),
-        },
+        _ if global => UseEntry::global(plugin),
+        Some(root) => UseEntry::scoped(plugin, root.clone()),
         None => unreachable!("checked above"),
     };
 
@@ -307,11 +302,10 @@ async fn answer_names(pms: &PmRegistry, entry: &str, name: &str, answered: &[Pac
 }
 
 fn in_scope(entry: &UseEntry, global: bool, workspace_root: Option<&Path>) -> bool {
-    match entry {
-        UseEntry::Global(_) => global,
-        UseEntry::Workspace { .. } => {
-            !global && workspace_root.is_some_and(|root| entry.applies_in(root))
-        }
+    if entry.is_global() {
+        global
+    } else {
+        !global && workspace_root.is_some_and(|root| entry.applies_in(root))
     }
 }
 
