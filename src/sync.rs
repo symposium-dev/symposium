@@ -490,6 +490,7 @@ pub(crate) async fn sync_disabling(
     withdrawn_mcp_servers: &BTreeSet<String>,
 ) -> Result<Synced> {
     ensure_config_readable(sym)?;
+    sym.config.plugins.validate_disable_managers(ws.pms())?;
     let out = &Output::quiet();
     let loaded = ws.require_info().await?.clone();
     let project_root = loaded.root.clone();
