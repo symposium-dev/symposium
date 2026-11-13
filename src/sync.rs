@@ -1002,7 +1002,7 @@ pub(crate) async fn sync_user_plugins(
     )
     .await;
     let global = compile::global_plugins(sym, pms, &registry, &active, &mut ctx, update).await;
-    let for_user = compile::installed_for_user(sym, pms, &registry.plugins, &active).await;
+    let for_user = compile::installed_for_user(sym, pms, &registry.plugins, ctx.deps, &active).await;
     let mcp_servers = applicable_mcp_servers(sym, for_user, &mut ctx);
     let register_mcp = sym.config.hook_scope == crate::config::HookScope::Global;
 
