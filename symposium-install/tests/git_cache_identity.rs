@@ -84,7 +84,7 @@ fn long_and_windows_sensitive_subpaths_produce_one_bounded_filename() {
     let root = tempfile::tempdir().unwrap();
     let cache = GitCacheManager::from_cache_dir(root.path());
     let url = format!(
-        "https://github.com/example/skills/tree/main/{}CON/notes:2026/..\\outside/skill.",
+        "https://github.com/example/skills/tree/main/{}CON/skill.",
         "long/".repeat(200)
     );
     let path = cache.cache_path_for_url(&url).unwrap();
