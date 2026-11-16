@@ -178,7 +178,7 @@ args = ["--version"]   # optional default args
 | `git` | no | Install from this git repository (`cargo install --git`) instead of crates.io. Requires `executable` on the installation. |
 | `global` | no | `true` installs into the user's global cargo location instead of Symposium's cache (see below). Requires `executable` on the installation. |
 
-Symposium attempts `cargo binstall` first, falls back to `cargo install`, and caches the result under `~/.symposium/cache/binaries/<crate>/<version>/bin/` (passing `--root` so the install doesn't pollute `~/.cargo/bin`). The chosen `executable` resolves to `<cache>/bin/<executable>`. Hooks that depend on this installation get `<cache>/bin/` prepended to `$PATH`, so scripts can invoke the binary by name.
+Symposium attempts `cargo binstall` first, with its own fallback to building from source turned off, falls back to `cargo install` when `cargo-binstall` is not installed, finds no prebuilt binary for the platform, or fails, and caches the result under `~/.symposium/cache/binaries/<crate>/<version>/bin/` (passing `--root` so the install doesn't pollute `~/.cargo/bin`). The chosen `executable` resolves to `<cache>/bin/<executable>`. Hooks that depend on this installation get `<cache>/bin/` prepended to `$PATH`, so scripts can invoke the binary by name.
 
 To install from a git repo instead of crates.io, set `git`:
 
@@ -444,7 +444,7 @@ Not every agent delivers every event, and agents name them differently. See [Age
 
 - **Time limits**: a hook may run for 5 seconds, and all plugin hooks of one event for 8 seconds together. Preparing a hook's command, `install_commands` included, counts toward the 8 seconds. A hook that reaches its limit is killed together with the commands it started, and treated as if it had written nothing: the action is not blocked, and the next hook still runs. A hook is done when its process exits; background jobs it leaves running are not waited for.
 
-- **Installations that do not finish in time**: when acquiring an installation's `source` fails, or does not finish within the 8 seconds, Symposium remembers it, and later events skip the hooks that need that installation at once instead of attempting the install on every event. It is attempted again by the first hook event a day after the attempt that failed, when something outside a hook acquires it, such as a [subcommand](#subcommandname) that uses the same installation, or when its `source` fields or `executable` change. A `global = true` cargo source is not remembered this way.
+- **Installations that do not finish in time**: when acquiring an installation's `source` fails, or does not finish within the 8 seconds, Symposium remembers it, and later events skip the hooks that need that installation at once instead of attempting the install on every event. It is attempted again by [`symposium sync`](./symposium-sync.md) and [`symposium use`](./symposium-use.md), which install what hooks run with no time limit, by a [subcommand](#subcommandname) that uses the same installation, by the first hook event a day after the attempt that failed, or when its `source` fields or `executable` change. A `global = true` cargo source is not remembered this way.
 
 - **Stdout handling**: A `format = "symposium"` hook writes one of the [output objects](./hook-events.md#output-schemas) to stdout to contribute structured data back to the caller. Stdout that is not one of them, invalid JSON included, is ignored with a warning in the log. A hook with an agent `format` writes that agent's own output, read the way the agent reads it: on `SessionStart` and `UserPromptSubmit`, plain text from a `claude` or `codex` hook is context. Valid outputs are merged together across successful hooks; keys from later hooks overwrite earlier keys. The exception is `additionalContext` on `SessionStart`, `UserPromptSubmit` and `PostToolUse`: symposium's own context and every hook's are joined, in order, so none replaces another.
 
@@ -508,13 +508,15 @@ The argument is trimmed of leading/trailing whitespace before being passed. An e
 
 A custom predicate is a **boolean gate only**: it passes if the command exits 0. Its stdout does not affect the result; it may carry watch events that control [caching](#caching).
 
+When the command's installation has a [`source`](#installation-sources) that is not installed yet, `symposium sync` and `symposium use` install it before evaluating the predicate. The automatic sync a hook runs does not, since a hook cannot wait for a build: there the predicate evaluates as false until a manual sync installs its tool.
+
 ### Collisions
 
 If two plugins define the same predicate name, both definitions are skipped and a warning is emitted. Skills referencing the collided name evaluate as false.
 
 ### Caching
 
-Symposium caches a custom predicate's result on disk, per workspace (under `~/.symposium/cache/predicates/`), keyed by the call as written (`battery_pack(cli>=0.3)`). Later syncs reuse the cached result without spawning the command until one of the inputs the predicate reported changes. Within one run, the same call is spawned at most once.
+Symposium caches a custom predicate's result on disk, per workspace (under `~/.symposium/cache/predicates/`), keyed by the call as written (`battery_pack(cli>=0.3)`). Later syncs reuse the cached result without spawning the command until one of the inputs the predicate reported changes. Within one run, the same call is spawned at most once. A call whose command cannot run, because its tool is not installed or fails to start, evaluates as false and is not cached, so a later sync runs it once the tool is there.
 
 The predicate reports its inputs by printing watch events on stdout as JSON Lines, one object per line:
 

@@ -285,6 +285,22 @@ async fn query_crate_binaries(
     Ok((version, version_info.version.bin_names))
 }
 
+/// Why a cargo source was built from source rather than installed as a
+/// prebuilt binary.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceBuild {
+    /// `cargo-binstall` is not installed.
+    BinstallMissing,
+    /// `cargo binstall` found no prebuilt binary for this platform.
+    NoPrebuiltBinary,
+    /// `cargo binstall` failed for another reason, such as a network error.
+    BinstallFailed,
+}
+
+const BINSTALL_NO_FALLBACK_EXIT_CODE: i32 = 94;
+
 /// Install a crate using cargo binstall (fast) or cargo install (fallback).
 ///
 /// `cache_dir` is `Some` for scoped installs (passed via `--root`) and `None`
@@ -297,7 +313,7 @@ async fn install_cargo_crate(
     cache_dir: Option<PathBuf>,
     git: Option<String>,
     force: bool,
-) -> Result<()> {
+) -> Result<Option<SourceBuild>> {
     use std::fs;
 
     let cache_dir = cache_dir.as_deref();
@@ -317,7 +333,12 @@ async fn install_cargo_crate(
 
     // Try cargo binstall first (faster, uses prebuilt binaries).
     tracing::info!("Attempting cargo binstall for {}", crate_spec);
-    let mut binstall_args: Vec<&str> = vec!["binstall", "--no-confirm"];
+    let mut binstall_args: Vec<&str> = vec![
+        "binstall",
+        "--no-confirm",
+        "--disable-strategies",
+        "compile",
+    ];
     if force {
         binstall_args.push("--force");
     }
@@ -332,28 +353,39 @@ async fn install_cargo_crate(
     binstall_args.push(&crate_spec);
     let binstall_result = cargo_output(ctx, &binstall_args).await;
 
-    match binstall_result {
+    let source_build = match binstall_result {
         Ok(output) if output.status.success() => {
             match complete_cargo_install(cache_dir, binary_name.as_deref()) {
                 Ok(()) => {
                     tracing::info!("Successfully installed {} via cargo binstall", crate_spec);
-                    return Ok(());
+                    return Ok(None);
                 }
                 Err(error) => {
                     tracing::debug!(%error, "cargo binstall did not produce the expected binary");
+                    SourceBuild::NoPrebuiltBinary
                 }
             }
         }
         Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
             tracing::debug!(
-                "cargo binstall failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                "cargo binstall failed: {}{}",
+                String::from_utf8_lossy(&output.stdout),
+                stderr
             );
+            if stderr.contains("no such command: `binstall`") {
+                SourceBuild::BinstallMissing
+            } else if output.status.code() == Some(BINSTALL_NO_FALLBACK_EXIT_CODE) {
+                SourceBuild::NoPrebuiltBinary
+            } else {
+                SourceBuild::BinstallFailed
+            }
         }
         Err(e) => {
             tracing::debug!("cargo binstall not available: {}", e);
+            SourceBuild::BinstallMissing
         }
-    }
+    };
 
     tracing::info!("Falling back to cargo install for {}", crate_spec);
     let mut args: Vec<&str> = vec!["install"];
@@ -383,7 +415,7 @@ async fn install_cargo_crate(
 
     complete_cargo_install(cache_dir, binary_name.as_deref())?;
     tracing::info!("Successfully installed {} via cargo install", crate_spec);
-    Ok(())
+    Ok(Some(source_build))
 }
 
 /// Validate the replacement before discarding any older cached installation.
@@ -432,10 +464,15 @@ fn complete_cargo_install(cache_dir: Option<&Path>, binary_name: Option<&str>) -
     Ok(())
 }
 
+/// Only a release replaces the crate's other releases: a `git` source's install
+/// is keyed by a hash, so two sources of one crate never remove each other's.
 fn remove_older_cargo_versions(cache_dir: &Path) -> std::io::Result<()> {
-    let Some(parent) = cache_dir.parent() else {
+    let (Some(parent), Some(name)) = (cache_dir.parent(), cache_dir.file_name()) else {
         return Ok(());
     };
+    if !is_exact_version(&name.to_string_lossy()) {
+        return Ok(());
+    }
     remove_older_cargo_entries(cache_dir, std::fs::read_dir(parent)?);
     Ok(())
 }
@@ -453,7 +490,7 @@ fn remove_older_cargo_entries(
             }
         };
         let path = entry.path();
-        if path == cache_dir {
+        if path == cache_dir || !is_exact_version(&entry.file_name().to_string_lossy()) {
             continue;
         }
         match entry.file_type() {
@@ -544,6 +581,7 @@ struct AcquiredCargo {
     cache_dir: Option<PathBuf>,
     /// The resolved binary name, when known.
     resolved_executable: Option<String>,
+    built_from_source: Option<SourceBuild>,
 }
 
 /// Acquire a cargo installation: install if missing.
@@ -569,7 +607,7 @@ async fn acquire_cargo(
         let resolved = executable_hint
             .expect("validate_installation enforces `executable` for cargo + global")
             .to_string();
-        install_cargo_crate(
+        let built_from_source = install_cargo_crate(
             ctx,
             &cargo.crate_name,
             cargo.version.as_deref().unwrap_or(""),
@@ -582,6 +620,7 @@ async fn acquire_cargo(
         return Ok(AcquiredCargo {
             cache_dir: None,
             resolved_executable: Some(resolved),
+            built_from_source,
         });
     }
 
@@ -621,10 +660,11 @@ async fn acquire_cargo(
             (None, _) => false,
         };
 
+        let mut built_from_source = None;
         if !probe.exists() || matches!(update, UpdateLevel::Fetch) || sha_changed {
             // `--force` only needed to overwrite an existing install.
             let overwrite = probe.exists();
-            install_cargo_crate(
+            built_from_source = install_cargo_crate(
                 ctx,
                 &cargo.crate_name,
                 cargo.version.as_deref().unwrap_or(""),
@@ -646,13 +686,14 @@ async fn acquire_cargo(
         return Ok(AcquiredCargo {
             cache_dir: Some(cache_dir),
             resolved_executable: Some(resolved),
+            built_from_source,
         });
     }
 
     // Plain crates.io. Resolving the version means a crates.io query, so under
-    // `None` we serve the version recorded by the last freshness check instead
-    // — a dispatch never hits the network. `Check`/`Fetch` always re-resolve
-    // (picking up newly published versions) and refresh the pointer.
+    // `None` a cached source serves the version the last freshness check
+    // recorded; one with no usable pointer is still resolved and installed.
+    // `Check`/`Fetch` always re-resolve and refresh the pointer.
     let pinned = cargo.version.as_deref().map(exact_version).transpose()?;
     let pointer = crate_dir.join(CURRENT_VERSION_FILENAME);
     if matches!(update, UpdateLevel::None)
@@ -662,6 +703,7 @@ async fn acquire_cargo(
         return Ok(AcquiredCargo {
             cache_dir: Some(cache_dir),
             resolved_executable: resolved,
+            built_from_source: None,
         });
     }
 
@@ -690,8 +732,9 @@ async fn acquire_cargo(
     // reinstall of the same version.
     let force = matches!(update, UpdateLevel::Fetch);
     let already = probe_path.as_ref().is_some_and(|p| p.exists());
+    let mut built_from_source = None;
     if !already || force {
-        install_cargo_crate(
+        built_from_source = install_cargo_crate(
             ctx,
             &cargo.crate_name,
             &version,
@@ -713,6 +756,7 @@ async fn acquire_cargo(
     Ok(AcquiredCargo {
         cache_dir: Some(cache_dir),
         resolved_executable: resolved,
+        built_from_source,
     })
 }
 
@@ -816,6 +860,8 @@ pub struct AcquiredSource {
     /// Layout discriminator — cargo binaries live under `<base>/bin/`,
     /// github paths live under `<base>/` directly.
     pub kind: AcquiredKind,
+    /// Why this acquisition built a cargo source from source, when it did.
+    pub built_from_source: Option<SourceBuild>,
 }
 
 /// How an [`AcquiredSource`] was obtained.
@@ -888,12 +934,14 @@ pub async fn acquire_source(
                 base: acquired.cache_dir,
                 resolved_executable: acquired.resolved_executable,
                 kind: AcquiredKind::Cargo,
+                built_from_source: acquired.built_from_source,
             })
         }
         Source::Github(g) => Ok(AcquiredSource {
             base: Some(acquire_github(ctx, g, update).await?),
             resolved_executable: None,
             kind: AcquiredKind::Github,
+            built_from_source: None,
         }),
     }
 }
@@ -905,7 +953,7 @@ pub async fn acquire_source(
 ///
 /// This is for the once-per-session `SessionStart` warm-up, which should keep
 /// already-installed tools current but must not eagerly install a tool a hook
-/// may never use — that install happens lazily on first dispatch.
+/// may never use.
 pub async fn refresh_source_if_present(
     ctx: &InstallContext,
     source: &Source,
@@ -951,6 +999,17 @@ fn source_is_cached(ctx: &InstallContext, source: &Source, executable_hint: Opti
             .cache_path_for_url(&g.url)
             .is_some_and(|p| p.exists()),
     }
+}
+
+/// Whether `source` belongs in this cache and is not there yet. Always false
+/// for a `global` cargo source, which is installed outside it.
+pub fn source_is_missing(
+    ctx: &InstallContext,
+    source: &Source,
+    executable_hint: Option<&str>,
+) -> bool {
+    !matches!(source, Source::Cargo(cargo) if cargo.global)
+        && !source_is_cached(ctx, source, executable_hint)
 }
 
 /// Whether acquiring `source` failed within the last day and it is still not
@@ -1459,6 +1518,58 @@ mod tests {
         }
 
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cargo_install_replaces_older_releases_and_keeps_other_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let cargo = root.join("cargo");
+        std::fs::write(
+            &cargo,
+            "#!/bin/sh\n\
+             [ \"$1\" = install ] || exit 1\n\
+             while [ \"$#\" -gt 0 ]; do\n\
+               if [ \"$1\" = --root ]; then shift; mkdir -p \"$1/bin\" && : > \"$1/bin/tool\"; fi\n\
+               shift\n\
+             done\n",
+        )
+        .unwrap();
+        make_executable(&cargo).unwrap();
+        let ctx = InstallContext::new(root.join("cache")).with_cargo_bin(cargo);
+        let crate_dir = ctx.cache_dir().join("binaries").join("tool");
+        let from_git = crate_dir.join(git_cache_version("https://example.com/o/r", None));
+        let older = crate_dir.join("1.0.0");
+        for dir in [&from_git, &older] {
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+        }
+        let install = |version: &'static str, git: Option<&'static str>| {
+            let cache_dir = match git {
+                Some(url) => crate_dir.join(git_cache_version(url, None)),
+                None => crate_dir.join(version),
+            };
+            install_cargo_crate(
+                &ctx,
+                "tool",
+                version,
+                Some("tool".to_string()),
+                Some(cache_dir),
+                git.map(str::to_string),
+                false,
+            )
+        };
+
+        install("1.1.0", None).await.unwrap();
+        assert!(crate_dir.join("1.1.0/bin/tool").is_file());
+        assert!(!older.exists());
+        assert!(from_git.exists());
+
+        install("", Some("https://example.com/o/fork"))
+            .await
+            .unwrap();
+        assert!(crate_dir.join("1.1.0/bin/tool").is_file());
+        assert!(from_git.exists());
     }
 
     #[test]
