@@ -1,0 +1,16 @@
+name = "tool-gated"
+predicates = ["tool_ready(x)"]
+
+[[installations]]
+name = "checker"
+source = "cargo"
+crate = "tool-checker"
+git = "file:///tool-checker-is-never-cloned"
+executable = "helper-kit-hooks"
+
+[[predicate]]
+name = "tool_ready"
+command = "checker"
+
+[[skills]]
+source.path = "skills"

@@ -1,0 +1,10 @@
+hook-scope = "project"
+auto-sync = false
+auto-update = "off"
+
+[[agent]]
+name = "codex"
+
+[defaults]
+symposium-recommendations = false
+user-plugins = true

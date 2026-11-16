@@ -207,7 +207,9 @@ impl<'a> PredicateContext<'a> {
             return passed;
         }
 
-        let result = run_custom_predicate(&self.custom_entries, name, arg);
+        let Some(result) = run_custom_predicate(&self.custom_entries, name, arg) else {
+            return false;
+        };
         let passed = result.passed;
 
         if let Some(cache_arc) = self.disk_cache.as_mut() {
@@ -330,18 +332,17 @@ pub struct ResolvedPredicateEntry {
     pub args: Vec<String>,
 }
 
-/// Spawn a custom predicate command; it passes iff it exits 0.
+/// Spawn a custom predicate command; it passes iff it exits 0. `None` when it
+/// could not run, a result that must not be cached: its tool may be installed
+/// by the next sync.
 fn run_custom_predicate(
     entries: &std::collections::HashMap<String, ResolvedPredicateEntry>,
     name: &str,
     arg: &str,
-) -> CustomPredicateResult {
+) -> Option<CustomPredicateResult> {
     let Some(entry) = entries.get(name) else {
         tracing::warn!(predicate = name, "custom predicate not found in registry");
-        return CustomPredicateResult {
-            passed: false,
-            events: Vec::new(),
-        };
+        return None;
     };
 
     let mut full_args: Vec<&str> = entry.args.iter().map(|s| s.as_str()).collect();
@@ -365,10 +366,10 @@ fn run_custom_predicate(
                 );
             }
             let events = parse_predicate_events(name, &output.stdout);
-            CustomPredicateResult {
+            Some(CustomPredicateResult {
                 passed: output.status.success(),
                 events,
-            }
+            })
         }
         Err(e) => {
             tracing::warn!(
@@ -376,10 +377,7 @@ fn run_custom_predicate(
                 error = %e,
                 "failed to spawn custom predicate"
             );
-            CustomPredicateResult {
-                passed: false,
-                events: Vec::new(),
-            }
+            None
         }
     }
 }
