@@ -214,7 +214,8 @@ async fn chained_dependencies(
     let pms = ws.pms();
     let woken = used_plugins(sym, pms, &registry.plugins, workspace_root).await;
     let custom =
-        crate::sync::resolve_custom_predicate_entries(sym, registry, UpdateLevel::None).await;
+        crate::sync::resolve_custom_predicate_entries(sym, registry, UpdateLevel::None, false)
+            .await;
     let cache =
         crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), workspace_root);
     let mut ctx = PredicateContext::with_custom_predicates(ws.dep_ids().await, custom)
