@@ -69,12 +69,12 @@ async fn failed_replacement_preserves_the_working_cached_binary() {
 }
 
 #[tokio::test]
-async fn successful_binstall_removes_the_older_cached_version() {
+async fn successful_binstall_keeps_the_other_git_install() {
     assert_successful_replacement(Installer::Binstall).await;
 }
 
 #[tokio::test]
-async fn successful_cargo_fallback_removes_the_older_cached_version() {
+async fn successful_cargo_fallback_keeps_the_other_git_install() {
     assert_successful_replacement(Installer::Cargo).await;
 }
 
@@ -87,8 +87,8 @@ async fn assert_successful_replacement(installer: Installer) {
 
     assert_eq!(run_cached_binary(&replacement), before);
     assert!(
-        !fixture.executable.exists(),
-        "successful replacement must clean up the old version"
+        fixture.executable.is_file(),
+        "a git install must keep the crate's other installs"
     );
     let expected = installer.expected_attempts();
     assert_eq!(fixture.install_attempts(), expected);
@@ -124,27 +124,26 @@ async fn successful_exit_without_a_binary_preserves_the_older_cached_version() {
 }
 
 #[cfg(windows)]
-#[tokio::test]
-async fn locked_old_binary_does_not_reject_a_successful_replacement() {
+#[test]
+fn locked_old_release_does_not_reject_a_successful_replacement() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let fixture = CachedInstallation::new();
-    let before = run_cached_binary(&fixture.acquire("1.0.0").await.unwrap());
-    fixture.installer_succeeds_on(Installer::Binstall);
+    let old = fixture.release("1.0.0", TOOL);
+    let replacement = fixture.release("2.0.0", TOOL);
     let _locked = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(&fixture.executable)
+        .open(&old)
         .unwrap();
 
-    let replacement = fixture.acquire("2.0.0").await.unwrap();
+    complete_cargo_install(Some(&fixture.release_dir("2.0.0")), Some(TOOL)).unwrap();
 
-    assert_eq!(run_cached_binary(&replacement), before);
+    assert!(replacement.is_file());
     assert!(
-        fixture.executable.exists(),
+        old.exists(),
         "locked old binary must be left for later cleanup"
     );
-    assert_eq!(fixture.install_attempts(), ["binstall"]);
 }
 
 #[cfg(windows)]
@@ -153,16 +152,17 @@ fn cleanup_continues_after_a_locked_version() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let fixture = CachedInstallation::new();
-    let locked_cache = fixture.cache_dir("1.0.0");
-    let removable_cache = fixture.cache_dir("0.5.0");
-    let current_cache = fixture.cache_dir("2.0.0");
+    let locked = fixture.release("1.0.0", TOOL);
+    let locked_cache = fixture.release_dir("1.0.0");
+    let removable_cache = fixture.release_dir("0.5.0");
+    let current_cache = fixture.release_dir("2.0.0");
     std::fs::create_dir_all(&removable_cache).unwrap();
     std::fs::write(removable_cache.join("old-artifact"), "").unwrap();
     std::fs::create_dir_all(&current_cache).unwrap();
     let _locked = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
-        .open(&fixture.executable)
+        .open(&locked)
         .unwrap();
     let mut entries = std::fs::read_dir(current_cache.parent().unwrap())
         .unwrap()
@@ -173,7 +173,7 @@ fn cleanup_continues_after_a_locked_version() {
 
     crate::remove_older_cargo_entries(&current_cache, entries.into_iter().map(Ok));
 
-    assert!(fixture.executable.is_file(), "locked binary must remain");
+    assert!(locked.is_file(), "locked binary must remain");
     assert!(
         !removable_cache.exists(),
         "a locked entry must not stop later cleanup"
@@ -185,36 +185,37 @@ fn cleanup_continues_after_a_locked_version() {
 }
 
 #[test]
-fn unnamed_install_with_an_empty_bin_preserves_the_previous_cache() {
+fn unnamed_install_with_an_empty_bin_preserves_the_previous_release() {
     let fixture = CachedInstallation::new();
-    let replacement = fixture.cache_dir("2.0.0");
+    let old = fixture.release("1.0.0", TOOL);
+    let replacement = fixture.release_dir("2.0.0");
     std::fs::create_dir_all(replacement.join("bin")).unwrap();
 
     let error = complete_cargo_install(Some(&replacement), None).unwrap_err();
 
     assert!(error.to_string().contains("did not produce any binaries"));
     assert!(
-        fixture.executable.is_file(),
+        old.is_file(),
         "validation failure must preserve the old binary"
     );
 }
 
 #[test]
-fn unnamed_install_with_a_binary_cleans_up_the_previous_cache() {
+fn unnamed_install_with_a_binary_removes_only_the_previous_release() {
     let fixture = CachedInstallation::new();
-    let replacement = fixture.cache_dir("2.0.0");
-    std::fs::create_dir_all(replacement.join("bin")).unwrap();
-    let binary = replacement
-        .join("bin")
-        .join(platform_binary_exe("another-tool"));
-    std::fs::copy(&fixture.executable, &binary).unwrap();
+    let old = fixture.release("1.0.0", TOOL);
+    let binary = fixture.release("2.0.0", "another-tool");
 
-    complete_cargo_install(Some(&replacement), None).unwrap();
+    complete_cargo_install(Some(&fixture.release_dir("2.0.0")), None).unwrap();
 
     assert!(binary.is_file());
     assert!(
-        !fixture.executable.exists(),
-        "validated installation must clean up the old version"
+        !old.exists(),
+        "validated installation must clean up the old release"
+    );
+    assert!(
+        fixture.executable.is_file(),
+        "a release must keep the crate's git installs"
     );
 }
 
@@ -289,13 +290,18 @@ impl CachedInstallation {
         std::fs::write(self.root.path().join("succeed-on"), installer.command()).unwrap();
     }
 
-    fn cache_dir(&self, version: &str) -> PathBuf {
-        get_binary_cache_dir(
-            &self.context,
-            TOOL,
-            &git_cache_version(&self.git_url, Some(version)),
-        )
-        .unwrap()
+    fn release_dir(&self, version: &str) -> PathBuf {
+        get_binary_cache_dir(&self.context, TOOL, version).unwrap()
+    }
+
+    fn release(&self, version: &str, binary: &str) -> PathBuf {
+        let bin = self
+            .release_dir(version)
+            .join("bin")
+            .join(platform_binary_exe(binary));
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        std::fs::copy(&self.executable, &bin).unwrap();
+        bin
     }
 }
 
