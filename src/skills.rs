@@ -198,7 +198,7 @@ pub(crate) fn skills_on_disk(sym: &Symposium, plugins: &[Plugin]) -> Vec<(String
                 PluginSource::Git(url) => git_cache.cache_path_for_url(url),
             };
             let Some(dir) = dir else { continue };
-            for skill in discover_skills(&dir, group.workspace_member, &group.predicates)
+            for skill in discover_skills(&dir, group.workspace_member)
                 .into_iter()
                 .flatten()
             {
@@ -330,7 +330,7 @@ fn collect_skills_from_dirs(
 ) -> Vec<(Skill, String)> {
     let mut skills = Vec::new();
     for entry in resolved {
-        let discovered = discover_skills(&entry.dir, group.workspace_member, &group.predicates);
+        let discovered = discover_skills(&entry.dir, group.workspace_member);
         tracing::debug!(
             report = %crate::report::ReportEvent::SkillSourceSearched {
                 plugin: entry.plugin_label.clone(),
@@ -387,12 +387,8 @@ async fn fetch_git_skill_source(
 ///
 /// Recursively searches for `SKILL.md` files, then prunes nested candidates
 /// (if `A/SKILL.md` exists, `A/B/SKILL.md` is excluded — skills don't nest).
-pub(crate) fn discover_skills(
-    skills_dir: &Path,
-    workspace_member: bool,
-    group_predicates: &PredicateSet,
-) -> Vec<Result<Skill>> {
-    discover_skill_files(skills_dir, workspace_member, group_predicates)
+pub(crate) fn discover_skills(skills_dir: &Path, workspace_member: bool) -> Vec<Result<Skill>> {
+    discover_skill_files(skills_dir, workspace_member)
         .into_iter()
         .map(|(_, skill)| skill)
         .collect()
@@ -401,7 +397,6 @@ pub(crate) fn discover_skills(
 pub(crate) fn discover_skill_files(
     skills_dir: &Path,
     workspace_member: bool,
-    group_predicates: &PredicateSet,
 ) -> Vec<(PathBuf, Result<Skill>)> {
     if !skills_dir.is_dir() {
         return Vec::new();
@@ -415,8 +410,8 @@ pub(crate) fn discover_skill_files(
     skill_files
         .into_iter()
         .map(|skill_md| {
-            let skill = load_skill(&skill_md, workspace_member, group_predicates)
-                .with_context(|| display_path(&skill_md));
+            let skill =
+                load_skill(&skill_md, workspace_member).with_context(|| display_path(&skill_md));
             (skill_md, skill)
         })
         .collect()
@@ -519,19 +514,14 @@ pub(crate) fn standalone_skill_meta(skill_md: &Path) -> Result<(Option<String>, 
 
 /// Load a single skill from a SKILL.md file.
 ///
-/// A skill should have `depends-on` at either the skill level or
-/// the group level (or both). If neither provides it, a warning is logged
-/// but loading succeeds (the skill simply won't match any dependency query).
+/// A skill with no predicates of its own inherits its plugin and group gates.
+/// Those gates are evaluated during collection.
 ///
 /// Workspace-member groups load leniently: the frontmatter (and its `name`
 /// and `description` fields) is optional — `name` falls back to the skill
 /// directory's name. Workspace skills are the maintainers' own informal
 /// notes; the agentskills.io contract applies to published skills.
-fn load_skill(
-    skill_md_path: &Path,
-    workspace_member: bool,
-    group_predicates: &PredicateSet,
-) -> Result<Skill> {
+fn load_skill(skill_md_path: &Path, workspace_member: bool) -> Result<Skill> {
     let content = std::fs::read_to_string(skill_md_path).context("failed to read")?;
 
     let fm = if workspace_member && !content.trim_start().starts_with("---") {
@@ -593,16 +583,6 @@ fn load_skill(
     // the frontmatter `predicates` (function-call syntax) into one set, ANDed
     // with the plugin- and group-level sets at match time.
     let predicates = frontmatter_predicates(fm.depends_on.as_deref(), fm.predicates.as_deref())?;
-
-    // Warn if no dependency is referenced at either level — the skill won't
-    // match any dependency query, but we don't fail so a misconfigured plugin
-    // can't bring down the tool.
-    if !predicates.mentions_dep() && !group_predicates.mentions_dep() {
-        tracing::warn!(
-            skill = %name,
-            "skill references no dependency in SKILL.md frontmatter or its plugin [[skills]] group"
-        );
-    }
 
     let skill = Skill {
         frontmatter,
@@ -951,7 +931,7 @@ mod tests {
         )
         .unwrap();
 
-        let skill = load_skill(&skill_md, false, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_md, false).unwrap();
 
         assert_eq!(skill.frontmatter.get("name").unwrap(), "test-skill");
         assert!(skill.predicates.references_dep("serde"));
@@ -975,62 +955,13 @@ mod tests {
         )
         .unwrap();
 
-        let skill = load_skill(&skill_md, false, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_md, false).unwrap();
         assert!(skill.predicates.references_dep("serde"));
         assert!(skill.predicates.references_dep("tokio"));
     }
 
     #[test]
-    fn load_skill_inherits_toml_defaults() {
-        let tmp = tempfile::tempdir().unwrap();
-        let skill_md = tmp.path().join("SKILL.md");
-        fs::write(
-            &skill_md,
-            indoc! {"
-                ---
-                name: inherited
-                description: Inherits crates from TOML
-                ---
-
-                Body.
-            "},
-        )
-        .unwrap();
-
-        let skill = load_skill(&skill_md, false, &pred_set("tokio")).unwrap();
-
-        // Skill has no crates in frontmatter, so it's empty at skill level.
-        // The plugin default provides the crates scope.
-        assert!(skill.predicates.is_empty());
-    }
-
-    #[test]
-    fn load_skill_frontmatter_specializes_defaults() {
-        let tmp = tempfile::tempdir().unwrap();
-        let skill_md = tmp.path().join("SKILL.md");
-        fs::write(
-            &skill_md,
-            indoc! {"
-                ---
-                name: override
-                description: Override skill
-                depends-on: serde
-                ---
-
-                Body.
-            "},
-        )
-        .unwrap();
-
-        let skill = load_skill(&skill_md, false, &pred_set("tokio")).unwrap();
-
-        // Skill-level crates specializes (ANDs with) plugin defaults
-        assert!(skill.predicates.references_dep("serde"));
-        assert!(!skill.predicates.references_dep("tokio"));
-    }
-
-    #[test]
-    fn load_skill_missing_crates_warns_but_succeeds() {
+    fn a_skill_can_leave_all_gating_to_the_plugin() {
         let tmp = tempfile::tempdir().unwrap();
         let skill_md = tmp.path().join("SKILL.md");
         fs::write(
@@ -1046,32 +977,8 @@ mod tests {
         )
         .unwrap();
 
-        // No longer an error — just a warning. The skill loads but won't match anything.
-        let skill = load_skill(&skill_md, false, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_md, false).unwrap();
         assert!(skill.predicates.is_empty());
-    }
-
-    #[test]
-    fn load_skill_ok_when_plugin_provides_crates() {
-        let tmp = tempfile::tempdir().unwrap();
-        let skill_md = tmp.path().join("SKILL.md");
-        fs::write(
-            &skill_md,
-            indoc! {"
-                ---
-                name: no-own-crates
-                description: PluginManifest provides crates
-                ---
-
-                Body.
-            "},
-        )
-        .unwrap();
-
-        // Plugin defaults provide crates, so the skill doesn't need its own
-        let skill = load_skill(&skill_md, false, &pred_set("serde")).unwrap();
-        assert!(skill.predicates.is_empty()); // skill-level is empty
-        assert_eq!(skill.frontmatter.get("name").unwrap(), "no-own-crates");
     }
 
     #[test]
@@ -1095,7 +1002,7 @@ mod tests {
                 format!("---\nname: {name:?}\ndescription: d\ndepends-on: serde\n---\n"),
             )
             .unwrap();
-            let err = load_skill(&skill_md, false, &PredicateSet::default()).unwrap_err();
+            let err = load_skill(&skill_md, false).unwrap_err();
             assert!(
                 err.to_string().contains("plain directory name"),
                 "{name:?}: {err}"
@@ -1125,8 +1032,7 @@ mod tests {
         )
         .unwrap();
 
-        let skill =
-            load_skill(&skill_dir.join("SKILL.md"), false, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_dir.join("SKILL.md"), false).unwrap();
         assert_eq!(skill.name(), "my-standalone");
         assert!(skill.predicates.references_dep("serde"));
     }
@@ -1138,14 +1044,12 @@ mod tests {
         fs::create_dir_all(&skill_dir).unwrap();
         fs::write(skill_dir.join("SKILL.md"), "Plain maintainer notes.\n").unwrap();
 
-        let skill =
-            load_skill(&skill_dir.join("SKILL.md"), true, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_dir.join("SKILL.md"), true).unwrap();
         assert_eq!(skill.name(), "release-notes");
         assert!(!skill.frontmatter.contains_key("description"));
 
         // Registry groups keep the agentskills.io contract.
-        let err =
-            load_skill(&skill_dir.join("SKILL.md"), false, &PredicateSet::default()).unwrap_err();
+        let err = load_skill(&skill_dir.join("SKILL.md"), false).unwrap_err();
         assert!(err.to_string().contains("frontmatter"), "{err}");
     }
 
@@ -1168,8 +1072,7 @@ mod tests {
         )
         .unwrap();
 
-        let skill =
-            load_skill(&skill_dir.join("SKILL.md"), true, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_dir.join("SKILL.md"), true).unwrap();
         assert_eq!(skill.name(), "style");
         assert!(skill.predicates.references_dep("serde"));
 
@@ -1185,8 +1088,7 @@ mod tests {
             "},
         )
         .unwrap();
-        let skill =
-            load_skill(&skill_dir.join("SKILL.md"), true, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_dir.join("SKILL.md"), true).unwrap();
         assert_eq!(skill.name(), "explicit");
     }
 
@@ -1209,8 +1111,7 @@ mod tests {
         )
         .unwrap();
 
-        let err =
-            load_skill(&skill_dir.join("SKILL.md"), false, &PredicateSet::default()).unwrap_err();
+        let err = load_skill(&skill_dir.join("SKILL.md"), false).unwrap_err();
         assert!(
             err.to_string().contains("depends-on predicate"),
             "expected parse error, got: {err}"
@@ -1618,7 +1519,7 @@ mod tests {
         )
         .unwrap();
 
-        let skill = load_skill(&skill_md, false, &PredicateSet::default()).unwrap();
+        let skill = load_skill(&skill_md, false).unwrap();
         // `depends-on: serde` lowers to a leading `depends-on(serde)`, then the two
         // function-call predicates.
         assert_eq!(
@@ -1648,8 +1549,7 @@ mod tests {
         )
         .unwrap();
 
-        let err =
-            load_skill(&skill_dir.join("SKILL.md"), false, &PredicateSet::default()).unwrap_err();
+        let err = load_skill(&skill_dir.join("SKILL.md"), false).unwrap_err();
         assert!(
             err.to_string().contains("missing required `name` field"),
             "expected missing name error, got: {err}"
@@ -1759,7 +1659,7 @@ mod tests {
         )
         .unwrap();
 
-        let skills = discover_skills(&plugin_dir.join("skills"), false, &PredicateSet::default());
+        let skills = discover_skills(&plugin_dir.join("skills"), false);
 
         assert_eq!(skills.len(), 1);
         let skill = skills.into_iter().next().unwrap().unwrap();
@@ -1788,7 +1688,7 @@ mod tests {
         )
         .unwrap();
 
-        let skills = discover_skills(root, false, &PredicateSet::default());
+        let skills = discover_skills(root, false);
 
         assert_eq!(skills.len(), 1);
         let skill = skills.into_iter().next().unwrap().unwrap();
@@ -1851,7 +1751,7 @@ mod tests {
         )
         .unwrap();
 
-        let skills = discover_skills(root, false, &PredicateSet::default());
+        let skills = discover_skills(root, false);
 
         // Should find shallow + sibling, but NOT nested (pruned by shallow)
         let names: Vec<String> = skills
@@ -1867,7 +1767,7 @@ mod tests {
     #[test]
     fn discover_skills_no_skills_dir() {
         let tmp = tempfile::tempdir().unwrap();
-        let skills = discover_skills(tmp.path(), false, &PredicateSet::default());
+        let skills = discover_skills(tmp.path(), false);
         assert!(skills.is_empty());
     }
 

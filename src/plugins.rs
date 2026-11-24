@@ -1,4 +1,4 @@
-use crate::predicate::PredicateEval;
+use crate::predicate::{PredicateContext, PredicateEval};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1299,6 +1299,42 @@ async fn load_registry_impl(
     }
 }
 
+pub(crate) enum DispatchTarget {
+    Hooks,
+    Subcommands,
+}
+
+/// Resolve plugins and keep the same predicate context for their components.
+/// Help, the session-start hint and command dispatch must see the same commands.
+pub(crate) async fn plugins_for_dispatch<'a>(
+    sym: &Symposium,
+    ws: &'a crate::pm::Workspace,
+    target: DispatchTarget,
+) -> (Vec<Plugin>, PredicateContext<'a>) {
+    let workspace = ws.info().await;
+    let registry = load_registry_with_workspace(sym, workspace).await;
+    // Most tool events need no dependency graph. Expansion can still
+    // introduce dependency gates via a chained or explicitly enabled plugin.
+    let needs_deps = match target {
+        DispatchTarget::Subcommands => true,
+        DispatchTarget::Hooks => {
+            sym.config.plugins.has_enablement_entries()
+                || registry.plugins.iter().any(|p| {
+                    p.manifest.hooks_need_dep_resolution() || !p.manifest.chained.is_empty()
+                })
+        }
+    };
+    let deps = if needs_deps { ws.dep_ids().await } else { &[] };
+    let root = workspace.map(|info| info.root.as_path());
+    let mut ctx = PredicateContext::new(deps).with_cwd(ws.start());
+    if let Some(root) = root {
+        let used = crate::discovery::used_plugins(sym, ws.pms(), &registry.plugins, root).await;
+        ctx = ctx.with_used(&used);
+    }
+    let plugins = active_plugins(sym, &registry, ws.pms(), root, &mut ctx, UpdateLevel::None).await;
+    (plugins, ctx)
+}
+
 /// The full set of plugins active for a workspace, resolved as a fixed-point
 /// over the **package-manager set** (`pms`): the trust-root plugins the
 /// registry already loaded, plus the crate-sourced plugins transitively reached
@@ -1750,11 +1786,8 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                 if !listed_groups.insert(canonical(&skills_dir)) {
                     continue;
                 }
-                let found = crate::skills::discover_skill_files(
-                    &skills_dir,
-                    group.workspace_member,
-                    &group.predicates,
-                );
+                let found =
+                    crate::skills::discover_skill_files(&skills_dir, group.workspace_member);
                 let group_label = group
                     .source_label
                     .clone()
