@@ -20,6 +20,7 @@
 //! to. Registry instances resolve their own ids, so those ids are never routed
 //! through the ecosystem transports.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -584,8 +585,11 @@ pub struct WorkspaceInfo {
     /// Local packages the package managers reported, those inside `root` only.
     /// Each may define a workspace plugin.
     pub members: Vec<PathBuf>,
-    /// Files whose change means the package managers' answers may have changed.
+    /// Files to check before reusing this workspace. Empty if any PM that
+    /// found a project gave us no way to detect a change.
     pub inputs: Vec<PathBuf>,
+    /// Package managers that found this root, even if they found no dependencies.
+    pub project_pms: BTreeSet<String>,
 }
 
 impl WorkspaceInfo {
@@ -596,13 +600,21 @@ impl WorkspaceInfo {
         let mut root: Option<(String, PathBuf)> = None;
         let mut members = Vec::new();
         let mut inputs = Vec::new();
+        let mut project_pms = BTreeSet::new();
+        // A PM that found no project can watch for a missing manifest, but
+        // that tells us nothing about changes to another PM's project.
+        let cacheable = found
+            .iter()
+            .all(|(_, project)| project.root.is_none() || !project.inputs.is_empty());
         for (pm, project) in found {
-            inputs.extend(project.inputs);
+            if cacheable {
+                inputs.extend(project.inputs);
+            }
             let Some(found_root) = project.root else {
                 continue;
             };
             match &root {
-                None => root = Some((pm, found_root)),
+                None => root = Some((pm.clone(), found_root)),
                 Some((first, existing)) if canonical(existing) != canonical(&found_root) => {
                     return Err(format!(
                         "package managers disagree about the workspace root: `{first}` finds {}, `{pm}` finds {}",
@@ -612,6 +624,7 @@ impl WorkspaceInfo {
                 }
                 Some(_) => {}
             }
+            project_pms.insert(pm);
             members.extend(project.local_packages);
         }
         let Some((_, root)) = root else {
@@ -623,6 +636,7 @@ impl WorkspaceInfo {
             root,
             members,
             inputs,
+            project_pms,
         }))
     }
 }
@@ -907,7 +921,13 @@ mod tests {
         let ws = workspace_of(
             &member,
             vec![
-                ("npm", ProjectInfo::default()),
+                (
+                    "npm",
+                    ProjectInfo {
+                        inputs: vec![root.join("package.json")],
+                        ..Default::default()
+                    },
+                ),
                 (
                     "cargo",
                     ProjectInfo {
@@ -921,7 +941,31 @@ mod tests {
         let info = ws.require_info().await.unwrap();
         assert_eq!(info.root, root);
         assert_eq!(info.members, vec![member]);
-        assert_eq!(info.inputs, vec![root.join("Cargo.lock")]);
+        assert_eq!(
+            info.inputs,
+            vec![root.join("package.json"), root.join("Cargo.lock")]
+        );
+        assert_eq!(info.project_pms, BTreeSet::from(["cargo".into()]));
+    }
+
+    #[tokio::test]
+    async fn multiple_package_managers_can_find_the_same_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = ProjectInfo {
+            root: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        };
+        let cargo = ProjectInfo {
+            inputs: vec![tmp.path().join("Cargo.lock")],
+            ..project.clone()
+        };
+        let ws = workspace_of(tmp.path(), vec![("cargo", cargo), ("pypi", project)]);
+        let info = ws.require_info().await.unwrap();
+        assert!(info.inputs.is_empty(), "pypi supplied no inputs");
+        assert_eq!(
+            info.project_pms,
+            BTreeSet::from(["cargo".into(), "pypi".into()])
+        );
     }
 
     /// Two package managers rooting the project in different places is an

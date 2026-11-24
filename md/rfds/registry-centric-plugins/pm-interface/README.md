@@ -152,9 +152,9 @@ The project this PM finds from the directory given at `initialize`. Symposium's 
 
 - `root`: the project's root, where Symposium installs project configuration. Absent when this PM finds no project there. Every PM that finds one must report the same root; Symposium treats a disagreement as an error rather than choosing.
 - `local_packages`: the packages that are part of the project rather than dependencies of it (cargo workspace members, npm workspace packages). Each may define a workspace plugin, which is trusted, so Symposium uses only those inside the root: a PM cannot point it at content from anywhere else.
-- `inputs`: the files whose change means this PM's answers may have changed, such as its lockfile. Symposium records their modification times when it syncs, and decides whether a later hook event needs to sync from those times alone, so an unchanged workspace starts no PM.
+- `inputs`: the files whose change means this PM's answers may have changed, such as its lockfile. Symposium records their modification times when it syncs.
 
-A PM with no notion of a project answers with no root and both lists empty.
+A PM that finds no project can still report inputs, such as a missing manifest whose appearance would change its answer. If a PM reports a root without any inputs, hooks must query the PMs again on every sync check.
 
 #### `search`
 
@@ -386,7 +386,7 @@ The PM. Symposium sends `load_plugin` with the requirement in the id's version c
 
 ### What does this cost on the hook path?
 
-On most hook events, nothing: whether to sync is decided from the modification times of the files each PM named as `project_info` inputs at the last sync, so no PM is asked. When one is, cargo costs nothing beyond the in-process work, since it runs in Symposium's process by default, and any other PM costs a process spawn per invocation. The property worth protecting is not "no subprocess" but "no `cargo metadata`": that's the expensive part, since it reads and resolves the whole graph. The `update: "none"` contract keeps `fetch` offline, `list_deps` caches on the lockfile mtime, and lazy spawning means an invocation that asks a PM nothing never starts it.
+On most hook events, Symposium checks the loaded configuration and the files each PM reported through `project_info` at the last sync. This check starts no PM. When one is, cargo costs nothing beyond the in-process work, since it runs in Symposium's process by default, and any other PM costs a process spawn per invocation. The property worth protecting is not "no subprocess" but "no `cargo metadata`": that's the expensive part, since it reads and resolves the whole graph. The `update: "none"` contract keeps `fetch` offline, `list_deps` caches on the lockfile mtime, and lazy spawning means an invocation that asks a PM nothing never starts it.
 
 If spawn cost does turn out to matter for the configured PMs, the answer is a daemon mode for PMs (and for Symposium). That's a larger change and not proposed here.
 
