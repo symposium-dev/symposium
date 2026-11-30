@@ -8,7 +8,7 @@ Config name: `codex`
 |-------|------|
 | Project | `.agents/skills/<name>/SKILL.md` |
 
-A skill symposium copies in while a session runs, for example after the agent adds a dependency whose plugin you enabled, is listed from the next turn only when the project's `.agents/skills/` existed when the session started; otherwise it may need a new session (`/new`). Symposium tells the agent which skills it added and to suggest one.
+A skill symposium copies in while a session runs, for example after the agent adds a dependency whose plugin you enabled, is listed from the next turn only when the project's `.agents/skills/` existed when the session started; otherwise it may need a new session (`/new`). Symposium does not record whether that directory existed when the session started, so for every skill it copies in or updates during a session it tells the agent which skills it added and to suggest a new session, even when Codex would list them on the next turn.
 
 ## Plugins
 

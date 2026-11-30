@@ -206,7 +206,7 @@ Codex caches the skills it finds and clears that cache when a file watcher sees 
 - `.agents/skills/` did not exist: the copy that creates it is listed from the next turn, since the set of roots changed; later copies into it are not listed for the rest of the session. That includes a project that had never synced, whose `.agents/skills/` the `SessionStart` sync creates on the first prompt.
 - `/new` lists all of them.
 
-So a mid-session sync that copies or updates skills for Codex adds a notice telling the agent to suggest a new session.
+So a mid-session sync that copies or updates skills for Codex adds a notice telling the agent to suggest a new session. The notice fires for every such copy, including when `.agents/skills/` existed at session start and Codex would list the skill on the next turn: symposium does not record which roots existed when the session started, and a new session is right in both cases.
 
 ## MCP Server Configuration
 

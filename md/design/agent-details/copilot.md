@@ -219,7 +219,7 @@ The Copilot CLI reads its skills when the session starts and offers the model th
 - The first prompt runs `userPromptSubmitted` and `sessionStart` together, after the skills were read, so what the first sync of a never-synced project copies is not offered either.
 - `/skills reload` offers all of them from the next request.
 
-So when the sync run by the `sessionStart`, `userPromptSubmitted` or `postToolUse` hook copies or updates skills for Copilot, the hook adds a notice telling the agent to suggest `/skills reload`. A sync first run by `preToolUse` carries no notice, and with Claude Code also configured the [`claude` invocation can run the sync first](../common-issues.md#copilot-also-runs-claude-codes-hooks), so the notice is lost.
+So when a hook's sync copies or updates skills for Copilot, the next `sessionStart`, `userPromptSubmitted` or `postToolUse` response to Copilot adds a notice telling the agent to suggest `/skills reload`. The skills it names wait in the per-directory state until a response carrying the notice reaches Copilot, so a copy made by a `preToolUse` sync, on an event a plugin hook blocks, or by the [`claude` invocation Copilot also runs](../common-issues.md#copilot-also-runs-claude-codes-hooks) is named on the next event that can carry it.
 
 ## Plugin Delivery
 
