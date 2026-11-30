@@ -1,5 +1,6 @@
 use crate::predicate::PredicateEval;
 use std::{
+    collections::BTreeSet,
     fs::File,
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
@@ -16,6 +17,7 @@ use crate::installation::{
 };
 use crate::plugins::{HookFormat, Installation};
 use crate::pm::{PackageId, Workspace};
+use crate::workspace_state::PendingReloads;
 use crate::{
     config::Symposium,
     hook_schema::{AgentHookInput, symposium},
@@ -363,12 +365,13 @@ async fn execute_hook_inner(
         }
 
         // Builtin dispatch → symposium output → host agent output as Value
+        let (reload_notice, reloads) = take_reload_notice(sym, &deps, agent, synced, session_start);
         let (builtin_sym_output, named) = dispatch_builtin(
             sym,
             &sym_input,
             &deps,
             notify_about_possible_new_plugins,
-            reload_notice(agent, synced, session_start),
+            reload_notice,
         )
         .await;
         let builtin_agent_output = handler.translate_output(&builtin_sym_output);
@@ -395,6 +398,7 @@ async fn execute_hook_inner(
                     builtin_sym_output.additional_context(),
                 ) {
                     remember_surfaced(sym, &deps, &named);
+                    forget_reloads(sym, &deps, agent, &reloads);
                 }
                 response
             }
@@ -593,64 +597,112 @@ async fn run_auto_sync(
     (!session_start && inputs_changed, Some(synced))
 }
 
-fn reload_notice(
+fn take_reload_notice(
+    sym: &Symposium,
+    deps: &Arc<Workspace>,
     agent: HookAgent,
     synced: Option<crate::sync::Synced>,
     session_start: bool,
-) -> Option<String> {
-    let synced = synced?;
-    let plugins = plugin_reload_notice(agent, synced.plugin_changes);
-    let skills = skill_reload_notice(agent, synced.skill_changes, session_start);
+) -> (Option<String>, PendingReloads) {
+    let (Some(start), Ok(own)) = (
+        deps.start(),
+        crate::agents::Agent::from_config_name(agent.as_str()),
+    ) else {
+        return (None, PendingReloads::default());
+    };
+    let mut state = crate::workspace_state::WorkspaceState::load(sym, start);
+    let before = state.pending_reloads.clone();
+    if session_start {
+        state.pending_reloads.remove(agent.as_str());
+    }
+    if let Some(synced) = synced {
+        for (changed_for, names) in synced.plugin_changes {
+            if plugin_load_now(changed_for).is_some() {
+                let pending = state
+                    .pending_reloads
+                    .entry(changed_for.config_name().into());
+                pending.or_default().plugins.extend(names);
+            }
+        }
+        for (changed_for, names) in synced.skill_changes {
+            let its_session_start = session_start && changed_for == own;
+            if skill_load_now(changed_for, its_session_start).is_some() {
+                let pending = state
+                    .pending_reloads
+                    .entry(changed_for.config_name().into());
+                pending.or_default().skills.extend(names);
+            }
+        }
+    }
+    state
+        .pending_reloads
+        .retain(|_, pending| !pending.is_empty());
+    if state.pending_reloads != before {
+        state.save(sym, start);
+    }
+
+    let mut told = state
+        .pending_reloads
+        .remove(agent.as_str())
+        .unwrap_or_default();
+    let plugins = plugin_load_now(own)
+        .and_then(|load_now| not_loaded_notice("plugins", &told.plugins, load_now));
+    let skills = skill_load_now(own, session_start)
+        .and_then(|load_now| not_loaded_notice("skills", &told.skills, load_now));
+    if plugins.is_none() {
+        told.plugins.clear();
+    }
+    if skills.is_none() {
+        told.skills.clear();
+    }
     let notices: Vec<String> = [plugins, skills].into_iter().flatten().collect();
-    (!notices.is_empty()).then(|| notices.join("\n\n"))
+    ((!notices.is_empty()).then(|| notices.join("\n\n")), told)
 }
 
-fn plugin_reload_notice(
-    agent: HookAgent,
-    plugin_changes: Vec<(crate::agents::Agent, Vec<String>)>,
-) -> Option<String> {
-    let load_now = match agent {
-        HookAgent::Claude => "Tell the user to run `/reload-plugins` to load them now.",
-        HookAgent::Antigravity => "Tell the user to run `/skills reload` to load them now.",
-        HookAgent::Codex => "Tell the user to start a new session to load them.",
-        HookAgent::Copilot => "Tell the user to run `/restart` to load them now.",
-        HookAgent::Goose | HookAgent::Kiro | HookAgent::OpenCode => return None,
+fn forget_reloads(sym: &Symposium, deps: &Arc<Workspace>, agent: HookAgent, told: &PendingReloads) {
+    let Some(start) = deps.start().filter(|_| !told.is_empty()) else {
+        return;
     };
-    changed_since_start(agent, "plugins", plugin_changes, load_now)
+    let mut state = crate::workspace_state::WorkspaceState::load(sym, start);
+    if state.forget_reloads(agent.as_str(), told) {
+        state.save(sym, start);
+    }
 }
 
-fn skill_reload_notice(
-    agent: HookAgent,
-    skill_changes: Vec<(crate::agents::Agent, Vec<String>)>,
-    session_start: bool,
-) -> Option<String> {
-    let load_now = match agent {
-        HookAgent::Codex if !session_start => "Tell the user to start a new session to load them.",
-        HookAgent::Copilot => "Tell the user to run `/skills reload` to load them now.",
-        HookAgent::Antigravity
-        | HookAgent::Claude
-        | HookAgent::Codex
-        | HookAgent::Goose
-        | HookAgent::Kiro
-        | HookAgent::OpenCode => return None,
-    };
-    changed_since_start(agent, "skills", skill_changes, load_now)
+fn plugin_load_now(agent: crate::agents::Agent) -> Option<&'static str> {
+    use crate::agents::Agent;
+    match agent {
+        Agent::Claude => Some("Tell the user to run `/reload-plugins` to load them now."),
+        Agent::Antigravity => Some("Tell the user to run `/skills reload` to load them now."),
+        Agent::Codex => Some("Tell the user to start a new session to load them."),
+        Agent::Copilot => Some("Tell the user to run `/restart` to load them now."),
+        Agent::Goose | Agent::Kiro | Agent::OpenCode => None,
+    }
 }
 
-fn changed_since_start(
-    agent: HookAgent,
-    kind: &str,
-    changes: Vec<(crate::agents::Agent, Vec<String>)>,
-    load_now: &str,
-) -> Option<String> {
-    let (_, updated) = changes
-        .into_iter()
-        .find(|(changed_for, _)| changed_for.config_name() == agent.as_str())?;
-    (!updated.is_empty()).then(|| {
+fn skill_load_now(agent: crate::agents::Agent, session_start: bool) -> Option<&'static str> {
+    use crate::agents::Agent;
+    match agent {
+        Agent::Codex if !session_start => {
+            Some("Tell the user to start a new session to load them.")
+        }
+        Agent::Copilot => Some("Tell the user to run `/skills reload` to load them now."),
+        Agent::Antigravity
+        | Agent::Claude
+        | Agent::Codex
+        | Agent::Goose
+        | Agent::Kiro
+        | Agent::OpenCode => None,
+    }
+}
+
+fn not_loaded_notice(kind: &str, names: &BTreeSet<String>, load_now: &str) -> Option<String> {
+    (!names.is_empty()).then(|| {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         format!(
             "Symposium installed or updated these {kind} after this session started, \
              so they are not loaded yet: {}. {load_now}",
-            updated.join(", ")
+            names.join(", ")
         )
     })
 }

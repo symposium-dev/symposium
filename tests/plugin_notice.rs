@@ -265,6 +265,91 @@ async fn copilot_is_told_to_reload_the_skills_any_hook_sync_copies() {
     .unwrap();
 }
 
+fn tool_call_starting() -> HookStep {
+    HookStep::PreToolUse {
+        tool_name: "Bash".to_string(),
+        tool_input: json!({"command": "cargo check"}),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_notice_the_agent_did_not_get_is_given_again_once() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugin-notice0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "copilot"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push("crate-b".to_string());
+            let root = ctx.workspace_root.clone().unwrap();
+            start_session(&ctx, HookAgent::Copilot).await;
+
+            add_dependency(&root, "crate-b");
+            let before_tool = respond(&ctx, HookAgent::Copilot, tool_call_starting()).await;
+            assert!(root.join(".agents/skills/b-guidance/SKILL.md").exists());
+            assert!(!before_tool.contains("b-guidance"), "{before_tool}");
+
+            let blocked = respond(
+                &ctx,
+                HookAgent::Copilot,
+                HookStep::user_prompt("block with exit 2"),
+            )
+            .await;
+            assert!(!blocked.contains("b-guidance"), "{blocked}");
+
+            let stdout = respond(&ctx, HookAgent::Copilot, tool_call_finished()).await;
+            assert!(
+                stdout.contains("b-guidance") && stdout.contains("/skills reload"),
+                "{stdout}"
+            );
+            for step in [tool_call_finished(), HookStep::user_prompt("next")] {
+                let again = respond(&ctx, HookAgent::Copilot, step).await;
+                assert!(!again.contains("/skills reload"), "noticed twice: {again}");
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn copilot_hears_of_skills_the_claude_invocation_copied() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugin-notice0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude", "--add-agent", "copilot"])
+                .await?;
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push("crate-b".to_string());
+            let root = ctx.workspace_root.clone().unwrap();
+            start_session(&ctx, HookAgent::Copilot).await;
+
+            add_dependency(&root, "crate-b");
+            let as_claude = respond(&ctx, HookAgent::Claude, tool_call_finished()).await;
+            assert!(root.join(".agents/skills/b-guidance/SKILL.md").exists());
+            assert!(!as_claude.contains("/skills reload"), "{as_claude}");
+
+            let as_copilot = respond(&ctx, HookAgent::Copilot, tool_call_finished()).await;
+            assert!(
+                as_copilot.contains("b-guidance") && as_copilot.contains("/skills reload"),
+                "{as_copilot}"
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skill_copied_through_a_linked_skills_dir_is_noticed_for_codex() {
