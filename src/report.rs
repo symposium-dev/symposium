@@ -110,6 +110,15 @@ pub enum ReportEvent {
     /// A non-fatal warning.
     Warning { message: String },
 
+    /// `plugin sync` fetched a source.
+    RegistrySynced { name: String },
+
+    /// `plugin sync` could not fetch a source.
+    RegistrySyncFailed { name: String, error: String },
+
+    /// An agent lists every skill `plugin try` installed.
+    AgentListed { agent: String, skills: Vec<String> },
+
     // ── Hook dispatch events ─────────────────────────────────────────
     /// A plugin hook was considered for dispatch.
     HookConsidered {
@@ -234,20 +243,39 @@ impl ReportEvent {
             Self::PayloadDigest {
                 outcome: DigestOutcome::Ineligible(_),
                 ..
-            }
+            } | Self::RegistrySyncFailed { .. }
         )
     }
 
     fn is_result(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Self::Validated { .. }
-                | Self::SearchOrigin { .. }
-                | Self::SearchMatch { .. }
-                | Self::PluginStatus { .. }
-                | Self::PayloadDigest { .. }
-                | Self::ProviderListed { .. }
-        )
+            | Self::SearchOrigin { .. }
+            | Self::SearchMatch { .. }
+            | Self::PluginStatus { .. }
+            | Self::PayloadDigest { .. }
+            | Self::ProviderListed { .. }
+            | Self::RegistrySynced { .. }
+            | Self::RegistrySyncFailed { .. }
+            | Self::AgentListed { .. } => true,
+            Self::PluginConsidered { .. }
+            | Self::SkillGroupConsidered { .. }
+            | Self::SkillSourceSearched { .. }
+            | Self::SkillConsidered { .. }
+            | Self::SkillInstalled { .. }
+            | Self::PluginInstalled { .. }
+            | Self::SkillRemoved { .. }
+            | Self::HookRegistered { .. }
+            | Self::McpServerRegistered { .. }
+            | Self::Info { .. }
+            | Self::Warning { .. }
+            | Self::HookConsidered { .. }
+            | Self::HookDispatched { .. }
+            | Self::PluginEnabled { .. }
+            | Self::PluginRemoved { .. }
+            | Self::PluginTried { .. }
+            | Self::PluginTrialRemoved { .. } => false,
+        }
     }
 
     fn format_human(&self) -> String {
@@ -329,6 +357,9 @@ impl ReportEvent {
             Self::Warning { message } => {
                 format!("⚠️  {message}")
             }
+            Self::RegistrySynced { name } => format!("Synced: {name}"),
+            Self::RegistrySyncFailed { name, error } => format!("Sync failed for {name}: {error}"),
+            Self::AgentListed { agent, skills } => format!("{agent} lists {}", skills.join(", ")),
 
             Self::HookConsidered {
                 plugin,
@@ -568,10 +599,12 @@ where
         match self.mode {
             ReportMode::Normal | ReportMode::Quiet => {
                 if let Ok(evt) = serde_json::from_str::<ReportEvent>(&json_str) {
-                    if self.mode == ReportMode::Quiet && !evt.is_result() {
+                    let quiet = self.mode == ReportMode::Quiet;
+                    let warning = matches!(evt, ReportEvent::Warning { .. });
+                    if quiet && !warning && !evt.is_result() {
                         return;
                     }
-                    if evt.human_to_stderr() {
+                    if evt.human_to_stderr() || (quiet && warning) {
                         eprintln!("{}", evt.format_human());
                     } else {
                         println!("{}", evt.format_human());

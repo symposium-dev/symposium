@@ -763,7 +763,16 @@ async fn report_events(ctx: &mut TestContext, args: &[&str]) -> Vec<serde_json::
 fn messages(events: &[serde_json::Value]) -> Vec<String> {
     events
         .iter()
-        .filter_map(|event| event["message"].as_str().map(str::to_string))
+        .filter_map(|event| match event["kind"].as_str() {
+            Some("agent_listed") => Some(format!(
+                "{} lists {}",
+                event["agent"].as_str()?,
+                serde_json::from_value::<Vec<String>>(event["skills"].clone())
+                    .ok()?
+                    .join(", ")
+            )),
+            _ => event["message"].as_str().map(str::to_string),
+        })
         .collect()
 }
 

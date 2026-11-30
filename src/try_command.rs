@@ -248,7 +248,10 @@ async fn report_loaded(sym: &Symposium, cwd: &Path, plugin: &Plugin, installed: 
                     .map(String::as_str)
                     .collect();
                 if missing.is_empty() {
-                    info(format!("{agent_name} lists {}", skills.join(", ")));
+                    tracing::info!(report = %ReportEvent::AgentListed {
+                        agent: agent_name.to_string(),
+                        skills: skills.clone(),
+                    });
                 } else {
                     warn(format!(
                         "{agent_name} does not list {} (checked with `{command}`)",
