@@ -681,7 +681,10 @@ pub(crate) async fn sync_disabling(
 
         let hook_scope = sym.config.hook_scope;
         match agent.register_hooks(hook_scope, &project_root, sym, out) {
-            Ok(()) => agent.unregister_hooks_outside(hook_scope, &project_root, sym, out),
+            Ok(()) => warn_unremoved_hooks(
+                agent_name,
+                agent.unregister_hooks_outside(hook_scope, &project_root, sym, out),
+            ),
             Err(e) => tracing::info!(
                 report = %crate::report::ReportEvent::Warning {
                     message: format!("failed to register hooks for {agent_name}: {e:#}"),
@@ -898,12 +901,17 @@ pub(crate) async fn sync_disabling(
         );
     }
 
-    // Hooks come off at whichever scope they would have been written to. MCP
-    // entries come off the user-level file and this workspace's files; another
-    // workspace's project file waits for a sync there.
+    // Hooks and MCP entries come off the user-level files and this
+    // workspace's files; another workspace's project files wait for a sync
+    // there.
     for &agent in Agent::all() {
         if !agent_names.contains(&agent.config_name().to_string()) {
-            agent.unregister_hooks(sym.config.hook_scope, &project_root, sym, out);
+            for scope in [HookScope::Global, HookScope::Project] {
+                warn_unremoved_hooks(
+                    agent.config_name(),
+                    agent.unregister_hooks(scope, &project_root, sym, out),
+                );
+            }
         }
     }
     unregister_unconfigured_mcp_servers(sym, &agent_names, in_reach, out);
@@ -1084,6 +1092,16 @@ fn unregister_project_plugins(sym: &Symposium, project_root: &Path) {
     }
 }
 
+fn warn_unremoved_hooks(agent_name: &str, result: Result<()>) {
+    if let Err(e) = result {
+        tracing::info!(
+            report = %crate::report::ReportEvent::Warning {
+                message: format!("failed to remove hooks for {agent_name}: {e:#}"),
+            },
+        );
+    }
+}
+
 /// Bring the global hook files in line with the user config: hooks for every
 /// configured agent at global scope, none at project scope or for an agent no
 /// longer configured. Called from `init` after writing the user config.
@@ -1100,13 +1118,19 @@ pub fn register_hooks(sym: &Symposium, out: &Output) -> Result<()> {
         };
         match sym.config.hook_scope {
             HookScope::Global => agent.register_hooks(HookScope::Global, home, sym, out)?,
-            HookScope::Project => agent.unregister_hooks(HookScope::Global, home, sym, out),
+            HookScope::Project => warn_unremoved_hooks(
+                agent_name,
+                agent.unregister_hooks(HookScope::Global, home, sym, out),
+            ),
         }
     }
 
     for &agent in Agent::all() {
         if !agent_names.contains(&agent.config_name().to_string()) {
-            agent.unregister_hooks(HookScope::Global, home, sym, out);
+            warn_unremoved_hooks(
+                agent.config_name(),
+                agent.unregister_hooks(HookScope::Global, home, sym, out),
+            );
         }
     }
     unregister_unconfigured_mcp_servers(
