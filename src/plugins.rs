@@ -1740,7 +1740,7 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                 if !listed.insert(canonical(&skills_dir)) {
                     continue;
                 }
-                let found = crate::skills::discover_skills(
+                let found = crate::skills::discover_skill_files(
                     &skills_dir,
                     group.workspace_member,
                     &group.predicates,
@@ -1758,9 +1758,11 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                         children: Vec::new(),
                     });
                 } else {
-                    for skill_result in found {
+                    for (skill_md, skill_result) in found {
+                        if !listed.insert(canonical(&skill_md)) {
+                            continue;
+                        }
                         let (skill_id, result, warnings) = match skill_result {
-                            Ok(skill) if !listed.insert(canonical(&skill.path)) => continue,
                             Ok(skill) => (
                                 skill.name().to_string(),
                                 Ok(()),

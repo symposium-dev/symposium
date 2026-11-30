@@ -101,3 +101,21 @@ async fn lists_each_crate_skill_once_and_reports_a_git_group() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn reports_a_broken_skill_once_when_two_groups_reach_it() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugin-validate0"],
+        async |ctx| {
+            let results = validate_source_dir(&ctx.tempdir.join("broken-crate"))?;
+            let lines = outline(&results);
+            let errors: Vec<&String> = lines.iter().filter(|l| l.contains("error:")).collect();
+            assert_eq!(errors.len(), 1, "{lines:#?}");
+            assert!(errors[0].contains("broken-guide"), "{lines:#?}");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}

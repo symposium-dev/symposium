@@ -1,0 +1,7 @@
+depends-on = ["serde"]
+
+[[skills]]
+source.path = "skills"
+
+[[skills]]
+source.path = "skills/nested"
