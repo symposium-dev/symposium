@@ -302,9 +302,6 @@ pub async fn init(
         agent_names.join(", ")
     ));
 
-    // Only a switch from global removes user-level hooks at project scope: the
-    // user-level file can also be the project file of a workspace rooted at
-    // the home directory, which only that workspace's sync can tell.
     if sym.config.hook_scope == HookScope::Global || previous_hook_scope == HookScope::Global {
         crate::sync::register_hooks(sym, out).context("failed to register global hooks")?;
     }
