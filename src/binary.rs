@@ -193,17 +193,20 @@ async fn handle_plugin_command(
         PluginCommand::Sync { provider } => {
             let outcome = plugins::sync_registries(sym, provider.as_deref()).await;
             for name in &outcome.synced {
-                out.println(format!("Synced: {name}"));
+                tracing::info!(report = %report::ReportEvent::RegistrySynced { name: name.clone() });
             }
             for (name, e) in &outcome.failed {
-                eprintln!("Sync failed for {name}: {e:#}");
+                tracing::info!(report = %report::ReportEvent::RegistrySyncFailed {
+                    name: name.clone(),
+                    error: format!("{e:#}"),
+                });
             }
             if outcome.synced.is_empty() && outcome.failed.is_empty() {
-                if let Some(ref p) = provider {
-                    out.println(format!("No git source found for provider: {p}"));
-                } else {
-                    out.println("No git sources to sync.");
-                }
+                let message = match provider {
+                    Some(p) => format!("No git source found for provider: {p}"),
+                    None => "No git sources to sync.".to_string(),
+                };
+                tracing::info!(report = %report::ReportEvent::Info { message });
             }
             if outcome.failed.is_empty() {
                 ExitCode::SUCCESS
