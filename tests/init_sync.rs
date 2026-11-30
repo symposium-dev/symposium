@@ -862,6 +862,66 @@ async fn switching_to_project_hook_scope_removes_the_global_hooks() {
 }
 
 #[tokio::test]
+async fn switching_hook_scope_while_removing_an_agent_removes_its_old_hooks() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugins0", "workspace0"],
+        async |mut ctx| {
+            init_hook_agents(&mut ctx, "project").await?;
+            ctx.symposium(&["sync"]).await?;
+
+            ctx.symposium(&["init", "--hook-scope", "global", "--remove-agent", "kiro"])
+                .await?;
+
+            let kiro_hooks = |label: &&str| label.contains(".kiro");
+            assert!(
+                !files_with_symposium_hooks(&ctx).iter().any(kiro_hooks),
+                "{:?}",
+                files_with_symposium_hooks(&ctx)
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_warns_when_the_previous_scopes_hooks_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugins0", "workspace0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude", "--hook-scope", "project"])
+                .await?;
+            ctx.symposium(&["sync"]).await?;
+            ctx.symposium(&["init", "--hook-scope", "global"]).await?;
+            let claude_dir = ctx.workspace_root.as_ref().unwrap().join(".claude");
+            let set_mode =
+                |mode| std::fs::set_permissions(&claude_dir, std::fs::Permissions::from_mode(mode));
+
+            set_mode(0o555)?;
+            let events = ctx.sync_with_report(tracing::Level::INFO).await;
+            set_mode(0o755)?;
+
+            let events = events?;
+            assert!(
+                events.iter().any(|e| e
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.contains("failed to remove hooks for claude"))),
+                "{events:?}"
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn sync_at_project_hook_scope_removes_the_global_hooks() {
     with_fixture(
         TestMode::SimulationOnly,

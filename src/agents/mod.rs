@@ -329,9 +329,9 @@ impl Agent {
         project_root: &Path,
         sym: &Symposium,
         out: &Output,
-    ) {
+    ) -> Result<()> {
         let Some(location) = self.hooks_location(scope, project_root, sym) else {
-            return;
+            return Ok(());
         };
         match (self, scope) {
             (Agent::Antigravity, _) => unregister_antigravity_hooks(&location, out),
@@ -340,7 +340,7 @@ impl Agent {
             (Agent::Copilot, HookScope::Project) => unregister_copilot_hooks(&location, out),
             (Agent::Copilot, HookScope::Global) => unregister_copilot_hooks_global(&location, out),
             (Agent::Kiro, _) => unregister_kiro_hooks(&location, out),
-            (Agent::Goose | Agent::OpenCode, _) => {}
+            (Agent::Goose | Agent::OpenCode, _) => Ok(()),
         }
     }
 
@@ -354,7 +354,7 @@ impl Agent {
         project_root: &Path,
         sym: &Symposium,
         out: &Output,
-    ) {
+    ) -> Result<()> {
         let resolved = |scope| {
             self.hooks_location(scope, project_root, sym)
                 .map(|location| fs::canonicalize(&location).unwrap_or(location))
@@ -363,9 +363,10 @@ impl Agent {
             HookScope::Global => HookScope::Project,
             HookScope::Project => HookScope::Global,
         };
-        if resolved(other) != resolved(scope) {
-            self.unregister_hooks(other, project_root, sym, out);
+        if resolved(other) == resolved(scope) {
+            return Ok(());
         }
+        self.unregister_hooks(other, project_root, sym, out)
     }
 
     // -----------------------------------------------------------------------
@@ -654,8 +655,8 @@ fn ensure_codex_hook_entry(arr: &mut Vec<serde_json::Value>, command: &str) -> b
     true
 }
 
-fn unregister_codex_hooks(hooks_path: &Path, out: &Output) {
-    unregister_settings_hooks(hooks_path, out);
+fn unregister_codex_hooks(hooks_path: &Path, out: &Output) -> Result<()> {
+    unregister_settings_hooks(hooks_path, out)
 }
 
 // ---------------------------------------------------------------------------
@@ -843,20 +844,18 @@ fn register_antigravity_hooks(hooks_path: &Path, out: &Output) -> Result<()> {
 
 /// Remove only symposium's own named entry, leaving hooks other tools or the
 /// user registered in the same file untouched.
-fn unregister_antigravity_hooks(hooks_path: &Path, out: &Output) {
+fn unregister_antigravity_hooks(hooks_path: &Path, out: &Output) -> Result<()> {
     let display = display_path(hooks_path);
 
-    let Ok(mut config) = load_json_or_empty(hooks_path) else {
-        return;
-    };
+    let mut config = load_json_or_empty(hooks_path)?;
     let Some(obj) = config.as_object_mut() else {
-        return;
+        return Ok(());
     };
-    if obj.shift_remove(ANTIGRAVITY_HOOK_NAME).is_some()
-        && let Ok(()) = save_json(hooks_path, &config)
-    {
+    if obj.shift_remove(ANTIGRAVITY_HOOK_NAME).is_some() {
+        save_json(hooks_path, &config).with_context(|| format!("write {display}"))?;
         out.removed(format!("{display}: removed hooks"));
     }
+    Ok(())
 }
 // ---------------------------------------------------------------------------
 // Kiro hook registration
@@ -977,13 +976,8 @@ fn kiro_hook_entries() -> Vec<(&'static str, serde_json::Value)> {
 }
 
 /// Remove the symposium agent file Kiro reads its hooks from.
-fn unregister_kiro_hooks(hook_file: &Path, out: &Output) {
-    if hook_file.exists() {
-        let display = display_path(hook_file);
-        if fs::remove_file(hook_file).is_ok() {
-            out.removed(format!("{display}: removed hooks"));
-        }
-    }
+fn unregister_kiro_hooks(hook_file: &Path, out: &Output) -> Result<()> {
+    remove_hook_file(hook_file, out)
 }
 
 // ---------------------------------------------------------------------------
@@ -991,7 +985,7 @@ fn unregister_kiro_hooks(hook_file: &Path, out: &Output) {
 // ---------------------------------------------------------------------------
 
 /// Remove symposium hooks from a Claude-style settings.json file.
-fn unregister_settings_hooks(settings_path: &Path, out: &Output) {
+fn unregister_settings_hooks(settings_path: &Path, out: &Output) -> Result<()> {
     remove_hook_entries(settings_path, out, |group| {
         let Some(handlers) = group.get_mut("hooks").and_then(|h| h.as_array_mut()) else {
             return false;
@@ -1003,24 +997,22 @@ fn unregister_settings_hooks(settings_path: &Path, out: &Output) {
                 .is_some_and(is_symposium_hook)
         });
         handlers.len() < before && handlers.is_empty()
-    });
+    })
 }
 
 fn remove_hook_entries(
     config_path: &Path,
     out: &Output,
     drop_entry: impl Fn(&mut serde_json::Value) -> bool,
-) {
+) -> Result<()> {
     let display = display_path(config_path);
 
-    let Ok(mut config) = load_json_or_empty(config_path) else {
-        return;
-    };
+    let mut config = load_json_or_empty(config_path)?;
     let Some(root) = config.as_object_mut() else {
-        return;
+        return Ok(());
     };
     let Some(hooks) = root.get_mut("hooks").and_then(|h| h.as_object_mut()) else {
-        return;
+        return Ok(());
     };
 
     let mut emptied = Vec::new();
@@ -1044,28 +1036,37 @@ fn remove_hook_entries(
         root.shift_remove("hooks");
     }
 
-    if changed && let Ok(()) = save_json(config_path, &config) {
+    if changed {
+        save_json(config_path, &config).with_context(|| format!("write {display}"))?;
         out.removed(format!("{display}: removed hooks"));
     }
+    Ok(())
 }
 
-fn unregister_claude_hooks(settings_path: &Path, out: &Output) {
-    unregister_settings_hooks(settings_path, out);
+fn unregister_claude_hooks(settings_path: &Path, out: &Output) -> Result<()> {
+    unregister_settings_hooks(settings_path, out)
 }
 
 /// Remove symposium's own Copilot project hooks file.
-fn unregister_copilot_hooks(hook_file: &Path, out: &Output) {
-    if hook_file.exists() {
-        let display = display_path(hook_file);
-        if fs::remove_file(hook_file).is_ok() {
+fn unregister_copilot_hooks(hook_file: &Path, out: &Output) -> Result<()> {
+    remove_hook_file(hook_file, out)
+}
+
+fn remove_hook_file(hook_file: &Path, out: &Output) -> Result<()> {
+    let display = display_path(hook_file);
+    match fs::remove_file(hook_file) {
+        Ok(()) => {
             out.removed(format!("{display}: removed hooks"));
+            Ok(())
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error).with_context(|| format!("remove {display}")),
     }
 }
 
 /// Remove symposium hooks from the global Copilot config.
-fn unregister_copilot_hooks_global(config_path: &Path, out: &Output) {
-    unregister_flat_hooks(config_path, "bash", out);
+fn unregister_copilot_hooks_global(config_path: &Path, out: &Output) -> Result<()> {
+    unregister_flat_hooks(config_path, "bash", out)
 }
 
 /// Remove symposium hooks from a JSON config where entries are flat objects
@@ -1073,13 +1074,13 @@ fn unregister_copilot_hooks_global(config_path: &Path, out: &Output) {
 ///
 /// Contrasts with `unregister_settings_hooks` which handles the nested
 /// `{ "hooks": [{ "command": "..." }] }` structure used by Claude/Codex.
-fn unregister_flat_hooks(config_path: &Path, command_key: &str, out: &Output) {
+fn unregister_flat_hooks(config_path: &Path, command_key: &str, out: &Output) -> Result<()> {
     remove_hook_entries(config_path, out, |entry| {
         entry
             .get(command_key)
             .and_then(|c| c.as_str())
             .is_some_and(is_symposium_hook)
-    });
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1450,7 +1451,9 @@ mod tests {
             }
             assert!(read(mcp).contains("symposium"), "{agent:?} {env:?}");
 
-            agent.unregister_hooks(HookScope::Global, project, &sym, &out);
+            agent
+                .unregister_hooks(HookScope::Global, project, &sym, &out)
+                .unwrap();
             agent
                 .unregister_mcp_servers(
                     &agent.mcp_config_path(McpScope::User, project, &sym),
@@ -1479,7 +1482,9 @@ mod tests {
             Agent::Claude
                 .register_hooks(scope, &home, &sym, &out)
                 .unwrap();
-            Agent::Claude.unregister_hooks_outside(scope, &home, &sym, &out);
+            Agent::Claude
+                .unregister_hooks_outside(scope, &home, &sym, &out)
+                .unwrap();
             assert!(has_hooks(&home.join(".claude/settings.json")), "{scope:?}");
         }
 
@@ -1488,7 +1493,9 @@ mod tests {
             let project = tmp.path().join("project");
             fs::create_dir_all(&project).unwrap();
             std::os::unix::fs::symlink(home.join(".claude"), project.join(".claude")).unwrap();
-            Agent::Claude.unregister_hooks_outside(HookScope::Global, &project, &sym, &out);
+            Agent::Claude
+                .unregister_hooks_outside(HookScope::Global, &project, &sym, &out)
+                .unwrap();
             assert!(has_hooks(&home.join(".claude/settings.json")));
 
             let kiro_file = home.join(".kiro/agents/symposium.json");
@@ -1498,7 +1505,9 @@ mod tests {
             fs::create_dir_all(project.join(".kiro/agents")).unwrap();
             std::os::unix::fs::symlink(&kiro_file, project.join(".kiro/agents/symposium.json"))
                 .unwrap();
-            Agent::Kiro.unregister_hooks_outside(HookScope::Project, &project, &sym, &out);
+            Agent::Kiro
+                .unregister_hooks_outside(HookScope::Project, &project, &sym, &out)
+                .unwrap();
             assert!(has_hooks(&kiro_file));
         }
     }
@@ -1836,7 +1845,8 @@ mod tests {
     fn unregistering_removes_legacy_hooks() {
         let tmp = tempfile::tempdir().unwrap();
         let out = Output::quiet();
-        let registrations: [(&str, fn(&Path, &Output) -> Result<()>, fn(&Path, &Output)); 3] = [
+        type Hooks = fn(&Path, &Output) -> Result<()>;
+        let registrations: [(&str, Hooks, Hooks); 3] = [
             (
                 "claude.json",
                 register_claude_hooks,
@@ -1854,10 +1864,41 @@ mod tests {
             register(&path, &out).unwrap();
             with_legacy_commands(&path);
 
-            unregister(&path, &out);
+            unregister(&path, &out).unwrap();
             let left = fs::read_to_string(&path).unwrap();
             assert!(!left.contains(LEGACY_HOOK_COMMAND), "{name}: {left}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hooks_that_cannot_be_removed_are_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let out = Output::quiet();
+        let kiro = tmp.path().join("kiro").join("symposium.json");
+        let claude = tmp.path().join("claude").join("settings.json");
+        register_kiro_hooks(&kiro, &out).unwrap();
+        register_claude_hooks(&claude, &out).unwrap();
+        let read_only = |path: &Path, mode| {
+            fs::set_permissions(path.parent().unwrap(), fs::Permissions::from_mode(mode)).unwrap()
+        };
+        read_only(&kiro, 0o555);
+        read_only(&claude, 0o555);
+
+        let kiro_result = unregister_kiro_hooks(&kiro, &out);
+        let claude_result = unregister_claude_hooks(&claude, &out);
+        read_only(&kiro, 0o755);
+        read_only(&claude, 0o755);
+
+        assert!(kiro_result.is_err());
+        assert!(claude_result.is_err());
+        assert!(kiro.exists());
+        assert!(
+            fs::read_to_string(&claude)
+                .unwrap()
+                .contains("symposium hook")
+        );
     }
 
     #[test]
@@ -1867,14 +1908,14 @@ mod tests {
         register_kiro_hooks(&hook_file, &Output::quiet()).unwrap();
         assert!(hook_file.exists());
 
-        unregister_kiro_hooks(&hook_file, &Output::quiet());
+        unregister_kiro_hooks(&hook_file, &Output::quiet()).unwrap();
         assert!(!hook_file.exists());
     }
 
     #[test]
     fn unregistering_hooks_leaves_the_file_as_the_user_had_it() {
         type Register = fn(&Path, &Output) -> Result<()>;
-        type Unregister = fn(&Path, &Output);
+        type Unregister = fn(&Path, &Output) -> Result<()>;
         let agents: [(Register, Unregister); 3] = [
             (register_claude_hooks, unregister_claude_hooks),
             (register_codex_hooks, unregister_codex_hooks),
@@ -1898,7 +1939,7 @@ mod tests {
                 fs::write(&path, &text).unwrap();
 
                 register(&path, &Output::quiet()).unwrap();
-                unregister(&path, &Output::quiet());
+                unregister(&path, &Output::quiet()).unwrap();
 
                 assert_eq!(fs::read_to_string(&path).unwrap(), text);
             }
@@ -1908,7 +1949,7 @@ mod tests {
     #[test]
     fn unregistering_keeps_user_handlers_in_symposiums_group() {
         type Register = fn(&Path, &Output) -> Result<()>;
-        type Unregister = fn(&Path, &Output);
+        type Unregister = fn(&Path, &Output) -> Result<()>;
         let agents: [(Register, Unregister); 2] = [
             (register_claude_hooks, unregister_claude_hooks),
             (register_codex_hooks, unregister_codex_hooks),
@@ -1929,7 +1970,7 @@ mod tests {
                 .push(user_hook.clone());
             fs::write(&path, settings.to_string()).unwrap();
 
-            unregister(&path, &Output::quiet());
+            unregister(&path, &Output::quiet()).unwrap();
 
             let content = fs::read_to_string(&path).unwrap();
             let after: serde_json::Value = serde_json::from_str(&content).unwrap();
@@ -1969,7 +2010,7 @@ mod tests {
         let path = tmp.path().join("settings.json");
         let text = "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"hooks\": [\n          {\n            \"command\": \"symposium hook claude pre-tool-use\",\n            \"type\": \"command\"\n          }\n        ]\n      }\n    ],\n    \"A\": [],\n    \"B\": []\n  }\n}\n";
         fs::write(&path, text).unwrap();
-        unregister_claude_hooks(&path, &Output::quiet());
+        unregister_claude_hooks(&path, &Output::quiet()).unwrap();
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "{\n  \"hooks\": {\n    \"A\": [],\n    \"B\": []\n  }\n}\n"
@@ -2124,7 +2165,7 @@ mod tests {
         .unwrap();
 
         register_antigravity_hooks(&path, &Output::quiet()).unwrap();
-        unregister_antigravity_hooks(&path, &Output::quiet());
+        unregister_antigravity_hooks(&path, &Output::quiet()).unwrap();
 
         let cfg: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
