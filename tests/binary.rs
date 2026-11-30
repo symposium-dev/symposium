@@ -184,6 +184,47 @@ fn quiet_silences_progress_but_keeps_results() {
         &["-q", "plugin", "validate", "my-skill", "--no-check-crates"],
     ));
     assert!(validated.contains("my-skill"), "{validated}");
+
+    let user_plugins = home.path().join(".symposium/plugins");
+    std::fs::create_dir_all(&user_plugins).unwrap();
+    std::fs::rename(&skill, user_plugins.join("my-skill")).unwrap();
+    for args in [&["-q", "search", "my-skill"][..], &["-q", "plugin", "list"]] {
+        let printed = stdout(&run(home.path(), Binary::Symposium, args));
+        assert!(printed.contains("my-skill"), "{args:?}: {printed}");
+    }
+}
+
+#[test]
+fn quiet_keeps_warnings_on_stderr() {
+    let home = isolated_home();
+    std::fs::write(
+        home.path().join(".symposium/config.toml"),
+        format!(
+            "auto-update = \"off\"\n\n[defaults]\nsymposium-recommendations = false\n\n\
+             [[registry]]\nname = \"ext\"\npath = \"{}\"\n",
+            home.path()
+                .join("ext")
+                .display()
+                .to_string()
+                .replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("Cargo.toml"),
+        "[package]\nname = \"ws\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir(home.path().join("src")).unwrap();
+    std::fs::write(home.path().join("src/lib.rs"), "").unwrap();
+
+    let output = run(home.path(), Binary::Symposium, &["-q", "sync"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("registry `ext` could not be fully read"),
+        "{stderr}"
+    );
+    assert_eq!(stdout(&output), "");
 }
 
 #[test]
@@ -231,4 +272,18 @@ fn plugin_sync_reports_a_failed_fetch_and_fails() {
             "{args:?}"
         );
     }
+
+    let output = invoke(
+        home.path(),
+        Binary::Symposium,
+        &["--json", "plugin", "sync"],
+    );
+    assert!(!output.status.success());
+    let events: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let failed: Vec<&str> = events
+        .iter()
+        .filter(|event| event["kind"] == "registry_sync_failed")
+        .filter_map(|event| event["name"].as_str())
+        .collect();
+    assert_eq!(failed, ["team", "symposium-audits"], "{events:#?}");
 }
