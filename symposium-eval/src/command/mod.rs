@@ -420,6 +420,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-plan#regression
     fn a_regression_task_runs_with_symposium_only() {
         let plan = plan(TaskKind::Regression, &symposium_build());
 
@@ -436,6 +437,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-plan#capability
     fn a_capability_task_pairs_both_arms_in_round_one() {
         let plan = plan(TaskKind::Capability, &symposium_build());
 

@@ -178,6 +178,7 @@ macro_rules! assert_result_snapshot {
 }
 
 #[test]
+/// anchorbook: A-eval-result#phases
 fn a_graded_symposium_trial() {
     let tokens = Tokens {
         input: 1,
@@ -197,6 +198,7 @@ fn a_graded_symposium_trial() {
 }
 
 #[test]
+/// anchorbook: A-eval-result#phases
 fn a_trial_stopped_before_launch() {
     let error = io::Error::other("the policy is missing");
     let reached = Reached::Setup {
@@ -221,6 +223,7 @@ pub(super) fn not_launched() -> Execution {
 }
 
 #[test]
+/// anchorbook: A-eval-result#phases
 fn a_trial_whose_client_never_launched() {
     let execution = not_launched();
     let reached = Reached::Session {
@@ -232,6 +235,7 @@ fn a_trial_whose_client_never_launched() {
 }
 
 #[test]
+/// anchorbook: A-eval-result#unknown
 fn a_baseline_trial_whose_usage_is_unknown() {
     let execution = execution(Ended::Completed, Usage::Unknown);
     let grading = passing();
@@ -254,6 +258,7 @@ fn a_failed_session_on_a_client_without_usage() {
 
 #[cfg(unix)]
 #[test]
+/// anchorbook: A-eval-result#partial
 fn a_grading_error_keeps_explicitly_partial_evidence() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

@@ -107,6 +107,7 @@ fn an_unknown_payload_prevents_claiming_the_whole_bundle() {
 }
 
 #[test]
+/// anchorbook: A-eval-owned-content#independent
 fn matching_edits_to_the_bundle_and_cache_do_not_authenticate_each_other() {
     let fixture = Fixture::new();
     fixture.edit_both_payloads("edited");

@@ -4,6 +4,7 @@ use super::*;
 use crate::grade::copy_exact;
 
 #[test]
+/// anchorbook: A-eval-owned-content#exact
 fn an_installed_skill_is_not_imported_into_grading() {
     assert_clean_grading(&skill_trial_result(&skill_bench("installed")));
 }
@@ -14,6 +15,7 @@ fn a_used_only_skill_is_not_imported_into_grading() {
 }
 
 #[test]
+/// anchorbook: A-eval-owned-content#exact
 fn an_unnamed_sibling_skill_is_not_imported_into_grading() {
     let mut bench = skill_bench("installed");
     add_sibling_skill(&mut bench);
@@ -31,11 +33,13 @@ fn an_unnamed_sibling_skill_is_not_imported_into_grading() {
 }
 
 #[test]
+/// anchorbook: A-eval-owned-content#altered
 fn altered_skill_contents_remain_in_the_grading_submission() {
     assert_modified_skill_is_graded(Session::ChangesSkillContents);
 }
 
 #[test]
+/// anchorbook: A-eval-owned-content#altered
 fn altered_skill_metadata_remains_in_the_grading_submission() {
     assert_modified_skill_is_graded(Session::ChangesSkillMarker);
 }

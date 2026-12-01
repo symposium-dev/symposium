@@ -87,6 +87,7 @@ fn publication_preflight_stages_and_renames_inside_results() {
 }
 
 #[test]
+/// anchorbook: A-eval-preflight#publication
 fn publication_preflight_never_reuses_a_batch_results_directory() {
     let root = TempDir::new().unwrap();
     let results = root.path().join("task/client/batch");
@@ -98,6 +99,7 @@ fn publication_preflight_never_reuses_a_batch_results_directory() {
 }
 
 #[test]
+/// anchorbook: A-eval-preflight#all-tasks
 fn every_task_passes_preflight_before_a_client_can_launch() {
     let root = TempDir::new().unwrap();
     let first_batch = Batch::create(root.path(), &BatchName::new("first").unwrap()).unwrap();
@@ -129,6 +131,7 @@ fn every_task_passes_preflight_before_a_client_can_launch() {
 }
 
 #[test]
+/// anchorbook: A-eval-preflight#grading
 fn missing_rustfmt_stops_before_a_client_launches() {
     let host = Host::new();
     let batch = host.batch();
@@ -150,6 +153,7 @@ fn missing_rustfmt_stops_before_a_client_launches() {
 }
 
 #[test]
+/// anchorbook: A-eval-preflight#grading
 fn ambient_grading_inputs_stop_before_a_client_launches() {
     for name in [
         ".cargo/config",
@@ -213,6 +217,7 @@ fn invalid_starter_metadata_stops_before_a_client_launches() {
 }
 
 #[test]
+/// anchorbook: A-eval-preflight#publication
 fn publication_failure_stops_before_a_client_launches() {
     let root = TempDir::new().unwrap();
     let results = root.path().join("results");

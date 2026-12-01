@@ -92,6 +92,7 @@ mod tests {
     use crate::run::test_support::{Host, trial};
 
     #[test]
+    /// anchorbook: A-eval-fresh#environment
     fn a_trial_starts_with_only_its_own_environment() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Symposium);
@@ -128,6 +129,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-fresh#environment
     fn path_holds_the_trial_then_the_toolchain_then_the_system() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Baseline);
@@ -150,6 +152,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-credentials#redact
     fn the_api_key_never_prints() {
         let api_key = ApiKey::new("EXAMPLE_API_KEY", "sk-secret".into());
 
@@ -162,6 +165,7 @@ mod tests {
     /// The key leaves `ApiKey` as a plain value, so the command carrying it must hide it
     /// too.
     #[test]
+    /// anchorbook: A-eval-credentials#redact
     fn the_api_key_never_prints_from_the_command_that_carries_it() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Baseline);

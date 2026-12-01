@@ -392,6 +392,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-concerns#hooks
     fn a_hook_record_beyond_the_runs_makes_the_hook_inconclusive() {
         let host = Host::new();
         let trial = trial(&host);
@@ -415,6 +416,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#separate
     fn a_baseline_trial_has_no_expectations_to_decide() {
         let host = Host::new();
         let baseline = test_support::trial(&host.batch(), 1, Configuration::Baseline);
@@ -423,6 +425,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#separate
     fn every_expectation_gives_its_reported_verdict() {
         let host = Host::new();
         let trial = trial(&host);
@@ -471,6 +474,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-concerns#verdict
     fn a_concern_makes_a_pass_inconclusive_and_keeps_the_evidence_verdict() {
         let host = Host::new();
         let trial = trial(&host);
@@ -491,9 +495,23 @@ mod tests {
                 event: HookEvent::SessionStart
             })]
         );
+
+        let mut facts = passing();
+        facts.session_start = CallEvidence::Failed;
+        let expectations = decided(&trial, facts, &both_ran(), &quiet(), &[]);
+        let session_start = &expectations.session_start;
+        assert_eq!(session_start.evidence_verdict(), Verdict::Fail);
+        assert_eq!(session_start.verdict(), Verdict::Inconclusive);
+        assert_eq!(
+            session_start.concerns,
+            [Concern::Contradiction(Reason::HookSucceeded {
+                event: HookEvent::SessionStart
+            })]
+        );
     }
 
     #[test]
+    /// anchorbook: A-eval-concerns#scope
     fn a_write_bears_only_on_the_expectations_it_could_alter() {
         let host = Host::new();
         let trial = trial(&host);
@@ -544,6 +562,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-concerns#scope
     fn any_config_change_bears_on_every_expectation() {
         let host = Host::new();
         let trial = trial(&host);

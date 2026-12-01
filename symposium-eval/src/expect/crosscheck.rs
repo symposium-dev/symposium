@@ -480,6 +480,7 @@ mod tests {
     use Kind::{Contradiction, Uncertainty};
 
     #[test]
+    /// anchorbook: A-eval-concerns#event-scope
     fn the_trace_is_checked_against_claude_codes_session_start() {
         let event = HookEvent::SessionStart;
         let rows: [(CallEvidence, HookEvidence, &[Kind]); 9] = [
@@ -526,6 +527,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-concerns#event-scope
     fn a_sync_record_is_contradicted_only_by_a_session_start_that_never_ran() {
         let event = HookEvent::SessionStart;
         let recorded = SyncEvidence::Recorded;
@@ -563,6 +565,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-concerns#event-scope
     fn a_plugin_hook_record_is_contradicted_only_by_an_event_that_never_ran() {
         let stop = HookEvent::Stop;
         let rows: [(CallEvidence, HookEvidence, &[Kind]); 5] = [

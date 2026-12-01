@@ -818,6 +818,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-check-order#build
     fn a_build_failure_skips_the_later_steps() {
         let fixture = TaskFixture::new("fmt_check = true\n");
 
@@ -882,6 +883,7 @@ fn locks_grading_tmp() {
     }
 
     #[test]
+    /// anchorbook: A-eval-check-order#later-checks
     fn the_fmt_check_runs_only_when_the_task_asks() {
         let unformatted = "pub fn   spaced ( ) {}\n";
 
@@ -928,6 +930,7 @@ fn locks_grading_tmp() {
         "#[test]\nfn doubles() {\n    assert_eq!(demo::double(21), 42);\n}\n";
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#execution
     fn a_hidden_check_passes_against_a_correct_submission() {
         let grading = grade_check("pub fn double(x: i32) -> i32 { x * 2 }", DOUBLE_CHECK);
 
@@ -955,6 +958,7 @@ fn locks_grading_tmp() {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#execution
     fn exiting_before_the_summary_is_unconfirmed() {
         let grading = grade_check(
             "pub fn double(_: i32) -> i32 { std::process::exit(0) }",
@@ -968,6 +972,7 @@ fn locks_grading_tmp() {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#execution
     fn a_partial_fake_summary_is_unconfirmed() {
         let grading = grade_check(
             "pub fn double(_: i32) -> i32 { println!(\"test result: ok. 1 passed\"); std::process::exit(0) }",
@@ -1092,6 +1097,7 @@ fn locks_grading_tmp() {
     }
 
     #[test]
+    /// anchorbook: A-eval-check-order#later-checks
     fn a_library_test_failure_does_not_skip_the_hidden_checks() {
         let grading = grade_check(
             "pub fn double(x: i32) -> i32 { x * 2 }\n#[test]\nfn fails() { panic!() }\n",
@@ -1171,6 +1177,7 @@ fn locks_grading_tmp() {
     }
 
     #[test]
+    /// anchorbook: A-eval-check-order#partial
     fn an_infrastructure_failure_keeps_steps_that_already_completed() {
         let grading = grade_with_failure("--test");
 
@@ -1271,6 +1278,7 @@ fn locks_grading_tmp() {
     }
 
     #[test]
+    /// anchorbook: A-eval-check-order#timeout
     fn a_build_past_its_deadline_times_out() {
         let fixture = TaskFixture::new("");
         let limits = GradeLimits {

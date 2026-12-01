@@ -1,6 +1,6 @@
 # Design basis
 
-These draft requirements name the responsibilities behind the anchors. The source paths are relative to Symposium revision `ab351035`.
+These draft requirements name the responsibilities behind the anchors. The original source paths are relative to Symposium revision `ab351035`; later additions identify their own baseline.
 
 > **`R-ecosystems`** (draft): **Let ecosystems describe their packages**
 > Statement: A manager supplies workspace and package facts in its own naming system. Symposium owns manager selection, validation and activation.
@@ -29,6 +29,22 @@ These draft requirements name the responsibilities behind the anchors. The sourc
 > **`R-installation`** (draft): **Install and withdraw owned content**
 > Statement: Plugins can bring executable tools and skills. Synchronizing or withdrawing them must respect the ownership of files and user choices.
 > Source: `src/installation.rs`, `src/sync.rs` and `md/design/sync-agent-flow.md`.
+
+## Evaluation
+
+> **`R-evaluation`** (draft): **Measure agent outcomes using isolated trials, trusted checks, and inspectable evidence**
+> Statement: Evaluation results distinguish code correctness, observed Symposium behavior, and evidence that cannot decide a claim. Trial isolation and grading preserve the meaning of comparisons.
+> Source: The skill evaluation RFD and `symposium-eval/src/` at `328bc29c`.
+
+> **`D-evaluation-anchors`** (draft): **Evaluation rules belong in the design anchors**
+> Choice: Pin implemented task definitions, trial setup, grading, evidence interpretation, outcome precedence, and result retention as reviewable design rules. Keep unimplemented RFD plans outside the current anchors.
+> Requirements: `R-evaluation`
+> Rationale: Changing the evaluator can change a conclusion about Symposium even when no runtime behavior changes.
+> Alternatives:
+> - Keeping these rules only in the RFD and implementation guide leaves them outside the anchor review and verification process.
+> Reconsider when: A new evaluation mode or client needs a different contract.
+
+Design document: [Making evaluation rules reviewable as anchors](design-documents/evaluation.md).
 
 ## Contributor decisions
 

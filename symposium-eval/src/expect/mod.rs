@@ -98,6 +98,7 @@ mod tests {
     ];
 
     #[test]
+    /// anchorbook: A-eval-use-verdict#used
     fn used_passes_only_on_a_load() {
         let verdicts = LOADS.map(|load| UseAssertion::Used.decide(load));
 
@@ -113,6 +114,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-use-verdict#not-used
     fn not_used_fails_only_on_a_load() {
         let verdicts = LOADS.map(|load| UseAssertion::NotUsed.decide(load));
 

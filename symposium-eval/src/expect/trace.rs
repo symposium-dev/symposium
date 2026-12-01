@@ -56,6 +56,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#session-start
     fn a_successful_session_start_succeeded() {
         let lines = [
             entry("SessionStart", "claude", 0),
@@ -66,6 +67,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#session-start
     fn only_the_clients_session_start_counts() {
         let lines = [
             entry("UserPromptSubmit", "claude", 0),
@@ -76,6 +78,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#session-start
     fn a_session_start_that_exited_otherwise_failed() {
         let lines = [entry("SessionStart", "claude", 2)];
 

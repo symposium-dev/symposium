@@ -99,6 +99,7 @@ mod tests {
     use super::*;
 
     #[test]
+    /// anchorbook: A-eval-task-editable#patterns
     fn accepts_relative_globs() {
         for pattern in ["src/**", "src/lib.rs", "tests/*.rs", "Cargo.toml"] {
             assert!(EditablePattern::new(pattern).is_ok(), "{pattern}");
@@ -106,6 +107,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-editable#patterns
     fn rejects_patterns_that_are_not_plain_relative_paths() {
         for pattern in [
             "",
@@ -129,6 +131,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-editable#patterns
     fn rejects_patterns_without_a_literal_first_component() {
         for pattern in ["**", "*.toml", "*/lib.rs", "{src,tests}/**", "s?c/**"] {
             assert!(
@@ -157,6 +160,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-editable#patterns
     fn rejects_malformed_globs() {
         assert!(matches!(
             EditablePattern::new("src/[abc"),
@@ -165,6 +169,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-editable#patterns
     fn star_does_not_cross_directories() {
         let matcher = EditablePattern::new("src/*.rs").unwrap().matcher();
 

@@ -15,6 +15,6 @@ project-guidance = "contributing.md"
 implementation-roadmaps = "review.md"
 
 [verification]
-sources = ["src", "tests"]
+sources = ["src", "tests", "symposium-eval/src"]
 output = "target/anchorbook-verify"
 runners = ["nextest"]

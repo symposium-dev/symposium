@@ -1,6 +1,6 @@
 # Agent evaluations
 
-`cargo xtask agent-eval` runs a real Claude Code or Codex CLI session on a small Rust task inside `srt`, with or without Symposium, then grades the code the agent left behind and checks what Symposium did along the way. The approved design and its precise rules are in the [skill evaluation RFD](../rfds/skill-evaluation/README.md) and its [reference](../rfds/skill-evaluation/reference.md). This chapter records how that design maps onto the repository.
+`cargo xtask agent-eval` runs a real Claude Code session on a small Rust task inside `srt` on Linux, with or without Symposium, then grades the code the agent left behind and checks what Symposium did along the way. Start with the [evaluation anchors](../design/evaluation.md) for its design rules and sequence diagram. This chapter records how those rules map onto the repository. The earlier [skill evaluation RFD](../rfds/skill-evaluation/README.md) and its [reference](../rfds/skill-evaluation/reference.md) also describe planned support for Codex, repeated rounds, and aggregate reports.
 
 The runner calls a model, so it never runs in CI. Its model-free parts do: task validation (`--check-tasks`) and the crate's tests.
 
@@ -25,10 +25,10 @@ Each module arrives with the RFD step that needs it:
 | --- | --- | --- |
 | `task` | `task.toml`, the one-test-per-`checks/`-file rule, `--check-tasks` | 1 |
 | `run` | `Batch` and `Trial` directories, the generated `srt` policy, process-tree cleanup | 2 |
-| `client` | `ClientRunner` and the Claude and Codex adapters | 4, 7 |
+| `client` | `ClientRunner` and the Claude session and transcript adapter | 4 |
 | `grade` | The grading copy and its checks | 1 |
 | `expect` | Skill, hook, and sync expectations | 4 |
-| `report` | `result.json`, the batch manifest, `benchmark.json` | 4, 5 |
+| `result` | Per-trial `result.json`, including phase, outcome, provenance, and evidence | 4 |
 
 ## Task parsing
 

@@ -465,6 +465,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-isolation#reads
     fn a_trial_cannot_read_the_batchs_copy_of_the_task() {
         let host = Host::new();
         let batch = host.batch();
@@ -477,6 +478,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-isolation#reads
     fn a_trial_cannot_read_another_trial() {
         let host = Host::new();
         let batch = host.batch();
@@ -495,6 +497,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-baseline#absent
     fn only_a_symposium_trial_can_read_the_staged_symposium() {
         let host = Host::new();
         let batch = host.batch();
@@ -507,6 +510,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-isolation#reads
     fn a_trial_cannot_read_the_checkout_or_a_home() {
         let host = Host::new();
         let batch = host.batch();
@@ -530,6 +534,8 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-isolation#writes
+    /// anchorbook: A-eval-task-resources#delivery
     fn a_trial_writes_only_its_working_directories() {
         let host = Host::new();
         let batch = host.batch();
@@ -559,6 +565,8 @@ mod tests {
 
     /// The file `srt` reads, kept as a record of its format.
     #[test]
+    /// anchorbook: A-eval-isolation#network
+    /// anchorbook: A-eval-credentials#mask
     fn the_policy_is_written_as_literal_paths() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Symposium);

@@ -169,6 +169,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-prompt#unchanged
     fn an_enforced_session_asks_no_permission_and_ends_with_the_prompt() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Symposium);

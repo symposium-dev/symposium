@@ -499,6 +499,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#declaration
     fn one_plain_test_with_inert_items_passes() {
         let source = r#"
             #![allow(dead_code)]
@@ -519,6 +520,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#declaration
     fn test_count_must_be_exactly_one() {
         assert_eq!(
             messages(""),
@@ -531,6 +533,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#declaration
     fn duplicate_test_attributes_are_rejected() {
         assert_eq!(
             messages("#[test] #[test] fn works() {}"),
@@ -571,6 +574,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#declaration
     fn constructs_that_can_hide_tests_are_rejected() {
         const UNSUPPORTED: &str =
             "only built-in attributes that cannot change the tests are allowed";

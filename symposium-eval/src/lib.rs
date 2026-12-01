@@ -198,6 +198,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#no-agent
     fn checking_tasks_runs_none() {
         assert!(parses(&["--check-tasks"]));
         assert!(!parses(&[
@@ -211,6 +212,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#empty
     fn checking_no_tasks_is_an_error() {
         let root = TempDir::new().unwrap();
         let evals = Evals::new(root.path());

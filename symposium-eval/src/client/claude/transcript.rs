@@ -868,6 +868,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-completion#identity
     fn a_transcript_from_another_client_version_is_mismatched() {
         let checked = Version::from_output("2.1.400").unwrap();
 

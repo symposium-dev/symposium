@@ -2,6 +2,8 @@
 
 [Download the recommendations for every unlinked test](unlinked-tests.tsv). Search by test name or filter the `review` column. Each row gives the assertion a reviewer relied on, any existing anchors it supports, and the tested behavior those anchors leave open. Source locations and Cargo test names let you find or run the example.
 
+This is the 54-anchor audit snapshot. The later [evaluation chapter](../design/evaluation.md) adds contracts and test links for evaluator behavior originally classified here as supporting checks.
+
 | Recommendation | Meaning | Tests |
 | --- | --- | ---: |
 | Link existing | The assertions support an existing property. The reviewer found no additional design rule in this test. | 109 |
@@ -32,10 +34,10 @@ The recording RFD assigns future producers to the outer hook wrapper, plugin dis
 
 ## Scope
 
-The reviewed checkout has 54 design anchors. The source inventory contains 2,230 entries. Exactly 111 tests carry explicit evidence links, leaving **2,119 unlinked entries**. The full identifiers of the 111 exclusions agree with the Anchor Book verification run, which passed all 95 criteria.
+The audited checkout had 54 design anchors. The source inventory contains 2,230 entries. Exactly 111 tests carried explicit evidence links, leaving **2,119 unlinked entries**. The full identifiers of the 111 exclusions agreed with the Anchor Book verification run, which passed all 95 criteria.
 
 Linux `cargo nextest list --workspace` enumerated 2,218 tests. Of these, 2,107 lack links, including all 32 ignored by default. The inventory also includes five tests gated to other platforms, four compile-only SDK doctests, two hidden evaluation-task checks and one ignored documentation illustration. Each row retains its inventory status. The reviewers inspected assertions. For an ignored scenario, the recommendation describes what it checks when run.
 
 The full default Linux run passed all 2,186 tests it executed and skipped 32. All four workspace doctests passed.
 
-The report is a snapshot of the working tree. It proposes links to anchor **properties**. Adding a link in source may require a new criterion under that property, especially for an outcome the existing examples do not exercise. The current verification configuration discovers annotations under `src/` and `tests/`. A test in another crate needs that source included before it can serve as executable evidence there.
+The report is a snapshot of the working tree. It proposes links to anchor **properties**. Adding a link in source may require a new criterion under that property, especially for an outcome the existing examples do not exercise. At audit time, verification discovered annotations under `src/` and `tests/`. It now also includes `symposium-eval/src/` for the evaluation anchors.

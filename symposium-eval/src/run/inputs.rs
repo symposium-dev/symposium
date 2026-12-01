@@ -135,6 +135,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-inputs#task
     fn a_change_to_evals_after_the_snapshot_reaches_no_trial() {
         let (_root, source) = source();
         let host = Host::new();
@@ -154,6 +155,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-inputs#task
     fn the_task_is_loaded_from_the_copy() {
         let (_root, source) = source();
         let host = Host::new();

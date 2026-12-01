@@ -17,5 +17,6 @@ To contribute to Symposium, start with the [contribution guide](contributing.md)
 | [Agent support](design/agents.md) | What does the adapter decide for each host? |
 | [Configuration storage](design/configuration.md) | Where do choices and ownership records live across runs? |
 | [Installation](design/installation.md) | How does a plugin run its tools, and which installed files can sync replace or remove? |
+| [Agent evaluation](design/evaluation.md) | How do trials, grading, and evidence decide whether Symposium reached an agent and helped it complete a task? |
 
 The [bootstrap document](design-documents/bootstrap.md) explains how the first anchors were reconstructed from Symposium at `ab351035`. The [review guide](review.md) explains how to run an observation or try a different case.
