@@ -157,10 +157,20 @@ pub enum ReportEvent {
     },
 
     /// A `[plugins] use` entry was recorded by `symposium use`.
-    PluginEnabled { name: String, global: bool },
+    PluginEnabled {
+        name: String,
+        global: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktrees: bool,
+    },
 
     /// A `[plugins] use` entry was dropped by `symposium use --remove`.
-    PluginRemoved { name: String, global: bool },
+    PluginRemoved {
+        name: String,
+        global: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktrees: bool,
+    },
 
     /// A local plugin was linked by `cargo agents plugin try`.
     PluginTried { name: String, global: bool },
@@ -216,6 +226,14 @@ pub enum ReportEvent {
 impl std::fmt::Display for ReportEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&serde_json::to_string(self).unwrap())
+    }
+}
+
+fn use_scope(global: bool, worktrees: bool) -> &'static str {
+    match (global, worktrees) {
+        (true, _) => "every workspace",
+        (false, true) => "this workspace in every git worktree of its repository",
+        (false, false) => "this workspace",
     }
 }
 
@@ -383,20 +401,20 @@ impl ReportEvent {
                 }
                 line
             }
-            Self::PluginEnabled { name, global } => {
-                let scope = if *global {
-                    "every workspace"
-                } else {
-                    "this workspace"
-                };
+            Self::PluginEnabled {
+                name,
+                global,
+                worktrees,
+            } => {
+                let scope = use_scope(*global, *worktrees);
                 format!("✅ enabled {name} for {scope}")
             }
-            Self::PluginRemoved { name, global } => {
-                let scope = if *global {
-                    "every workspace"
-                } else {
-                    "this workspace"
-                };
+            Self::PluginRemoved {
+                name,
+                global,
+                worktrees,
+            } => {
+                let scope = use_scope(*global, *worktrees);
                 format!("➖ removed the {name} enablement for {scope}")
             }
             Self::PluginTried { name, global } => {
