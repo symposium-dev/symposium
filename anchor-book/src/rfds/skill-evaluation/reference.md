@@ -1,6 +1,6 @@
 # Reference: evaluating agent tasks
 
-This page holds the precise rules behind [the skill evaluation RFD](./README.md). Read the RFD's walkthroughs first; this page assumes them.
+This page holds the precise rules behind [the skill evaluation RFD](README.md). Read the RFD's walkthroughs first; this page assumes them.
 
 ## Task format
 

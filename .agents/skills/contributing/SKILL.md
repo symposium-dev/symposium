@@ -5,15 +5,15 @@ description: Write GitHub issues and PRs for the Symposium project and place the
 
 # Contributing tickets and PRs
 
-The rules live in the book page `md/design/contributing-tickets.md`. Read it before writing a ticket; this skill only says where to look and why the pieces exist.
+The rules live in the book page `anchor-book/src/implementation/contributing-tickets.md`. Read it before writing a ticket; this skill only says where to look and why the pieces exist.
 
 ## Where things are
 
-- Board statuses, issue types, and ticket layouts: `md/design/contributing-tickets.md`.
+- Board statuses, issue types, and ticket layouts: `anchor-book/src/implementation/contributing-tickets.md`.
 - Feature (initiative) issues: the issue form in `.github/ISSUE_TEMPLATE/initiative.yml`. Use the form rather than copying its fields, so the issue follows the form when it changes.
 - Bugs: the issue form in `.github/ISSUE_TEMPLATE/bug.yml`. Reproduce the bug before filing it, and include the exact output.
-- PRs: `.github/PULL_REQUEST_TEMPLATE.md`. Answer its disclosure questions (see `md/design/governance.md`).
-- Larger changes whose design is still contested may need an RFD (the `authoring-rfds` skill). Suggest it; do not decide it.
+- PRs: `.github/PULL_REQUEST_TEMPLATE.md`. Answer its disclosure questions (see `anchor-book/src/implementation/governance.md`).
+- A PR changing anchors or decisions includes a new design document, following `anchor-book/src/contributing.md`.
 
 ## Why the pieces exist
 

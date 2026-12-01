@@ -3,7 +3,7 @@
 //! Symposium did along the way.
 //!
 //! This crate is the engine behind `cargo xtask agent-eval`. The approved design
-//! is `md/rfds/skill-evaluation/`; `md/design/agent-eval.md` maps it onto this
+//! is `anchor-book/src/rfds/skill-evaluation/`; `anchor-book/src/implementation/agent-eval.md` maps it onto this
 //! crate's modules.
 
 mod client;

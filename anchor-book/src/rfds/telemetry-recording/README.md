@@ -9,7 +9,7 @@
 - Use purpose-scoped pseudonyms and non-waiting, best-effort recording. Telemetry failure must not disrupt hooks, sync, or commands.
 - Defer upload, server-side handling, and subjective feedback to separate follow-up efforts tracked under [#246](https://github.com/symposium-dev/symposium/issues/246).
 
-Supporting pages: [data contract and exclusions](./contract/recorded-data.md), [telemetry command reference and consent disclosure](./reference/telemetry-command.md), and [configuration and consent states](./reference/configuration.md).
+Supporting pages: [data contract and exclusions](contract/recorded-data.md), [telemetry command reference and consent disclosure](reference/telemetry-command.md), and [configuration and consent states](reference/configuration.md).
 
 ## Motivation
 
@@ -46,7 +46,7 @@ agent skill use  -> extension_invocation_metrics snapshot
 command          -> command
 ```
 
-The [exhaustive data contract](./contract/recorded-data.md) defines the fields, enums, exclusions, and complete JSONL examples. The main design has these invariants:
+The [exhaustive data contract](contract/recorded-data.md) defines the fields, enums, exclusions, and complete JSONL examples. The main design has these invariants:
 
 - Only `Enabled` recording can create telemetry state or files.
 - The producer accepts closed typed data, never arbitrary metadata or raw errors.
@@ -117,9 +117,9 @@ consent-version = 1
 
 Existing users with an unversioned `enabled = true` must consent again. Interactive `init` and `telemetry enable` present the same team-approved disclosure and default to no. Non-interactive calls require an explicit acknowledgement; editing the boolean alone cannot upgrade consent.
 
-The [version 1 disclosure requirements](./reference/telemetry-command.md#disclosure-requirements) define what the disclosure must cover. The command reference includes a complete example for review, but its wording is not fixed implementation text. The team approves the final wording before recording is activated. `init` and `telemetry enable` then use the same snapshot-tested string.
+The [version 1 disclosure requirements](reference/telemetry-command.md#disclosure-requirements) define what the disclosure must cover. The command reference includes a complete example for review, but its wording is not fixed implementation text. The team approves the final wording before recording is activated. `init` and `telemetry enable` then use the same snapshot-tested string.
 
-Editorial changes that preserve coverage and meaning do not require renewed consent. Increase the consent version when collection expands categories, user-derived fields, linkability, timestamp precision, public-name eligibility, or retention, or weakens a normative exclusion. Narrowing collection does not require renewed consent. The [telemetry configuration reference](./reference/configuration.md) defines the effective-state semantics.
+Editorial changes that preserve coverage and meaning do not require renewed consent. Increase the consent version when collection expands categories, user-derived fields, linkability, timestamp precision, public-name eligibility, or retention, or weakens a normative exclusion. Narrowing collection does not require renewed consent. The [telemetry configuration reference](reference/configuration.md) defines the effective-state semantics.
 
 Adding an agent enum value creates a new schema version for each affected event kind because existing typed readers cannot parse the new value. It does not by itself require renewed consent when the fields, categories, timestamp precision, and correlation boundaries remain inside the accepted disclosure.
 
@@ -152,7 +152,7 @@ The `session_start` event is authoritative for observed-session and return measu
 
 Ordinary hook lookup emits no resolution summary. A structured agent skill-use observation may update `extension_invocation_metrics` without emitting a resolution event. Version 1 obtains that observation from Claude's `Skill` signal.
 
-Internal hook dispatch, telemetry management commands, and ineligible external commands emit no command event. See [What Symposium records](./contract/recorded-data.md) for exact fields and invariants.
+Internal hook dispatch, telemetry management commands, and ineligible external commands emit no command event. See [What Symposium records](contract/recorded-data.md) for exact fields and invariants.
 
 ### Event producers
 
@@ -343,7 +343,7 @@ Together with D31 expiry, the daily allowance bounds ordinary retained telemetry
 
 Files survive D30 and become eligible for lazy deletion when `accepted_day - file_day > 30`, first on D31. Cleanup is opportunistic: an operation that reaches private-state persistence records one maintenance attempt for its accepted day, attempts publication, and only then scans the telemetry directory. Inspection and removal failures are counted independently and do not stop later entries; the next attempt waits for a later accepted day. `clear`, `reset-identifiers`, and identifier-window rollover preserve the attempt marker. `clear` deletes event and metric files plus pending count sets, but preserves consent, identity/cohort state, and the latest-opened-day high-water mark. `reset-identifiers` rotates future identifiers without rewriting old files or moving the high-water mark backward.
 
-`disable` stops recording but keeps files by default. Uninstalling Symposium also leaves them. The [telemetry CLI reference](./reference/telemetry-command.md) defines the exact command behavior.
+`disable` stops recording but keeps files by default. Uninstalling Symposium also leaves them. The [telemetry CLI reference](reference/telemetry-command.md) defines the exact command behavior.
 
 #### Multiple agents
 
@@ -355,7 +355,7 @@ Schema versions are per event kind. Semantic or correlation changes create a new
 
 Readers retain malformed and unknown lines, count them separately, and exclude them from typed analysis. Raw `show` preserves their bytes.
 
-The ["What is never recorded" section of the data contract](./contract/recorded-data.md#what-is-never-recorded) is a producer rule. In summary, telemetry excludes prompt and tool content, per-invocation rows, raw errors and payloads, paths and workspace identity, environment/machine/account values, private-source names, arbitrary URLs, global identifiers, and timestamps finer than one second.
+The ["What is never recorded" section of the data contract](contract/recorded-data.md#what-is-never-recorded) is a producer rule. In summary, telemetry excludes prompt and tool content, per-invocation rows, raw errors and payloads, paths and workspace identity, environment/machine/account values, private-source names, arbitrary URLs, global identifiers, and timestamps finer than one second.
 
 Here, the per-invocation exclusion includes individual skill activations and raw agent-facing skill identifiers.
 
@@ -444,9 +444,9 @@ This RFD supplies the closed-day and validated-reader boundary, not an uploader,
 
 ### Proposed documentation
 
-- [What Symposium records](./contract/recorded-data.md): normative fields, enums, examples, and exclusions.
-- [`cargo agents telemetry`](./reference/telemetry-command.md): controls, files, inspection, and concurrency.
-- [Telemetry configuration](./reference/configuration.md): consent and effective-state semantics.
+- [What Symposium records](contract/recorded-data.md): normative fields, enums, examples, and exclusions.
+- [`cargo agents telemetry`](reference/telemetry-command.md): controls, files, inspection, and concurrency.
+- [Telemetry configuration](reference/configuration.md): consent and effective-state semantics.
 
 These remain proposed pages until implementation lands; shipped design/reference chapters continue to describe the current binary.
 

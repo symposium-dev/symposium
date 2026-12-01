@@ -1,9 +1,6 @@
 # `symposium telemetry`
 
-Manage opt-in, per-user usage telemetry. See the
-[telemetry design chapter](../design/telemetry.md) for the event format and the
-[`[telemetry]` configuration](./configuration.md#telemetry) for the underlying
-config key.
+Manage opt-in, per-user usage telemetry. See the [`[telemetry]` configuration](./configuration.md#telemetry) for the underlying config key.
 
 Telemetry is **off by default**, **local-first**, and **never uploaded
 automatically** — you share it yourself. The preference is also offered during

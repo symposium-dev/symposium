@@ -1,4 +1,4 @@
-# Structured report layer
+# Writing command output
 
 Commands produce user-facing output by emitting tracing events with a `report` field. A custom tracing layer (`ReportLayer`) intercepts these events and renders them in one of three modes depending on CLI flags.
 

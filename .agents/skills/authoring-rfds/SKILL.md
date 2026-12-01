@@ -5,16 +5,18 @@ description: Write and structure RFDs (Requests for Discussion) for the Symposiu
 
 # Authoring RFDs
 
+For new changes to anchors or decisions, follow the design-document process in `anchor-book/src/contributing.md`. Use this skill when working on an existing RFD or when the engineer explicitly asks for an RFD.
+
 ## What is an RFD?
 
-An RFD is a proposal for a non-trivial change. It lives in `md/rfds/<name>/README.md` and follows the template in `md/rfds/TEMPLATE/README.md`. RFDs are submitted as PRs; once merged they appear under the "Accepted" section of `md/SUMMARY.md`. When implementation is complete, they move to "Completed".
+An RFD is a proposal for a non-trivial change. It lives in `anchor-book/src/rfds/<name>/README.md` and follows the template in `anchor-book/src/rfds/TEMPLATE/README.md`. RFDs are submitted as PRs; once merged they appear under the "Accepted" section of `anchor-book/src/SUMMARY.md`. When implementation is complete, they move to "Completed".
 
 ## Process
 
-1. Create a subdirectory under `md/rfds/` (e.g., `md/rfds/my-feature/`).
-2. Copy the template from `md/rfds/TEMPLATE/README.md` into `md/rfds/my-feature/README.md`.
+1. Create a subdirectory under `anchor-book/src/rfds/` (e.g., `anchor-book/src/rfds/my-feature/`).
+2. Copy the template from `anchor-book/src/rfds/TEMPLATE/README.md` into `anchor-book/src/rfds/my-feature/README.md`.
 3. Fill in each section.
-4. Add the RFD to `md/SUMMARY.md` under the "Accepted" heading.
+4. Add the RFD to `anchor-book/src/SUMMARY.md` under the "Accepted" heading.
 5. Open a PR. Discussion happens on the PR.
 6. Implementation PRs reference the RFD and update its status section.
 
@@ -37,7 +39,7 @@ An RFD is a proposal for a non-trivial change. It lives in `md/rfds/<name>/READM
 
 - Include subchapters with proposed user-facing documentation (e.g., what the relevant reference page or guide section would look like after the change lands).
 - This serves two purposes: it forces concrete thinking about how the feature is presented, and it gives reviewers something tangible to react to.
-- Place these in additional files within the RFD directory (e.g., `md/rfds/my-feature/proposed-reference.md`).
+- Place these in additional files within the RFD directory (e.g., `anchor-book/src/rfds/my-feature/proposed-reference.md`).
 
 ### Frequently asked questions
 

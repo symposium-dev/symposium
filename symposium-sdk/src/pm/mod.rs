@@ -3,7 +3,7 @@
 //! A [`PackageId`] names a package as a `(pm, name, version)` tuple and a
 //! [`UnvalidatedPlugin`] is what a PM answers with: the canonical shapes from the
 //! [registry-centric plugin distribution
-//! RFD](https://github.com/symposium-dev/symposium/blob/main/md/rfds/registry-centric-plugins/README.md).
+//! RFD](https://github.com/symposium-dev/symposium/blob/main/anchor-book/src/rfds/registry-centric-plugins/README.md).
 //! They live in the SDK because they cross the PM boundary: both Symposium and
 //! a package-manager binary speak in them.
 //!

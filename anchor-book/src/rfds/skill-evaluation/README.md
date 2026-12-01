@@ -34,7 +34,7 @@ This RFD builds the smallest runner that closes these gaps.
 
 Out of scope for now: model-graded or human checks, more clients, parallel trials, and importing `evals.json` files.
 
-The rest of this RFD follows the runner from the user's side: [what happens when you run an eval](#what-happens-when-you-run-an-eval), using `formatting`, then [comparing with and without Symposium](#comparing-with-and-without-symposium), using `store-durability`, and [what you do when you write an eval](#what-you-do-when-you-write-an-eval). The precise rules are on [a reference page](./reference.md); you should not need them to follow the proposal.
+The rest of this RFD follows the runner from the user's side: [what happens when you run an eval](#what-happens-when-you-run-an-eval), using `formatting`, then [comparing with and without Symposium](#comparing-with-and-without-symposium), using `store-durability`, and [what you do when you write an eval](#what-you-do-when-you-write-an-eval). The precise rules are on [a reference page](reference.md); you should not need them to follow the proposal.
 
 A few terms, from [Anthropic's guide to agent evals](https://anthropic.com/engineering/demystifying-evals-for-ai-agents):
 
@@ -61,7 +61,7 @@ The task asks the agent to add a small function to a crate. Its plugin carries a
 
 It then runs `symposium init` with global hooks and a registry holding only the task's plugins. It does **not** run `symposium sync`, so the skill directory starts empty. Installing the skill is Symposium's job during the session, and that is part of what the trial checks.
 
-**2. Start the agent.** The runner launches `claude` inside `srt` with the task's prompt. The agent can write only inside its trial directory and can reach only the model API. It cannot see your home directory or `evals/`, where the hidden tests live; it can still read system and toolchain files. The [reference](./reference.md#isolation) gives the exact boundary.
+**2. Start the agent.** The runner launches `claude` inside `srt` with the task's prompt. The agent can write only inside its trial directory and can reach only the model API. It cannot see your home directory or `evals/`, where the hidden tests live; it can still read system and toolchain files. The [reference](reference.md#isolation) gives the exact boundary.
 
 **3. Symposium syncs.** When the session starts, Claude Code runs Symposium's `SessionStart` hook. Symposium sees the project, installs the `rust-formatting` skill, and asks Claude Code to reload its skills so the first prompt can use it. That last part is the suspected bug [described below](#reload-skills-after-the-first-sync): Symposium does not ask today.
 
@@ -80,7 +80,7 @@ A successful load shows the skill reached the agent in that same session. It doe
 
 The agent's own tests alone prove little, since they could pass with nothing meaningful in them. The hidden tests are what check the behavior the task asked for.
 
-**7. Report the result.** A `formatting` trial **passes** when every check in steps 5 and 6 passes, and **fails** when any of them fails. It is **inconclusive** when the evidence cannot decide a check and nothing failed: for example, part of the transcript could not be read, so it cannot show a skill load, or the hook evidence is missing or contradicts the transcript. A timeout or client error is a failure, and so is a session whose ending the runner could not observe. The [reference](./reference.md#expectations) has the exact rules.
+**7. Report the result.** A `formatting` trial **passes** when every check in steps 5 and 6 passes, and **fails** when any of them fails. It is **inconclusive** when the evidence cannot decide a check and nothing failed: for example, part of the transcript could not be read, so it cannot show a skill load, or the hook evidence is missing or contradicts the transcript. A timeout or client error is a failure, and so is a session whose ending the runner could not observe. The [reference](reference.md#expectations) has the exact rules.
 
 The trial's result directory keeps the transcript, the submission as the agent left it, the grading output, the hook traces, and Symposium's log, so any result can be checked by hand. A rerun creates a new batch; earlier results are never overwritten.
 
@@ -275,15 +275,15 @@ Isolated trials, checks on the outcome rather than the steps, a baseline over se
 
 ### Why `srt`?
 
-It restricts reads, writes, and network for the client and every process it starts, with no container image to maintain, and puts the same boundary around both clients. The clients' own sandboxes differ: Codex documents no way to restrict reads, and Claude Code's sandbox does not cover its file tools. See [Isolation](./reference.md#isolation).
+It restricts reads, writes, and network for the client and every process it starts, with no container image to maintain, and puts the same boundary around both clients. The clients' own sandboxes differ: Codex documents no way to restrict reads, and Claude Code's sandbox does not cover its file tools. See [Isolation](reference.md#isolation).
 
 ### Why grade only the editable files?
 
-So the agent cannot make a hidden test pass by editing `Cargo.toml`, a build script, or the fixture crate. See [Grading the code](./reference.md#grading-the-code).
+So the agent cannot make a hidden test pass by editing `Cargo.toml`, a build script, or the fixture crate. See [Grading the code](reference.md#grading-the-code).
 
 ### Why count timeouts as failures?
 
-Excluding them would let a configuration look better by failing early. See [Outcomes and counting](./reference.md#outcomes-and-counting).
+Excluding them would let a configuration look better by failing early. See [Outcomes and counting](reference.md#outcomes-and-counting).
 
 ### Why several trials?
 

@@ -22,6 +22,8 @@
     </div>
 </div>
 
+This guide covers using Symposium in your projects and publishing skills and plugins for its users. To work on Symposium itself, start with the [anchorbook contribution guide](./anchorbook/contributing.md).
+
 ## Getting started
 
 ```bash

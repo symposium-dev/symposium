@@ -30,15 +30,22 @@ cat "$trial_dir/config.toml"
 
 ## Build and preview
 
-The preview uses the same Anchor Book and mdBook versions as the Pages build. From the repository root:
+From the repository root:
+
+```sh
+cargo task serve -p 3002
+```
+
+The task uses the same versions as the Pages build, Anchor Book 0.1.0, mdBook 0.5.4, and mdbook-mermaid 0.17.1. It uses matching tools on `PATH` and installs missing versions into `target/book-tools/`. The initial setup needs access to crates.io. Later builds reuse the installed tools.
+
+The preview requires Python 3. It serves the user guide at `http://localhost:3002/` and this anchorbook at `http://localhost:3002/anchorbook/`. Use `-p 3003` to choose another port, or omit `-p` for the default of 3002. After editing either book, run `cargo task build` and refresh.
+
+For standalone structural checks and verification commands, install the CLI tools on your `PATH`:
 
 ```sh
 cargo install --locked --version 0.1.0 anchor-book
-cargo install mdbook --version 0.5.4 --locked
-cargo install mdbook-mermaid --version 0.17.1 --locked
 cargo install cargo-nextest --version 0.9.151 --locked
 anchorbook check --config anchorbook.toml
-mdbook serve anchor-book --hostname 127.0.0.1 --port 3002
 ```
 
 ## Test coverage

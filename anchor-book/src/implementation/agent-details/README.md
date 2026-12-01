@@ -1,4 +1,4 @@
-# Agent details
+# Agent integration notes
 
 > **Disclaimer:** These documents reflect our current understanding of each agent's hook system
 > and extensibility surface. They are maintained as working references for symposium development,
@@ -18,13 +18,13 @@ The tables below summarize the answers for each agent. Individual agent pages co
 
 | Agent | Project config path | Global config path | Format |
 |---|---|---|---|
-| [Antigravity CLI](./antigravity-cli.md) | `.agents/hooks.json` | `~/.gemini/config/hooks.json` | JSON, named entries per hook |
-| [Claude Code](./claude-code.md) | `.claude/settings.json` | `~/.claude/settings.json` | JSON, `hooks` key with matcher groups |
-| [GitHub Copilot](./copilot.md) | `.github/hooks/*.json` | `~/.copilot/settings.json` | JSON, `version: 1` with `hooks` key |
-| [Codex CLI](./codex-cli.md) | `.codex/hooks.json` | `~/.codex/hooks.json` | JSON, `hooks` key with matcher groups |
-| [Kiro](./kiro.md) | `.kiro/agents/*.json` | `~/.kiro/agents/*.json` | JSON, `hooks` key in agent config |
-| [OpenCode](./opencode.md) | `.opencode/plugins/` | `~/.config/opencode/plugins/` | JS/TS plugins (not shell hooks) |
-| [Goose](./goose.md) | *(no hooks)* | *(no hooks)* | N/A |
+| [Antigravity CLI](antigravity-cli.md) | `.agents/hooks.json` | `~/.gemini/config/hooks.json` | JSON, named entries per hook |
+| [Claude Code](claude-code.md) | `.claude/settings.json` | `~/.claude/settings.json` | JSON, `hooks` key with matcher groups |
+| [GitHub Copilot](copilot.md) | `.github/hooks/*.json` | `~/.copilot/settings.json` | JSON, `version: 1` with `hooks` key |
+| [Codex CLI](codex-cli.md) | `.codex/hooks.json` | `~/.codex/hooks.json` | JSON, `hooks` key with matcher groups |
+| [Kiro](kiro.md) | `.kiro/agents/*.json` | `~/.kiro/agents/*.json` | JSON, `hooks` key in agent config |
+| [OpenCode](opencode.md) | `.opencode/plugins/` | `~/.config/opencode/plugins/` | JS/TS plugins (not shell hooks) |
+| [Goose](goose.md) | *(no hooks)* | *(no hooks)* | N/A |
 
 ### Command field
 
@@ -50,7 +50,7 @@ The tables below summarize the answers for each agent. Individual agent pages co
 | OpenCode | 60,000 | milliseconds (community hooks plugin) |
 | Goose | N/A | N/A |
 
-Symposium registers 10 seconds for Codex and Copilot and 30 for Antigravity, and leaves the others at their defaults. Plugin hooks run inside that budget, limited to 5 seconds each and 8 together (see [the hook flow](../hook-flow.md)).
+Symposium registers 10 seconds for Codex and Copilot and 30 for Antigravity, and leaves the others at their defaults. Plugin hooks run inside that budget, limited to 5 seconds each and 8 together (see [the dispatch deadline](../../design/hooks.md#A-hook-budget)).
 
 ## Event names
 
@@ -130,7 +130,7 @@ All shell-based agents use the same convention (where applicable):
 | OpenCode | `.opencode/skills/<name>/SKILL.md` | `~/.agents/skills/<name>/SKILL.md` |
 | Goose | *(N/A — uses MCP extensions)* | *(N/A)* |
 
-Symposium uses the vendor-neutral `.agents/skills/` path whenever the agent supports it, falling back to agent-specific paths (e.g., `.claude/skills/`, `.kiro/skills/`) when required. Codex CLI and OpenCode also support `.agents/skills/` natively; OpenCode still gets `.opencode/skills/`, so that an agent taking a plugin does not also find OpenCode's per-skill copies of its skills (see [OpenCode](./opencode.md#skills)).
+Symposium uses the vendor-neutral `.agents/skills/` path whenever the agent supports it, falling back to agent-specific paths (e.g., `.claude/skills/`, `.kiro/skills/`) when required. Codex CLI and OpenCode also support `.agents/skills/` natively; OpenCode still gets `.opencode/skills/`, so that an agent taking a plugin does not also find OpenCode's per-skill copies of its skills (see [OpenCode](opencode.md#skills)).
 
 ### Custom instructions
 
@@ -168,7 +168,7 @@ symposium reports success for a file the agent never reads.
 Notes that cost real debugging time:
 
 - Claude Code ignores `mcpServers` in `settings.json` at both scopes - that file
-  is hooks only. See [Claude Code](./claude-code.md#mcp-server-registration).
+  is hooks only. See [Claude Code](claude-code.md#mcp-server-registration).
 - The Copilot **CLI** requires the `mcpServers` wrapper; entries written bare at
   the top level make it reject the whole file (`mcpServers: Required`), taking
   the user's own servers down with it. `.vscode/mcp.json` belongs to the VS Code

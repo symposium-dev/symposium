@@ -109,7 +109,7 @@ It is deliberately the last word. Every other mechanism (a trusted registry, `au
 
 A decline at the discovery prompt is recorded here too, which is the same rule seen from the other side: having said "never ask again" about a dependency's plugin, the user does not get asked again, and does not silently get the plugin either.
 
-Unlike `use`, a `disable` entry carries no workspace scope: it is global. See [enablement configuration](./discovery-sync/README.md#enablement-configuration) for the full precedence rules.
+Unlike `use`, a `disable` entry carries no workspace scope: it is global. See [enablement configuration](discovery-sync/README.md#enablement-configuration) for the full precedence rules.
 
 
 ## As a crate author
@@ -184,7 +184,7 @@ Every plugin has a canonical identifier — a tuple `(pm, name, version)` — as
 
 #### Predicates
 
-The plugin itself and each of its subsections can be gated with a `predicates = [...]` field (plus the `depends-on` shorthand). When a plugin is installed, the content is only *activated* if the predicates match. The full model is in the [predicates reference](../../reference/predicates.md); the functions are:
+The plugin itself and each of its subsections can be gated with a `predicates = [...]` field (plus the `depends-on` shorthand). When a plugin is installed, the content is only *activated* if the predicates match. The full model is in the [predicates reference](../../../reference/predicates.html); the functions are:
 
 * `depends-on(<name>)`, true if some project in the workspace depends on `<name>`. A version requirement is allowed (`depends-on(serde>=1.0)`), and `depends-on(*)` matches any workspace.
 * `workspace-member()`, true if the plugin this predicate belongs to is defined by a member of the active workspace.
@@ -246,7 +246,7 @@ What a PM returns is an *unvalidated plugin*: a resolved id, a content directory
 
 A **package-id** is a tuple `(pm, name, version)` where all three components are PM-defined strings. Examples: `(cargo, serde, 1.0.210)`, `(git, github.com/rtk-ai/rtk, abc123def)`, `(recommendations, cargo/serde, 0.1.0)`. There is no mandated string-serialized format — the tuple is the identity.
 
-See the [PM interface sub-RFD](./pm-interface/README.md) for full protocol details.
+See the [PM interface sub-RFD](pm-interface/README.md) for full protocol details.
 
 #### Example: The recommendations registry
 
@@ -319,10 +319,10 @@ The tradeoff is that some plugins don't have a natural "home" in a language-spec
 
 We plan follow-up RFDs with more details on each component:
 
-- **[Plugin model](./plugin-model/README.md)** — what a plugin is, `Symposium.toml` structure, defaults (skill discovery, implicit installations), predicates, chained plugins, installed vs. active.
-- **[PM interface](./pm-interface/README.md) + [Cargo PM](./cargo-pm/README.md)** — the JSON-RPC protocol for PM binaries, error semantics, caching contract. The cargo PM specifically: `resolve` schema, `fetch` via cargo toolchain, `list-deps` from `Cargo.lock`.
-- **[Discovery & sync](./discovery-sync/README.md)** — the two-phase discovery algorithm (`list-deps` on all PMs, then `search` on all PMs for each dep), hook-triggered notification, prompt UX, auto-install configuration.
-- **[User-managed plugins](./user-managed-plugins/README.md)** — `symposium use`/`remove`/`status` commands, config file format, version requirement syntax, global vs. workspace-local scoping.
+- **[Plugin model](plugin-model/README.md)** — what a plugin is, `Symposium.toml` structure, defaults (skill discovery, implicit installations), predicates, chained plugins, installed vs. active.
+- **[PM interface](pm-interface/README.md) + [Cargo PM](cargo-pm/README.md)** — the JSON-RPC protocol for PM binaries, error semantics, caching contract. The cargo PM specifically: `resolve` schema, `fetch` via cargo toolchain, `list-deps` from `Cargo.lock`.
+- **[Discovery & sync](discovery-sync/README.md)** — the two-phase discovery algorithm (`list-deps` on all PMs, then `search` on all PMs for each dep), hook-triggered notification, prompt UX, auto-install configuration.
+- **[User-managed plugins](user-managed-plugins/README.md)** — `symposium use`/`remove`/`status` commands, config file format, version requirement syntax, global vs. workspace-local scoping.
 
 ### Future work
 

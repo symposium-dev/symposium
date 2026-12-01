@@ -1,3 +1,3 @@
 # Reference
 
-The reference defines the behavior of the Symposium system in detail.
+Use this reference to configure Symposium, look up commands and supported agents, and define plugins, skills, and hook handlers.

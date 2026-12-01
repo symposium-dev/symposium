@@ -4,6 +4,8 @@ Symposium gives coding agents skills, hook handlers, and tools that apply to the
 
 Start with [packages, plugins, and their names](design/names.md), then follow [what happens when Claude opens a session in a Rust workspace](design/session-start.md#A-flow-session).
 
+To contribute to Symposium, start with the [contribution guide](contributing.md).
+
 | Chapter | Design question |
 | --- | --- |
 | [Packages, plugins, and their names](design/names.md) | What does a package ID identify? How does it relate to a plugin name or a skill name? |

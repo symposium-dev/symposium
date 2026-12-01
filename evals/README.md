@@ -13,5 +13,5 @@ evals/
     solution/            # optional; files copied over the starter
 ```
 
-Adding an evaluation means adding a directory here. The format and its rules are in [the RFD reference](../md/rfds/skill-evaluation/reference.md#task-format).
+Adding an evaluation means adding a directory here. The format and its rules are in [the RFD reference](../anchor-book/src/rfds/skill-evaluation/reference.md#task-format).
 Validate every task with `cargo xtask agent-eval --check-tasks`. When a task has a `solution/`, it is graded too.

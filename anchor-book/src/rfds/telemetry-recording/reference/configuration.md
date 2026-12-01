@@ -23,7 +23,7 @@ Symposium records telemetry only when `enabled` is true and `consent-version` ma
 | `enabled = true` with absent/non-`1` version | Consent required; record nothing |
 | `enabled = true` and `consent-version = 1`   | Enabled                          |
 
-The binary chooses the current consent version. The configuration value records which disclosure the user accepted; it cannot select an arbitrary version. The [version 1 disclosure requirements](./telemetry-command.md#disclosure-requirements) define what that disclosure covers.
+The binary chooses the current consent version. The configuration value records which disclosure the user accepted; it cannot select an arbitrary version. The [version 1 disclosure requirements](telemetry-command.md#disclosure-requirements) define what that disclosure covers.
 
 The complete prompt on that page is an example, not fixed implementation text. Interactive `init` and `telemetry enable` present the same final text approved by the team.
 

@@ -6,7 +6,7 @@ Replacing path separators with ordinary filename characters loses information: `
 
 ## Known hook implementation gaps
 
-The following issues were identified by auditing our hook implementations against the agent reference docs (`md/design/agent-details/`). They don't cause crashes (the fallback path handles events without agent-specific handlers) but mean some features are incomplete.
+The following issues were identified by auditing our hook implementations against the [agent reference docs](agent-details/README.md). They don't cause crashes (the fallback path handles events without agent-specific handlers) but mean some features are incomplete.
 
 ### A tool decision has to reach the agent in the form it honors
 

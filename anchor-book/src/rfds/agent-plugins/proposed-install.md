@@ -1,6 +1,6 @@
 # How extensions are installed
 
-> Proposed page for the [Agent Plugins interoperability](./README.md) RFD. This is how the install-locations part of [Agents](../../design/agents.md) would read once the compile step lands.
+> Proposed page for the [Agent Plugins interoperability](README.md) RFD. This is how the install-locations part of [Agents](../../design/agents.md) would read once the compile step lands.
 
 Symposium decides which plugins apply to your workspace, then hands each agent the result. For most agents it hands over a **plugin directory**, which is the unit agents themselves use.
 
@@ -137,7 +137,7 @@ Cleanup keys on the `.symposium` marker rather than the directory name, so a plu
 
 ## What is not in the directory
 
-**MCP servers.** Registered separately. See [plugin definitions](../../reference/plugin-definition.md) for how registration works and what `[mcp] enabled` controls.
+**MCP servers.** Registered separately. See [plugin definitions](../../../reference/plugin-definition.html) for how registration works and what `[mcp] enabled` controls.
 
 **Hooks.** Symposium registers only its own hook handler with an agent, and dispatches plugin hooks itself. This is what lets a hook be written once in a vendor-neutral format and still run on every agent that supports hooks, and it is why a hook's predicates are checked on each dispatch rather than once at install time.
 

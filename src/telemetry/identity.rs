@@ -596,7 +596,7 @@ mod tests {
     use super::*;
 
     const RECORDED_DATA: &str =
-        include_str!("../../md/rfds/telemetry-recording/contract/recorded-data.md");
+        include_str!("../../anchor-book/src/rfds/telemetry-recording/contract/recorded-data.md");
 
     const TEST_HEX: &str = "00112233445566778899aabbccddeeff";
 

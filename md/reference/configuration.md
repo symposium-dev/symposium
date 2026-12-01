@@ -87,16 +87,11 @@ Each `[[agent]]` entry identifies an agent you use. You can configure multiple a
 
 ## `[telemetry]`
 
-Opt-in, per-user usage telemetry. Off by default. When enabled, Symposium
-appends anonymous events as JSON lines to a local, per-day log under
-`~/.symposium/telemetry/`. **Nothing is uploaded automatically** — you inspect
-and share the data yourself with `symposium telemetry show`. The preference
-is also collected during `symposium init`. See the
-[telemetry design chapter](../design/telemetry.md) for the event format.
+Stores the per-user telemetry preference, which defaults to off. `symposium init` collects this preference, and `symposium telemetry enable` or `disable` updates it. Recording from hooks and commands has yet to be connected. See [`symposium telemetry`](./symposium-telemetry.md) for inspecting existing local event files.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | bool | `false` | Record anonymous usage events (session starts, prompts, tool usage; counts and metadata only, no prompt or command content). Toggle with `symposium telemetry enable` / `disable`. |
+| `enabled` | bool | `false` | Save the telemetry opt-in preference. Toggle with `symposium telemetry enable` / `disable`. |
 
 ```toml
 [telemetry]
@@ -126,7 +121,7 @@ Defines additional registries: directories or repositories offering plugins. Eac
 
 ## `[[package-manager]]`
 
-Adds a package manager for an ecosystem Symposium does not know natively. Each entry names a binary that speaks the [package-manager protocol](../design/module-structure.md#pmremoters--out-of-process-package-managers); Symposium spawns it on first use and talks to it over stdin/stdout.
+Adds a package manager for an ecosystem Symposium does not know natively. Each entry names a binary that speaks the [package-manager protocol](../anchorbook/design/plugin-managers.html#A-pm-protocol). Symposium spawns it on first use and talks to it over stdin/stdout.
 
 ```toml
 [[package-manager]]

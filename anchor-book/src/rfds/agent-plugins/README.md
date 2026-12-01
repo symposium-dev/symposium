@@ -144,7 +144,7 @@ On the install side, two plugins from different origins can resolve to the same 
 
 There is one backend, not one per agent. It renders the compiled model into the manifests described in [Change in a nutshell](#change-in-a-nutshell) and installs the result by whichever mechanism the agent supports: pointing the agent at the directory where it was written, or copying it into a folder the agent reads. Claude Code's manifest is a renderer over that one model rather than a separate design.
 
-Which agent gets which mechanism, at which path, and what each of those was verified against is recorded per agent in [Agent details](../../design/agent-details/README.md), and [Which agents can scope a plugin to a project](#which-agents-can-scope-a-plugin-to-a-project) covers the scoping each agent can express.
+Which agent gets which mechanism, at which path, and what each of those was verified against is recorded per agent in [Agent details](../../implementation/agent-details/README.md), and [Which agents can scope a plugin to a project](#which-agents-can-scope-a-plugin-to-a-project) covers the scoping each agent can express.
 
 OpenCode extends through TypeScript modules and offers no directory-shaped plugin unit, so it retains the per-skill install path, as Kiro does until its powers are verified. Goose does offer one since 1.40: a root `plugin.json` beside a `skills/` folder, found by its presence in a folder Goose reads.
 
@@ -166,7 +166,7 @@ An author who wants a portable package to be dependency-scoped under Symposium d
 
 ### Failure containment
 
-The format requires failures to be contained to the smallest affected unit and reported rather than suppressed, which matches how the report layer behaves. A manifest that violates its schema rejects that package alone and leaves the rest of the registry loading. An unrecognized top-level manifest field is reported and ignored. An invalid skill is skipped. A path that resolves outside the package directory is denied at the narrowest applicable boundary, as a security point: a package supplies only what is inside its own folder. That covers the manifest, the `skills` folder and each `SKILL.md`, and also links inside a skill's content, which are skipped and reported, while the links of other skill sources are followed wherever they point ([Symlinks in skill content](../../reference/skill-definition.md#symlinks-in-skill-content)).
+The format requires failures to be contained to the smallest affected unit and reported rather than suppressed, which matches how the report layer behaves. A manifest that violates its schema rejects that package alone and leaves the rest of the registry loading. An unrecognized top-level manifest field is reported and ignored. An invalid skill is skipped. A path that resolves outside the package directory is denied at the narrowest applicable boundary, as a security point: a package supplies only what is inside its own folder. That covers the manifest, the `skills` folder and each `SKILL.md`, and also links inside a skill's content, which are skipped and reported, while the links of other skill sources are followed wherever they point ([Symlinks in skill content](../../../reference/skill-definition.html#symlinks-in-skill-content)).
 
 ### Ordering
 
@@ -281,4 +281,4 @@ Kiro is not installed here and remains unconfirmed.
 
 Implementation is in progress; the [implementation plan](#implementation-plan) names the pull requests behind each step.
 
-See [Proposed: Agent Plugins packages](./proposed-reference.md) for the intended authoring reference and [Proposed: How extensions are installed](./proposed-install.md) for the resulting install locations.
+See [Proposed: Agent Plugins packages](proposed-reference.md) for the intended authoring reference and [Proposed: How extensions are installed](proposed-install.md) for the resulting install locations.

@@ -1,12 +1,12 @@
 # Agent Plugins packages
 
-> Proposed reference page for the [Agent Plugins interoperability](./README.md) RFD. This is how `md/reference/` would read once support lands.
+> Proposed reference page for the [Agent Plugins interoperability](README.md) RFD. This is how `md/reference/` would read once support lands.
 
-Symposium can load packages in the [Agent Plugins 1.0.0](https://agent-plugins.org/) format, next to its own [plugin definitions](../../reference/plugin-definition.md). One of these packages is a folder with a `plugin.json` manifest and a `skills/` folder.
+Symposium can load packages in the [Agent Plugins 1.0.0](https://agent-plugins.org/) format, next to its own [plugin definitions](../../../reference/plugin-definition.html). One of these packages is a folder with a `plugin.json` manifest and a `skills/` folder.
 
 Loading one gives you its skills in every agent you have set up, including the agents that cannot read the format themselves.
 
-Symposium reads the skills half of the format. The format's other component type, MCP servers, is reported as unsupported. Declare those in a [`Symposium.toml`](../../reference/plugin-definition.md) plugin.
+Symposium reads the skills half of the format. The format's other component type, MCP servers, is reported as unsupported. Declare those in a [`Symposium.toml`](../../../reference/plugin-definition.html) plugin.
 
 ## Layout
 
@@ -63,17 +63,17 @@ The manifest has no way to say when a package applies, so one that comes from a 
 }
 ```
 
-Other clients must ignore keys they do not know, so this costs you nothing in portability. The fields take the same syntax as a `Symposium.toml` plugin gate. See [Predicates](../../reference/predicates.md).
+Other clients must ignore keys they do not know, so this costs you nothing in portability. The fields take the same syntax as a `Symposium.toml` plugin gate. See [Predicates](../../../reference/predicates.html).
 
 ## Skills
 
-Every direct child of `skills/` that holds a `SKILL.md` is one skill, in the usual [skill format](../../reference/skill-definition.md). Deeper folders are not searched. A broken skill (malformed frontmatter, or missing a field the skill format requires) is skipped and reported, and the rest of the package still loads.
+Every direct child of `skills/` that holds a `SKILL.md` is one skill, in the usual [skill format](../../../reference/skill-definition.html). Deeper folders are not searched. A broken skill (malformed frontmatter, or missing a field the skill format requires) is skipped and reported, and the rest of the package still loads.
 
-Where those skills end up per agent is covered in [How extensions are installed](./proposed-install.md).
+Where those skills end up per agent is covered in [How extensions are installed](proposed-install.md).
 
 ## What the format cannot carry
 
-Hooks, subcommands, installations, and custom predicates are not in the format, so one of these packages cannot declare them. Use a [`Symposium.toml`](../../reference/plugin-definition.md) plugin when you need those.
+Hooks, subcommands, installations, and custom predicates are not in the format, so one of these packages cannot declare them. Use a [`Symposium.toml`](../../../reference/plugin-definition.html) plugin when you need those.
 
 ## What happens when something is wrong
 

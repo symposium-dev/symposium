@@ -1,6 +1,6 @@
 //! Dual-mode agent integration tests.
 //!
-//! See `md/design/running-tests.md` for how to run these.
+//! See `anchor-book/src/implementation/running-tests.md` for how to run these.
 
 use std::fs;
 use std::path::{Path, PathBuf};

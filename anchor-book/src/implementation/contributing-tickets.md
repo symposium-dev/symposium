@@ -2,7 +2,7 @@
 
 Work is tracked as GitHub issues on the [Symposium project board](https://github.com/orgs/symposium-dev/projects/6). This page covers how the board is organised and how to write a ticket that someone (human or agent) can pick up and build.
 
-The goal is that a ticket's description is reviewed before the work starts. A good description is quick to review and leaves the implementer few open questions.
+The [anchorbook contribution guide](../contributing.md) defines the design review process. Use a ticket to describe the work and link its design document and affected anchors. A good description is quick to review and leaves the implementer few open questions.
 
 ## The board
 
@@ -11,7 +11,7 @@ Each item has one of these statuses:
 | Status | Meaning |
 | --- | --- |
 | Backlog | Recorded, not yet planned |
-| Discussion | The what or the how is still being discussed (on Zulip, in the sync meeting, or in an RFD) |
+| Discussion | The what or the how is still being discussed (in a design document, on Zulip, or in the sync meeting) |
 | Todo | Description is reviewed and the work is ready to pick up |
 | In Progress | Someone is working on it |
 | Review | A PR is open |
@@ -25,16 +25,17 @@ Each item has one of these statuses:
 
 The type carries the size, so don't add "Size: epic" or similar to the description.
 
-## Ticket, RFD, or epic?
+## Ticket types and design documents
 
-These are guidelines, not rules. The person filing the issue makes the call, and a reviewer may suggest a different one.
+A PR that adds, changes, or removes an anchor or decision includes a new design document as described in the [contribution guide](../contributing.md#how-we-review-changes).
+
+Choose the issue type using these guidelines. The person filing the issue makes the call, and a reviewer may suggest a different one.
 
 - If the design is settled and only the work remains, it is usually a **Task**.
-- If the change is larger and the design or its user-facing impact is still contested, consider an [RFD](../rfds/rfd-process/README.md) first.
-- If it is a whole initiative, it is usually a **Feature**, broken down into RFDs and Tasks as the design firms up.
+- If it is a whole initiative, it is usually a **Feature**, broken down into design changes and Tasks as the design firms up.
 - If Symposium does something wrong, it is a **Bug**.
 
-An agent drafting a ticket suggests a type, and whether an RFD might be needed, and asks the person it works for to confirm.
+An agent drafting a ticket suggests a type and identifies the design document needed for any anchor or decision changes.
 
 ## Writing a ticket
 
@@ -45,7 +46,7 @@ Say what changes, in plain words. No scenario numbers or `[tag]` prefixes.
 - Bad: `[S3] notice`
 - Good: `Show the plugin consent notice once per session`
 
-RFD PRs are titled `RFD: <title>`, for example `RFD: Automated plugin audits`.
+Name a design PR for the change its anchors and decisions describe.
 
 ### Requirements and examples
 
@@ -64,7 +65,7 @@ Describe what done means with requirements and examples. The vocabulary comes fr
   session and sends three prompts; the notice appears once, at session start, naming both.
 ```
 
-If an RFD will refine the requirements, mark them provisional.
+If the design review will refine the requirements, mark them provisional.
 
 ### Task layout
 
@@ -84,7 +85,7 @@ Open Features with the **Initiative** issue form (`.github/ISSUE_TEMPLATE/initia
 - **What and why**
 - **Definition**: requirements and examples, as above.
 - **Zulip discussion**: where the initiative is discussed.
-- **RFD**: the RFD PR, if there is one.
+- **RFD**: the form uses this label for the design link. Link the design document or its PR here. Existing initiatives may link an RFD.
 - **Code PRs**: a checklist filled in as PRs open. Each PR says "Part of #N" in its description.
 - **Notes**: the roadmap it came from, dependencies on other initiatives, and open questions.
 
@@ -98,12 +99,12 @@ Open bugs with the **Bug** issue form (`.github/ISSUE_TEMPLATE/bug.yml`), which 
 - **Environment**: Symposium version or commit, agent and its version, OS.
 - **Notes**: suspected cause, possible fixes, related issues or PRs.
 
-A bug needs no description review before it is fixed, unless the expected result is itself a design question. Then treat it like a Task.
+A bug needs no description review before it is fixed. If the fix requires changing an anchor or a decision, include a new design document in the PR and review the changed rule.
 
 ## From ticket to PR
 
 1. Draft the description and move the item to Discussion.
-2. Get a quick review of the description from a core team member (on [Zulip](https://symposium-dev.zulipchat.com) or in the [sync meeting](./governance.md#sync-meeting)), then move it to Todo.
-3. Build it. The PR follows the PR template and the [disclosure policy](./governance.md#pr-disclosure-policy), and says "Part of #N" or "Closes #N".
+2. Get a quick review of the description from a core team member (on [Zulip](https://symposium-dev.zulipchat.com) or in the [sync meeting](governance.md#sync-meeting)), then move it to Todo.
+3. Build it. The PR follows the PR template and the [disclosure policy](governance.md#pr-disclosure-policy), and says "Part of #N" or "Closes #N".
 
-Review requirements for the PR itself are in the [merge policy](./governance.md#pr-merge-policy).
+Review requirements for the PR itself are in the [merge policy](governance.md#pr-merge-policy).

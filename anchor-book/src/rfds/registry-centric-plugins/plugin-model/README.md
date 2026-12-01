@@ -141,7 +141,7 @@ The plugin itself and each of its subsections can be gated with a `predicates = 
 
 The functions are listed in the parent RFD's [predicates
 section](../README.md#predicates) and specified in full in the [predicates
-reference](../../../reference/predicates.md): `depends-on(<atom>)`,
+reference](../../../../reference/predicates.html): `depends-on(<atom>)`,
 `workspace-member()`, `env(...)`, `path_exists(...)`, `shell(...)`, and the
 combinators `not`, `any`, `all`.
 

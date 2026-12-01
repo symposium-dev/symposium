@@ -1,6 +1,6 @@
 //! Custom `symposium --help` renderer.
 //!
-//! clap's auto help flag and help subcommand are disabled (see[`crate::cli::Cli`]), so top-level `--help` / `-h` / `help` / no-subcommand invocations land here *after* parsing and get an audience-grouped help text per `md/design/subcommands.md`.
+//! clap's auto help flag and help subcommand are disabled (see[`crate::cli::Cli`]), so top-level `--help` / `-h` / `help` / no-subcommand invocations land here *after* parsing and get audience-grouped help text.
 //!
 //! The header and options block are sliced out of clap's own rendered help, so the only hand-coded strings are the two section headings.
 //! If clap's format ever drifts and a slice marker isn't found, we fall back to clap's unmodified help rather than panic.
