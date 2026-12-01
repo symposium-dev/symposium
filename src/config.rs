@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tracing::Level;
 
 use crate::pm::{PackageId, PmRegistry};
+use crate::repository::RepoPath;
 
 // ---------------------------------------------------------------------------
 // User configuration (~/.symposium/config.toml)
@@ -162,9 +163,10 @@ impl PluginsConfig {
     /// Names enabled by `use` entries that apply while working in
     /// `workspace_root`.
     pub fn used_names_in(&self, workspace_root: &Path) -> Vec<&str> {
+        let here = RepoPath::of(workspace_root);
         self.used
             .iter()
-            .filter(|entry| entry.applies_in(workspace_root))
+            .filter(|entry| entry.applies_at(workspace_root, here.as_ref()))
             .map(UseEntry::name)
             .collect()
     }
@@ -230,30 +232,66 @@ pub(crate) async fn names_match<'a>(
 /// One `[plugins] use` entry: a plugin name enabled deliberately, scoped
 /// either to a single workspace or to every workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum UseEntry {
     /// `use = ["name"]` — enabled in every workspace.
     Global(String),
-    /// `use = [{ name = "...", workspace = "/path" }]` — enabled while
-    /// working in the named workspace root.
-    Workspace { name: String, workspace: PathBuf },
+    Repository {
+        name: String,
+        repository: PathBuf,
+        #[serde(default, skip_serializing_if = "is_empty_path")]
+        path: PathBuf,
+    },
+    Workspace {
+        name: String,
+        workspace: PathBuf,
+    },
+}
+
+fn is_empty_path(path: &Path) -> bool {
+    path.as_os_str().is_empty()
 }
 
 impl UseEntry {
+    pub fn in_workspace(name: String, workspace_root: &Path) -> Self {
+        match RepoPath::of(workspace_root) {
+            Some(RepoPath { repository, path }) => UseEntry::Repository {
+                name,
+                repository,
+                path,
+            },
+            None => UseEntry::Workspace {
+                name,
+                workspace: workspace_root.to_path_buf(),
+            },
+        }
+    }
+
     pub fn name(&self) -> &str {
         match self {
             UseEntry::Global(name) => name,
+            UseEntry::Repository { name, .. } => name,
             UseEntry::Workspace { name, .. } => name,
         }
     }
 
     /// Does this entry apply while working in `workspace_root`?
     pub fn applies_in(&self, workspace_root: &Path) -> bool {
+        self.applies_at(workspace_root, RepoPath::of(workspace_root).as_ref())
+    }
+
+    fn applies_at(&self, workspace_root: &Path, here: Option<&RepoPath>) -> bool {
+        let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         match self {
             UseEntry::Global(_) => true,
+            UseEntry::Repository {
+                repository, path, ..
+            } => {
+                here.is_some_and(|here| here.repository == canon(repository) && here.path == *path)
+            }
             UseEntry::Workspace { workspace, .. } => {
-                let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
                 canon(workspace) == canon(workspace_root)
+                    || here.is_some_and(|here| RepoPath::of(workspace).as_ref() == Some(here))
             }
         }
     }
@@ -1355,6 +1393,71 @@ mod tests {
         // Entries survive a round trip through the config file.
         let reparsed = parse_config(&toml::to_string_pretty(&config).unwrap());
         assert_eq!(reparsed.plugins, config.plugins);
+    }
+
+    #[test]
+    fn use_entries_apply_in_every_worktree_of_their_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        let worktree = tmp.path().join("task");
+        let admin = main.join(".git/worktrees/task");
+        fs::create_dir_all(&admin).unwrap();
+        fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(admin.join("commondir"), "../..\n").unwrap();
+        fs::create_dir_all(main.join("tools")).unwrap();
+        fs::create_dir_all(worktree.join("tools")).unwrap();
+        fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}\n", admin.display()),
+        )
+        .unwrap();
+
+        let recorded = UseEntry::in_workspace("foo".into(), &worktree);
+        assert!(matches!(recorded, UseEntry::Repository { .. }));
+        let mut config = Config::default();
+        config.plugins.used = vec![
+            recorded,
+            UseEntry::in_workspace("tool".into(), &main.join("tools")),
+            UseEntry::Workspace {
+                name: "legacy".into(),
+                workspace: main.clone(),
+            },
+        ];
+
+        let text = toml::to_string_pretty(&config).unwrap();
+        assert_eq!(text.matches("path = ").count(), 1, "{text}");
+        assert_eq!(parse_config(&text).plugins, config.plugins);
+        assert_eq!(
+            config.plugins.used_names_in(&worktree),
+            vec!["foo", "legacy"]
+        );
+        assert_eq!(
+            config.plugins.used_names_in(&worktree.join("tools")),
+            vec!["tool"]
+        );
+
+        fs::remove_file(worktree.join(".git")).unwrap();
+        fs::remove_dir_all(&worktree).unwrap();
+        assert_eq!(config.plugins.used_names_in(&main), vec!["foo", "legacy"]);
+        assert_eq!(
+            config.plugins.used_names_in(&main.join("tools")),
+            vec!["tool"]
+        );
+        if !tmp.path().ancestors().any(|a| a.join(".git").exists()) {
+            assert!(config.plugins.used_names_in(tmp.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_use_entry_with_unknown_or_conflicting_fields_is_rejected() {
+        for entry in [
+            r#"{ name = "foo", repository = "/r/.git", paths = "tools" }"#,
+            r#"{ name = "foo", repository = "/r/.git", workspace = "/r/tools" }"#,
+            r#"{ name = "foo", workspace = "/r", typo = true }"#,
+        ] {
+            let toml = format!("[plugins]\nuse = [{entry}]\n");
+            assert!(toml::from_str::<RawConfig>(&toml).is_err(), "{entry}");
+        }
     }
 
     #[tokio::test]

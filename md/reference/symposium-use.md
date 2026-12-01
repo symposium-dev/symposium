@@ -25,10 +25,20 @@ symposium use <NAME> --remove [--global]
 ```toml
 [plugins]
 use = [
-  "everywhere-plugin",                                    # --global
-  { name = "crate-a", workspace = "/home/me/my-project" }, # default
+  "everywhere-plugin",                                                  # --global
+  { name = "crate-a", repository = "/home/me/my-project/.git" },        # default, in a git repository
+  { name = "crate-b", workspace = "/home/me/scratch" },                 # default, outside git
 ]
 ```
+
+In a git repository the entry names the repository rather than the directory,
+so it applies in every worktree of that repository: run `use` in the main
+checkout or in any worktree, and the others pick it up on their next sync. It
+names the repository by the git directory its worktrees share, and the
+workspace by its `path` inside the checkout (left out for a workspace at the
+checkout root), so a repository holding several workspaces keeps an entry to
+the one it was recorded in. An entry recorded in a worktree outlives that
+worktree. A submodule is a repository of its own.
 
 Then it runs a sync, so the plugin's skills install right away rather than
 waiting for the next one. A `--global` entry installs the plugin once for you
@@ -93,8 +103,8 @@ which drops that entry. A `"*"` entry is the exception: remove it by hand.
 ### `--remove`
 
 Removes the entry in the matching scope: without `--global` the entry recorded
-for the current workspace, with it the unscoped one; an entry in the other
-scope stays. The name is matched
+for the current workspace, in this worktree or any other of its repository,
+with it the unscoped one; an entry in the other scope stays. The name is matched
 the way `use` matches it, so either spelling of a crate removes its entry. The
 sync that follows reaps the plugin's installed skills and unregisters the MCP
 servers symposium registered for it, from your user-level agent files and this
