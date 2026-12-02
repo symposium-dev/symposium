@@ -12,7 +12,7 @@ Niko wanted to review the design without having to read the code. That required 
 
 We took revision `ab351035` as the baseline. Niko identified the concepts and interactions worth pinning down. The implementation and its tests supplied the concrete behavior for the [initial anchors](../design.md). The [test audit](../review/test-audit.md) records places where the tests exercised more than those anchors said.
 
-The anchors and their design basis form the current design baseline. They use the engine’s `accepted` record status and state their rules directly. Reconsidering a rule follows the contribution guide’s design review process. Verification results separately record the executable evidence for each criterion.
+The anchors and their design basis form the current design baseline and state their rules directly. Reconsidering a rule follows the contribution guide’s design review process. Verification results separately record the executable evidence for each criterion.
 
 Use **package manager** for the instance that answers workspace and package queries, matching the configuration, protocol, and code. The [terminology](../design/names.md) introduces the term before the [manager queries](../design/plugin-managers.md).
 
