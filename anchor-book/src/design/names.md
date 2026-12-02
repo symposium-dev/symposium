@@ -28,7 +28,7 @@ Suppose `my-app` declares a direct dependency on `widget` in its `Cargo.toml`. C
 
 `symposium use widget` takes a name. Symposium resolves it before recording the choice. If a configured registry and a Cargo dependency both match `widget`, the registry wins. A lookup by package ID already specifies the manager to ask.
 
-> **`A-package-owner`** (draft): **A package ID names the manager that answers for that package**
+> **`A-package-owner`** (accepted): **A package ID names the manager that answers for that package**
 > Property: Symposium sends a package lookup to the manager named in its ID. When a manager reports dependencies or supplies plugins, Symposium accepts only IDs belonging to that manager.
 > Authority: `R-ecosystems`
 > - Criterion `lookup` [test]: Give two managers a package called `foo`. Load `cargo:foo:*` and observe only Cargo’s result.

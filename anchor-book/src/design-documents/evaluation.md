@@ -14,7 +14,7 @@ The task definition also needs anchors. A glossary entry alone leaves its requir
 
 ## Design
 
-The draft [evaluation decision](../authority.md#D-evaluation-anchors) brings observable evaluation behavior into the book. The anchors are reconstructed from the runner and its tests at `328bc29c`, alongside the [evaluation RFD](../rfds/skill-evaluation/README.md). Current implementation wins where the RFD describes work still to come.
+The [evaluation decision](../authority.md#D-evaluation-anchors) brings observable evaluation behavior into the book. The anchors are reconstructed from the runner and its tests at `328bc29c`, alongside the [evaluation RFD](../rfds/skill-evaluation/README.md). Current implementation wins where the RFD describes work still to come.
 
 The [Task format subchapter](../design/evaluation-task-format.md) provides the current directory layout, TOML syntax, defaults, and authoring examples, with links back to the anchors governing each field.
 

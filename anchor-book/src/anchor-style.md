@@ -2,6 +2,10 @@
 
 Write for a reviewer who wants to understand Symposium without opening the code. An anchor earns its place when it settles a design question that reviewer would care about. Leave room for the implementation to change wherever the rule still holds.
 
+## State the design directly
+
+Use concrete, present-tense statements: **Sync removes stale skills it owns and preserves user-managed skill directories.** The anchors and decisions in the book define the current rules. When a PR changes a rule, state the new rule directly and explain the choice in its design document. Describe an unresolved issue as a specific open question.
+
 ## Put the answer in the main sentence
 
 Read the title with the property and criteria collapsed. “Managers describe the workspace” leaves the reader asking what a manager actually says. “Managers report workspace members and direct dependencies. Managers that find a root must agree on it” tells a reader what they can ask for and what happens when several managers answer. Use the property for the precise scope and the criteria for concrete cases. [Workspace queries](design/plugin-managers.md#A-pm-workspace)

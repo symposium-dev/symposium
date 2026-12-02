@@ -4,7 +4,7 @@ Claude Code opens a session in `context-merge-host`, a Rust project that directl
 
 The `context-merge0` example has auto-sync off. The diagram also shows where sync runs when enabled.
 
-> **`A-flow-session`** (draft): **Session start runs enabled auto-sync before plugin hooks and continues if sync fails**
+> **`A-flow-session`** (accepted): **Session start runs enabled auto-sync before plugin hooks and continues if sync fails**
 > Property: Symposium finds the workspace from the event’s working directory. With auto-sync enabled, it attempts sync even when recorded workspace inputs are fresh. With auto-sync disabled or a sync error, it continues to built-in notices and plugin dispatch.
 > Authority: `R-events`
 > - Criterion `fresh-inputs` [test]: After a successful sync, remove an installed skill and leave the lockfile unchanged. Open a session and observe the skill restored.
@@ -43,7 +43,7 @@ sequenceDiagram
 <figcaption><a href="#A-session-reload">When the agent receives reload instructions</a></figcaption>
 </figure>
 
-> **`A-session-reload`** (draft): **Session start gives the agent reload instructions for plugins its sync installed or updated**
+> **`A-session-reload`** (accepted): **Session start gives the agent reload instructions for plugins its sync installed or updated**
 > Property: When session-start sync installs or updates a plugin for the calling agent, the reload notice names the plugin and gives that agent’s reload action. An unchanged installation produces no reload notice.
 > Authority: `R-adapters`
 > - Criterion `changed-plugin` [test]: Start sessions before and after editing an installed plugin. Observe reload instructions on install and update, and none on an unchanged session.

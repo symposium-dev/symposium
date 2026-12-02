@@ -51,7 +51,7 @@
   - [When a change needs a design document](design-documents/process.md)
   - [Making evaluation rules reviewable as anchors](design-documents/evaluation.md)
   - [Design document template](design-documents/template.md)
-- [Reviewing this draft](review.md)
+- [Reviewing the anchors](review.md)
   - [Unlinked tests](review/unlinked-tests.md)
   - [Test coverage audit](review/test-audit.md)
     - [Integration findings](review/integration-audit.md)

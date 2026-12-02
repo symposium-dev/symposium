@@ -18,6 +18,8 @@ Each anchor starts with a main sentence like that one. Expand its details to rea
 
 The first anchors were reconstructed from the existing code and Niko Matsakis’s understanding of it. They record implemented behavior, including choices we may want to revisit. The [bootstrap document](design-documents/bootstrap.md) explains that starting point.
 
+The anchors and decisions in this book state the current design. Write them directly, in the present tense, and revise them through design review when a rule changes. Verification criteria and their results show which claims have executable evidence.
+
 ## Find the part you want to change
 
 Start with [packages, plugins, and their names](design/names.md) if the vocabulary is new. Then follow [a session starting in a Rust workspace](design/session-start.md). Its sequence diagram links each step to the anchors that explain it. You can follow an event through the system before looking at the code.

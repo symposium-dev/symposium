@@ -1,4 +1,4 @@
-# Reviewing this draft
+# Reviewing the anchors
 
 Pick an anchor and read its property. Would changing that choice require a design conversation? Then read its criteria as examples. Each describes a concrete observation against a temporary fixture. To run one anchor from the repository root:
 

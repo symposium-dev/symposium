@@ -14,7 +14,7 @@ An evaluation asks whether Symposium reaches an agent and whether it helps the a
 
 Today, `cargo xtask agent-eval <task> --client claude --model <model>` runs enforced trials on Linux. A regression task runs once with Symposium. A capability task runs one baseline followed by one Symposium trial. Codex sessions, repeated rounds, alternating order, exploratory runs from the CLI, and `benchmark.json` are plans in the [earlier RFD](../rfds/skill-evaluation/README.md), rather than promises of the current command.
 
-> **`A-flow-evaluation`** (draft): **An evaluation prepares a fresh trial, runs its agent, grades the stopped session's submission, and retains its result**
+> **`A-flow-evaluation`** (accepted): **An evaluation prepares a fresh trial, runs its agent, grades the stopped session's submission, and retains its result**
 > Property: The runner prepares fixed batch inputs and checks the task before launching any agent. For each planned configuration it creates a fresh trial, performs setup and pre-launch checks, then runs the client. Once its writers are known to have stopped, it reads the evidence and grades a separate copy of the submission. It records the phase reached and the outcome, then retains the available artifacts. An earlier stop records that phase instead of inventing later results. Uncertain process containment prevents filesystem evidence collection, grading, and retention.
 > Authority: `D-evaluation-anchors`
 > - Criterion `completed` [test]: Play an agent that solves the task. Run the trial driver and observe a completed session, graded code, and a successful result.
