@@ -207,6 +207,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-session-start#clean-start
     fn no_skill_is_installed_before_launch() {
         for client in CLIENTS {
             for root in ROOTS {
@@ -222,6 +223,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-session-start#clean-start
     fn no_sync_is_recorded_before_launch() {
         for configuration in [Configuration::Symposium, Configuration::Baseline] {
             let setup = Setup::new(configuration);
@@ -232,6 +234,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-session-start#clean-start
     fn no_hook_has_run_before_launch() {
         for configuration in [Configuration::Symposium, Configuration::Baseline] {
             let setup = Setup::new(configuration);
@@ -242,6 +245,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-session-start#clean-start
     fn no_plugin_hook_has_recorded_before_launch() {
         for configuration in [Configuration::Symposium, Configuration::Baseline] {
             let setup = Setup::new(configuration);
@@ -273,6 +277,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-baseline#contamination
     fn a_baseline_trial_finds_no_symposium_on_path() {
         for binary in SYMPOSIUM_BINARIES {
             let setup = Setup::new(Configuration::Baseline);
@@ -289,6 +294,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-baseline#contamination
     fn a_baseline_trial_has_no_symposium_config() {
         let setup = Setup::new(Configuration::Baseline);
         write(&setup.trial.symposium_config(), "");
@@ -297,6 +303,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-baseline#contamination
     fn a_baseline_clients_configuration_never_runs_symposium() {
         for client in CLIENTS {
             let [project, home] = ROOTS;

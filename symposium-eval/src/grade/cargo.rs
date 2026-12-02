@@ -321,6 +321,7 @@ mod tests {
     use super::*;
 
     #[test]
+    /// anchorbook: A-eval-grading-sandbox#policy
     fn the_environment_is_built_not_inherited() {
         let dir = TempDir::new().unwrap();
         let tools = dir.path().join("toolchain/bin");

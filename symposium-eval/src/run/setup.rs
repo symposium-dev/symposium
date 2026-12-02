@@ -125,6 +125,7 @@ mod tests {
     use crate::run::test_support::{Host, trial};
 
     #[test]
+    /// anchorbook: A-eval-session-start#setup
     fn the_config_makes_the_trials_registry_the_only_one() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Symposium);
@@ -161,6 +162,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-session-start#setup
     fn init_registers_the_client_from_the_staged_symposium() {
         let host = Host::new();
         let trial = trial(&host.batch(), 1, Configuration::Symposium);

@@ -212,6 +212,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hook-record#other-hooks
     fn a_later_success_settles_it() {
         let lines = [call("wanted", 1), "not json".to_owned(), call("wanted", 0)];
 
@@ -237,6 +238,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hook-record#first
     fn an_unreadable_line_before_the_first_call_could_be_it() {
         let long = format!(r#"{{"pad":"{}"}}"#, "x".repeat(jsonl::MAX_LINE));
         for unreadable in ["not json".to_owned(), long] {

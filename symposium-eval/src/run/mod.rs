@@ -359,6 +359,8 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-fresh#fresh
+    /// anchorbook: A-eval-task-resources#delivery
     fn a_symposium_trial_holds_the_task_and_its_registry() {
         let root = TempDir::new().unwrap();
         let batch = Batch::create(root.path(), &batch_name()).unwrap();
@@ -386,6 +388,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-baseline#absent
     fn a_baseline_trial_has_no_registry() {
         let root = TempDir::new().unwrap();
         let batch = Batch::create(root.path(), &batch_name()).unwrap();
@@ -403,6 +406,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-fresh#fresh
     fn an_existing_trial_is_never_reused() {
         let root = TempDir::new().unwrap();
         let batch = Batch::create(root.path(), &batch_name()).unwrap();
@@ -420,6 +424,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-fresh#fresh
     fn an_existing_batch_is_never_reused() {
         let root = TempDir::new().unwrap();
         Batch::create(root.path(), &batch_name()).unwrap();

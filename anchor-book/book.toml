@@ -1,0 +1,52 @@
+[book]
+title = "Symposium Design Anchors"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../target/anchorbook"
+create-missing = false
+
+[preprocessor.anchorbook]
+command = "anchorbook md"
+config = "../anchorbook.toml"
+after = ["links"]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"
+after = ["anchorbook"]
+
+[output.html]
+site-url = "/anchorbook/"
+additional-js = ["mermaid.min.js", "mermaid-init.js"]
+additional-css = ["diagram-links.css"]
+
+[output.html.redirect]
+"/implementation/agent-details/README.html" = "index.html"
+"/rfds/README.html" = "index.html"
+"/rfds/TEMPLATE/README.html" = "index.html"
+"/rfds/agent-plugins/README.html" = "index.html"
+"/rfds/config-normalization/README.html" = "index.html"
+"/rfds/mcp-meta-server/README.html" = "index.html"
+"/rfds/predicate-caching/README.html" = "index.html"
+"/rfds/registry-centric-plugins/README.html" = "index.html"
+"/rfds/registry-centric-plugins/cargo-pm/README.html" = "index.html"
+"/rfds/registry-centric-plugins/discovery-sync/README.html" = "index.html"
+"/rfds/registry-centric-plugins/plugin-model/README.html" = "index.html"
+"/rfds/registry-centric-plugins/pm-interface/README.html" = "index.html"
+"/rfds/registry-centric-plugins/user-managed-plugins/README.html" = "index.html"
+"/rfds/rfd-process/README.html" = "index.html"
+"/rfds/skill-evaluation/README.html" = "index.html"
+"/rfds/telemetry-recording/README.html" = "index.html"
+"/implementation/welcome.html" = "../contributing.html"
+"/implementation/module-structure.html" = "../design.html"
+"/implementation/configuration-loading.html" = "../design/configuration.html"
+"/implementation/agents.html" = "../design/agents.html"
+"/implementation/state.html" = "../design/configuration.html"
+"/implementation/telemetry.html" = "../rfds/telemetry-recording/index.html"
+"/implementation/hooks.html" = "../design/hooks.html"
+"/implementation/subcommands.html" = "../../reference/plugin-definition.html"
+"/implementation/important-flows.html" = "../design/flows.html"
+"/implementation/init-user-flow.html" = "../../reference/symposium-init.html"
+"/implementation/sync-agent-flow.html" = "../design/plugin-activation.html"
+"/implementation/hook-flow.html" = "../design/hook-dispatch.html"

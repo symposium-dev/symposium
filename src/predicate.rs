@@ -485,6 +485,7 @@ mod tests {
         assert_eq!(parse_dep_atom("*").unwrap(), Predicate::DependsOnWildcard);
     }
 
+    /// anchorbook: A-predicate-grammar#atoms
     #[test]
     fn crate_list_lowers_to_any() {
         assert_eq!(DependsOnList::parse("").unwrap().into_predicate(), None);
@@ -512,6 +513,7 @@ mod tests {
 
     // --- function-call parsing ---
 
+    /// anchorbook: A-predicate-grammar#bare-name
     #[test]
     fn predicates_field_rejects_bare_names() {
         // The `predicates` field requires function-call syntax.
@@ -529,6 +531,7 @@ mod tests {
         );
     }
 
+    /// anchorbook: A-predicate-grammar#calls
     #[test]
     fn parse_function_calls() {
         assert_eq!(
@@ -576,6 +579,7 @@ mod tests {
         assert!(parse("depends-on(*)").unwrap().evaluate(&mut ctx(&[])));
     }
 
+    /// anchorbook: A-predicate-expressions#composition
     #[test]
     fn evaluate_combinators() {
         let w = ws(&[("serde", "1.0.0")]);
@@ -602,6 +606,7 @@ mod tests {
         assert!(!Predicate::PathExists(String::new()).evaluate(&mut ctx(&[])));
     }
 
+    /// anchorbook: A-predicate-expressions#working-directory
     #[test]
     fn shell_and_path_exists_run_in_the_context_directory() {
         let dir = tempfile::tempdir().unwrap();
@@ -743,6 +748,7 @@ mod tests {
         );
     }
 
+    /// anchorbook: A-predicate-grammar#custom-argument
     #[test]
     fn parse_custom_predicate_arg_with_parens() {
         let p = parse("foo(bar(baz))").unwrap();
@@ -1068,6 +1074,7 @@ mod tests {
         map
     }
 
+    /// anchorbook: A-predicate-reuse#cache-hit
     #[test]
     fn disk_cache_hit_avoids_second_spawn() {
         use std::io::Write;
@@ -1118,6 +1125,7 @@ mod tests {
         assert_eq!(runs.lines().count(), 1, "predicate should spawn once");
     }
 
+    /// anchorbook: A-predicate-reuse#expired
     #[test]
     fn disk_cache_time_expired_entry_respawns() {
         use std::io::Write;

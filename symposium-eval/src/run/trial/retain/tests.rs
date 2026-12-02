@@ -58,6 +58,7 @@ fn read(path: &Path) -> String {
 }
 
 #[test]
+/// anchorbook: A-eval-retention#artifacts
 fn a_symposium_trial_keeps_what_the_rfd_lists() {
     let temp = TempDir::new().unwrap();
     let root = finished_trial(temp.path());
@@ -90,6 +91,7 @@ fn a_symposium_trial_keeps_what_the_rfd_lists() {
 }
 
 #[test]
+/// anchorbook: A-eval-retention#artifacts
 fn a_baseline_trial_keeps_no_symposium_evidence() {
     let temp = TempDir::new().unwrap();
     let root = finished_trial(temp.path());
@@ -106,6 +108,7 @@ fn a_baseline_trial_keeps_no_symposium_evidence() {
 }
 
 #[test]
+/// anchorbook: A-eval-retention#artifacts
 fn a_trial_that_never_launched_keeps_no_session() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("trial");
@@ -125,6 +128,7 @@ fn a_trial_that_never_launched_keeps_no_session() {
 }
 
 #[test]
+/// anchorbook: A-eval-retention#publication
 fn results_are_never_overwritten() {
     let temp = TempDir::new().unwrap();
     let root = finished_trial(temp.path());
@@ -153,6 +157,7 @@ fn assert_nothing_kept(results: &Path) {
 /// The result, and a launched client's transcript and standard error, are always left,
 /// so one missing, or something else in its place, keeps nothing.
 #[test]
+/// anchorbook: A-eval-retention#publication
 fn a_trial_missing_what_it_must_leave_keeps_nothing() {
     let required = [
         RESULT_FILE,
@@ -184,6 +189,7 @@ fn a_trial_missing_what_it_must_leave_keeps_nothing() {
 /// complete ones.
 #[cfg(unix)]
 #[test]
+/// anchorbook: A-eval-retention#publication
 fn an_unreadable_required_artifact_leaves_nothing_behind() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -256,6 +262,7 @@ fn an_unreadable_symposium_log_does_not_suppress_the_other_logs() {
 /// they name never reaches `results/`, and each is named in the skipped list.
 #[cfg(unix)]
 #[test]
+/// anchorbook: A-eval-retention#links
 fn a_link_the_agent_left_is_never_followed() {
     use std::os::unix::fs::symlink;
 
@@ -292,6 +299,7 @@ fn a_link_the_agent_left_is_never_followed() {
 /// A safe final name does not make a path safe when one of its parents is a link.
 #[cfg(unix)]
 #[test]
+/// anchorbook: A-eval-retention#links
 fn a_linked_parent_is_never_read() {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 

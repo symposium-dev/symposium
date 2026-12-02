@@ -25,10 +25,13 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           curl -sSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
-          cargo binstall --no-confirm mdbook mdbook-mermaid
+          cargo binstall --no-confirm mdbook@0.5.4 mdbook-mermaid@0.17.1
+          cargo install --locked --version 0.1.1 anchor-book
 
-      - name: Build book
-        run: mdbook build
+      - name: Build both books into the Pages site
+        run: |
+          mdbook build
+          mdbook build anchor-book --dest-dir "$PWD/book/anchorbook"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

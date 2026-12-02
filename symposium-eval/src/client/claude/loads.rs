@@ -168,6 +168,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#path
     fn reading_an_unrelated_bundle_does_not_load_the_genuine_skill() {
         let dir = tempfile::TempDir::new().unwrap();
         let project = dir.path();
@@ -217,6 +218,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#path
     fn a_loose_read_does_not_load_a_skill_bound_to_a_native_bundle() {
         let held = bundled_greeting(Path::new(PROJECT));
 
@@ -224,11 +226,13 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#loaded
     fn a_successful_skill_call_loads_the_skill() {
         assert_eq!(load_of(SKILL_LOADED), Load::Loaded);
     }
 
     #[test]
+    /// anchorbook: A-eval-load#loaded
     fn a_successful_read_of_the_installed_skill_md_loads_the_skill() {
         assert_eq!(load_of(READ_LOADED), Load::Loaded);
     }
@@ -345,6 +349,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#uncertainty
     fn a_failed_skill_call_is_an_attempt() {
         let missing = skill("fixture-missing", "fixture-missing");
 
@@ -374,6 +379,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#uncertainty
     fn a_complete_session_without_a_load_is_not_observed() {
         assert_eq!(load_of(FINISHED), Load::NotObserved);
     }
@@ -389,6 +395,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#uncertainty
     fn a_call_cut_off_before_its_result_is_unknown() {
         let transcript = before_line_with(SKILL_LOADED, r#""type":"tool_result""#);
 
@@ -396,6 +403,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#uncertainty
     fn a_stream_without_its_result_event_is_unknown() {
         let transcript = before(FINISHED, "result");
 
@@ -403,6 +411,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#known-load
     fn a_load_stands_when_the_stream_is_then_cut_off() {
         let transcript = format!("{}{{\"type\":\"assist", before(SKILL_LOADED, "result"));
 
@@ -500,6 +509,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#loaded
     fn a_subagents_skill_load_counts() {
         let transcript = replaced(
             SKILL_LOADED,

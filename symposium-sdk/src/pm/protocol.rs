@@ -9,7 +9,7 @@
 //!
 //! The operations are [`PackageManager`](super::PackageManager)'s.
 //!
-//! See the [PM interface sub-RFD](https://github.com/symposium-dev/symposium/blob/main/md/rfds/registry-centric-plugins/pm-interface/README.md).
+//! See the [PM interface sub-RFD](https://github.com/symposium-dev/symposium/blob/main/anchor-book/src/rfds/registry-centric-plugins/pm-interface/README.md).
 
 use std::path::PathBuf;
 

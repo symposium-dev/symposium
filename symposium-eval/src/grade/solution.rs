@@ -105,6 +105,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#solutions
     fn a_task_without_a_solution_passes() {
         let fixture = TaskFixture::new("");
 
@@ -112,6 +113,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#solutions
     fn a_solution_within_editable_passes() {
         let fixture = TaskFixture::new("");
         fs::create_dir_all(fixture.solution().join("src")).unwrap();
@@ -142,6 +144,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#solutions
     fn a_solution_that_edits_outside_editable_is_rejected() {
         let fixture = TaskFixture::new("");
         fs::create_dir_all(fixture.solution()).unwrap();
@@ -175,6 +178,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#solutions
     fn a_solution_that_does_not_build_is_rejected() {
         let fixture = TaskFixture::new("");
         fs::create_dir_all(fixture.solution().join("src")).unwrap();

@@ -1,6 +1,6 @@
 //! End-to-end coverage for plugin-vended `symposium <name>` dispatch.
 //!
-//! See `md/design/running-tests.md` for how to run these.
+//! See `anchor-book/src/implementation/running-tests.md` for how to run these.
 //!
 use symposium_testlib::TestMode;
 

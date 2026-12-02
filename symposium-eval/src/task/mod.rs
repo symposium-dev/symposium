@@ -55,11 +55,14 @@ pub(crate) enum TaskKind {
 /// A task that passed every rule. Fields are private so the rules cannot be broken after
 /// loading.
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "trials and grading read tasks in later RFD steps")]
 pub(crate) struct Task {
     name: TaskName,
     kind: TaskKind,
     prompt: String,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "descriptive metadata does not decide grading")
+    )]
     expected_output: Option<String>,
     plugins: Vec<PluginName>,
     fixtures: Vec<FixtureName>,
@@ -528,13 +531,19 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task#minimal
+    /// anchorbook: A-eval-task-editable#default
     fn minimal_task_gets_the_documented_defaults() {
         let (_root, evals) =
             evals_with_task("kind = \"regression\"\nprompt = \"Add a function.\"\n");
 
         let task = load_demo(&evals).unwrap();
 
+        assert_eq!(task.name.as_str(), "demo");
         assert_eq!(task.kind, TaskKind::Regression);
+        assert_eq!(task.prompt, "Add a function.");
+        assert!(task.plugins.is_empty());
+        assert!(task.fixtures.is_empty());
         assert_eq!(task.editable, default_editable());
         assert!(!task.fmt_check);
         assert_eq!(task.checks, [CheckName::new("works").unwrap()]);
@@ -542,6 +551,51 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-editable#default
+    fn an_explicit_editable_list_replaces_the_default() {
+        for (list, expected) in [
+            ("[]", Vec::<&str>::new()),
+            (r#"["tests/**"]"#, vec!["tests/**"]),
+        ] {
+            let (_root, evals) = evals_with_task(&format!(
+                "kind = \"regression\"\nprompt = \"x\"\neditable = {list}\n"
+            ));
+
+            let task = load_demo(&evals).unwrap();
+            let editable: Vec<_> = task.editable().iter().map(AsRef::as_ref).collect();
+
+            assert_eq!(editable, expected);
+        }
+    }
+
+    #[test]
+    /// anchorbook: A-eval-task-prompt#unchanged
+    fn a_task_preserves_prompt_whitespace() {
+        let (_root, evals) = evals_with_task(
+            r#"
+            kind = "regression"
+            prompt = " \n-do the task\n "
+            "#,
+        );
+
+        let task = load_demo(&evals).unwrap();
+
+        assert_eq!(task.prompt(), " \n-do the task\n ");
+    }
+
+    #[test]
+    /// anchorbook: A-eval-task-description#descriptive
+    fn expected_output_does_not_decide_the_code_grade() {
+        let evals = Evals::in_repository();
+        let name = TaskName::new("formatting").unwrap();
+        let mut task = Task::load(&evals, &name).unwrap();
+        task.expected_output = Some("Every code check fails.".to_owned());
+
+        crate::grade::check_solution(&evals, &task).unwrap();
+    }
+
+    #[test]
+    /// anchorbook: A-eval-expectation-default#default
     fn absent_used_means_installed_minus_not_used() {
         let (_root, evals) = evals_with_task(
             r#"
@@ -561,6 +615,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-expectation-default#explicit
     fn explicit_empty_used_makes_no_claim() {
         let (_root, evals) = evals_with_task(
             r#"
@@ -580,11 +635,19 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task#required
+    /// anchorbook: A-eval-task-fields#unknown
+    /// anchorbook: A-eval-task-resources#lookup
     fn invalid_values_are_parse_errors() {
         for task_toml in [
+            "prompt = \"x\"\n",
+            "kind = \"regression\"\n",
+            "kind = \"regression\"\nprompt = \"x\"\nunknown = true\n",
+            "kind = \"regression\"\nprompt = \"x\"\n[expected]\nhokks = []\n",
             "kind = \"regression\"\nprompt = \"x\"\n[expected.skills]\ninstaled = [\"a\"]\n",
             "kind = \"benchmark\"\nprompt = \"x\"\n",
             "kind = \"regression\"\nprompt = \"x\"\nplugins = [\"../escape\"]\n",
+            "kind = \"regression\"\nprompt = \"x\"\nfixtures = [\"CON\"]\n",
             "kind = \"regression\"\nprompt = \"x\"\neditable = [\"src/[abc\"]\n",
             "kind = \"regression\"\nprompt = \"x\"\n[expected]\nhooks = [\"\"]\n",
         ] {
@@ -600,6 +663,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-expectation-default#contradictions
     fn every_contradiction_is_reported() {
         let (_root, evals) = evals_with_task(
             r#"
@@ -629,17 +693,22 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-lists#duplicates
     fn duplicates_are_reported_once_per_value() {
         let (_root, evals) = evals_with_task(
             r#"
             kind = "regression"
             prompt = "Add a function."
             plugins = ["p", "p", "p"]
+            fixtures = ["f", "f"]
             editable = ["src/**", "src/**"]
             [expected]
             hooks = ["on-stop", "on-stop"]
             [expected.skills]
             installed = ["a", "a"]
+            not_installed = ["b", "b"]
+            used = ["c", "c"]
+            not_used = ["d", "d"]
             "#,
         );
 
@@ -649,11 +718,16 @@ mod tests {
             messages(&errors),
             [
                 "plugin `p` in evals/plugins/ does not exist",
+                "fixture `f` in evals/fixtures/ does not exist",
                 "`plugins` lists `p` more than once",
+                "`fixtures` lists `f` more than once",
                 "`editable` lists `src/**` more than once",
                 "`hooks` lists `on-stop` more than once",
                 // Plugin `p` is missing, so nothing is concluded about what it declares.
                 "`installed` lists `a` more than once",
+                "`not_installed` lists `b` more than once",
+                "`not_used` lists `d` more than once",
+                "`used` lists `c` more than once",
             ]
         );
     }
@@ -730,6 +804,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-skills#positive
     fn an_expected_skill_is_provided_by_the_skill_md_its_name_is_in() {
         let files = [
             ("first/Symposium.toml", SKILLS.to_owned()),
@@ -900,7 +975,17 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-skills#positive
+    /// anchorbook: A-eval-task-skills#negative
     fn only_a_skill_that_must_reach_the_agent_needs_a_provider() {
+        let (_root, negative) = expecting_skills(
+            &[],
+            r#"not_installed = ["absent"]
+            not_used = ["absent"]"#,
+            &[],
+        );
+        assert!(negative.is_ok(), "{negative:?}");
+
         let (_root, task) = expecting_skills(
             &[],
             r#"installed = []
@@ -941,6 +1026,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-skills#ambiguous
     fn a_skill_two_sources_provide_is_ambiguous_wherever_it_is_listed() {
         let files = [
             ("first/Symposium.toml", SKILLS.to_owned()),
@@ -967,6 +1053,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-skills#local
     fn a_skill_source_must_be_a_path_inside_the_plugin() {
         let manifest = concat!(
             "[[skills]]\nsource.git = \"https://example.com/skills\"\n",
@@ -1013,6 +1100,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-skills#ambiguous
     fn one_skill_md_reached_through_two_groups_is_one_provider() {
         let manifest = format!(
             "{SKILLS}[[skills]]\nsource.path = \"./skills\"\n[[skills]]\nsource.path = \".\"\n"
@@ -1140,6 +1228,7 @@ mod tests {
     const ON_STOP: &str = "[[hooks]]\nname = \"on-stop\"\nevent = \"Stop\"\ncommand = \"run\"\n";
 
     #[test]
+    /// anchorbook: A-eval-task-hooks#declared
     fn an_expected_hook_takes_its_event_from_the_plugin_declaring_it() {
         let task = expecting_hooks(
             r#"["on-stop"]"#,
@@ -1157,6 +1246,18 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-hooks#declared
+    fn an_expected_hook_must_be_declared() {
+        let errors = expecting_hooks(r#"["missing"]"#, &[("first", ON_STOP)]).unwrap_err();
+
+        assert!(
+            matches!(errors.as_slice(), [TaskError::UndeclaredHook(name)] if name.as_ref() == "missing"),
+            "{errors}"
+        );
+    }
+
+    #[test]
+    /// anchorbook: A-eval-task-hooks#declared
     fn an_expected_hook_declared_twice_is_ambiguous() {
         let errors = expecting_hooks(r#"["on-stop"]"#, &[("first", ON_STOP), ("second", ON_STOP)])
             .unwrap_err();
@@ -1168,6 +1269,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-hooks#portable
     fn an_expected_hook_cannot_be_limited_to_one_agent() {
         let limits = ["agent = \"claude\"", "format = \"codex\""];
         for limit in limits {
@@ -1188,6 +1290,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-hooks#portable
     fn an_expected_hook_must_run_on_a_symposium_event() {
         // The schema holds a hook to Symposium's events.
         let manifest = ON_STOP.replace("Stop", "stop");
@@ -1231,6 +1334,10 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task#required
+    /// anchorbook: A-eval-task-prompt#blank
+    /// anchorbook: A-eval-task-starter#starter
+    /// anchorbook: A-eval-task-resources#lookup
     fn directory_problems_are_all_reported() {
         let (root, evals) = evals_with_task(
             "kind = \"capability\"\nprompt = \"  \"\nplugins = [\"present\", \"absent\"]\nfixtures = [\"file\"]\n",
@@ -1256,6 +1363,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-starter#starter
     fn starter_without_a_lockfile_is_rejected() {
         let (root, evals) = evals_with_task("kind = \"regression\"\nprompt = \"x\"\n");
         fs::remove_file(root.path().join("tasks/demo/starter/Cargo.lock")).unwrap();
@@ -1269,6 +1377,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-editable#protected
     fn editable_patterns_cannot_reach_protected_starter_files() {
         let (root, evals) = evals_with_task(
             r#"
@@ -1300,6 +1409,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-starter#reserved
     fn a_starter_test_cannot_share_a_hidden_checks_name() {
         let (root, evals) = evals_with_task("kind = \"regression\"\nprompt = \"x\"\n");
         let tests = root.path().join("tasks/demo/starter/tests");
@@ -1339,6 +1449,8 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hidden-check#declaration
+    /// anchorbook: A-eval-task#required
     fn empty_checks_directory_is_rejected() {
         let (root, evals) = evals_with_task("kind = \"regression\"\nprompt = \"x\"\n");
         fs::remove_file(root.path().join("tasks/demo/checks/works.rs")).unwrap();

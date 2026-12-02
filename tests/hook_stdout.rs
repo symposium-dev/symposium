@@ -9,6 +9,7 @@ use symposium_testlib::{HookStep, TestContext, TestMode, with_fixture};
 
 /// A `SessionStart` that syncs (so sync reports progress) still answers every
 /// agent with nothing but its own output: here, the consent hint for `crate-a`.
+/// anchorbook: A-dispatch-stdout#response
 #[tokio::test(flavor = "multi_thread")]
 async fn sync_progress_stays_off_hook_stdout() {
     with_fixture(TestMode::SimulationOnly, &["auto-enable0"], async |ctx| {
@@ -41,8 +42,64 @@ async fn sync_progress_stays_off_hook_stdout() {
     .unwrap();
 }
 
+/// A sync error must leave both built-in notices and plugin dispatch working.
+/// anchorbook: A-flow-session#sync-failure
+#[tokio::test(flavor = "multi_thread")]
+async fn session_start_keeps_notices_and_plugin_context_after_sync_fails() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["context-merge0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_sync = true;
+            ctx.sym.save_config()?;
+
+            // A directory where sync needs a lock file makes opening it fail
+            // on every platform, without relying on permission enforcement.
+            std::fs::create_dir(ctx.sym.cache_dir().join("sync.lock"))?;
+            let workspace = ctx.workspace_root.as_ref().unwrap();
+            let output = run_session_start(&ctx, HookAgent::Claude, workspace);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "stderr: {stderr}");
+            let stdout: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+                panic!(
+                    "stdout is not JSON ({e}): {}",
+                    String::from_utf8_lossy(&output.stdout)
+                )
+            });
+            let context = stdout["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .expect("session start should return notices and plugin context");
+            let mut remaining = context;
+            for message in ["crate-a", "first plugin context", "second plugin context"] {
+                let (_, rest) = remaining
+                    .split_once(message)
+                    .unwrap_or_else(|| panic!("missing {message:?} in order: {context}"));
+                remaining = rest;
+            }
+
+            // Prove this invocation actually attempted sync and hit its error
+            // branch, rather than merely dispatching with auto-sync disabled.
+            let mut logs = String::new();
+            for entry in std::fs::read_dir(ctx.sym.config_dir().join("logs"))? {
+                logs.push_str(&std::fs::read_to_string(entry?.path())?);
+            }
+            assert!(
+                logs.lines().any(|line| {
+                    line.contains("auto-sync during hook failed (continuing)")
+                        && line.contains("sync.lock")
+                }),
+                "expected the forced sync failure in the hook log: {logs}"
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// A plugin's install commands run on every dispatch of the hook that needs
 /// them; what they print must not reach the agent's stdout.
+/// anchorbook: A-installation-setup#stdout
 #[tokio::test(flavor = "multi_thread")]
 async fn install_command_output_stays_off_hook_stdout() {
     with_fixture(TestMode::SimulationOnly, &["install-noise0"], async |ctx| {

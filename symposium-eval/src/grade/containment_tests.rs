@@ -70,6 +70,7 @@ fn timed_out(at: &'static str, uncertain: bool) -> (TempDir, Timeout, Grading) {
 }
 
 #[test]
+/// anchorbook: A-eval-containment#grading
 fn uncertain_timeouts_stop_before_cleanup_or_another_command() {
     for at in [
         "build",
@@ -107,6 +108,7 @@ fn uncertain_timeouts_stop_before_cleanup_or_another_command() {
 }
 
 #[test]
+/// anchorbook: A-eval-containment#grading
 fn a_contained_timeout_still_allows_later_checks() {
     let (_root, backend, grading) = timed_out("test-lib", false);
     assert!(matches!(grading, Grading::Graded(_)), "{grading:?}");

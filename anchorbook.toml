@@ -1,0 +1,20 @@
+schema-version = 1
+
+[project]
+phase = "prototyping"
+
+[book]
+source = "anchor-book/src"
+output = "target/anchorbook"
+mdbook = "anchor-book/book.toml"
+
+[book.sections]
+design = "design.md"
+authority = "authority.md"
+project-guidance = "contributing.md"
+implementation-roadmaps = "review.md"
+
+[verification]
+sources = ["src", "tests", "symposium-eval/src"]
+output = "target/anchorbook-verify"
+runners = ["nextest"]

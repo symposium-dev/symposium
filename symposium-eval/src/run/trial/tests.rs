@@ -391,6 +391,7 @@ impl Bench {
 }
 
 #[test]
+/// anchorbook: A-flow-evaluation#completed
 fn a_solved_trial_is_graded_and_recorded() {
     let bench = Bench::new();
 
@@ -403,6 +404,8 @@ fn a_solved_trial_is_graded_and_recorded() {
 }
 
 #[test]
+/// anchorbook: A-flow-evaluation#uncontained
+/// anchorbook: A-eval-containment#client
 fn uncertain_client_containment_stops_before_evidence_or_grading() {
     for configuration in [Configuration::Baseline, Configuration::Symposium] {
         for session in [Session::Unsupervised, Session::UncleanTimeout] {
@@ -451,6 +454,7 @@ fn a_failed_preparation_stops_at_setup() {
 }
 
 #[test]
+/// anchorbook: A-flow-evaluation#setup
 fn a_failed_init_stops_at_setup() {
     let bench = Bench::new();
     let sandbox = Scripted {
@@ -510,6 +514,8 @@ fn a_client_that_cannot_start_leaves_no_session_to_keep() {
 }
 
 #[test]
+/// anchorbook: A-flow-evaluation#uncontained
+/// anchorbook: A-eval-containment#client
 fn uncertain_client_containment_prevents_retention() {
     for session in [Session::Unsupervised, Session::UncleanTimeout] {
         let bench = Bench::new();

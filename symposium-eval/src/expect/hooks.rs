@@ -53,6 +53,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hook-record#other-hooks
     fn only_the_named_hooks_records_count() {
         let lines = [record("other-hook", 0), record("format-on-stop", 1)];
 
@@ -64,6 +65,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-hook-record#first
     fn a_stop_hook_is_decided_by_its_first_record() {
         let lines = [record("format-on-stop", 1), record("format-on-stop", 0)];
 

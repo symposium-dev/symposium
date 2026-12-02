@@ -222,6 +222,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#sync
     fn a_record_of_the_project_is_recorded() {
         let trial = Trial::new();
         trial.synced("project-0123abcd", &trial.project);
@@ -230,6 +231,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#sync
     fn no_records_is_not_recorded() {
         let trial = Trial::new();
         assert_eq!(trial.evidence(), SyncEvidence::NotRecorded);
@@ -247,6 +249,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#sync
     fn a_record_of_another_root_is_not_the_projects() {
         let trial = Trial::new();
         let elsewhere = trial.home.join("elsewhere");
@@ -273,6 +276,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#sync
     fn a_record_that_cannot_be_read_is_unknown() {
         for contents in [
             "not json",
@@ -302,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-sync-evidence#sync
     fn a_record_of_the_project_settles_it_whatever_else_is_there() {
         let trial = Trial::new();
         trial.record("broken-0123abcd", "not json");

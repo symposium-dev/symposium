@@ -775,6 +775,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-completion#completion
     fn a_finished_session_is_completed_and_its_transcript_kept() {
         let (_host, trial, execution) = run(&Replay {
             transcript: "finished\n",
@@ -791,6 +792,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-completion#completion
     fn exiting_0_without_a_completion_event_is_a_client_error() {
         let ended = replay("thinking\n", Some(0));
 
@@ -813,6 +815,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-completion#completion
     fn a_failed_exit_is_a_client_error_even_after_a_completion_event() {
         let ended = replay("finished\n", Some(1));
 
@@ -880,6 +883,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-completion#not-started
     fn a_clean_exit_before_the_session_introduction_is_not_launched() {
         for status in [0, 126, 127] {
             let ended = replay("", Some(status));
@@ -967,6 +971,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-completion#identity
     fn another_sessions_transcript_is_mismatched_whatever_the_exit() {
         for status in [0, 1] {
             let ended = replay("foreign\n", Some(status));

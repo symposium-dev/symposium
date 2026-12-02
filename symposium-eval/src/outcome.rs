@@ -186,6 +186,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#setup
     fn a_trial_that_never_launched_is_a_setup_failure() {
         let not_launched = Ended::NotLaunched(process_error().into());
 
@@ -200,6 +201,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#session
     fn uncertain_containment_fails_the_session_without_grading() {
         for kind in [Regression, Capability] {
             assert_eq!(
@@ -210,6 +212,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#isolation
     fn broken_isolation_excludes_the_trial_whatever_it_produced() {
         let mismatched = Ended::Mismatched(ProvenanceError::Unstated);
 
@@ -224,6 +227,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#session
     fn a_session_that_did_not_complete_fails_even_when_grading_breaks() {
         // The runner losing hold of a session counts too: excluding it would let a
         // configuration that breaks supervision score better.
@@ -252,6 +256,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#regression
     fn a_regression_trial_needs_its_code_and_every_expectation() {
         let completed = Ended::Completed;
         let regression = |grading: &Grading, expectations: &[Verdict]| {
@@ -278,6 +283,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#grading
     fn broken_grading_excludes_only_a_trial_it_was_needed_to_decide() {
         let completed = Ended::Completed;
         let decided = |kind, expectations: &[Verdict]| {
@@ -300,6 +306,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#capability
     fn a_capability_trial_is_decided_by_its_code_alone() {
         let completed = Ended::Completed;
         let capability = |grading: &Grading, expectations: &[Verdict]| {
@@ -335,6 +342,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-outcome#regression
     fn every_check_must_pass() {
         let skipped = report(Check::Skipped);
         let unconfirmed = report(Check::Unconfirmed {

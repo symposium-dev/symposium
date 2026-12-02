@@ -1,5 +1,5 @@
 //! Package managers: the seam from the [registry-centric plugin
-//! distribution RFD](../../md/rfds/registry-centric-plugins/README.md).
+//! distribution RFD](../../anchor-book/src/rfds/registry-centric-plugins/README.md).
 //!
 //! A [`PackageId`] names a package as a `(pm, name, version)` tuple, and a
 //! [`PackageManager`] resolves ids of its ecosystem to content on disk. The
@@ -926,6 +926,7 @@ mod tests {
 
     /// Two package managers rooting the project in different places is an
     /// error naming both, not a choice between them.
+    /// anchorbook: A-pm-workspace#root-disagreement
     #[tokio::test]
     async fn package_managers_that_disagree_about_the_root_are_an_error() {
         let tmp = tempfile::tempdir().unwrap();
@@ -947,6 +948,7 @@ mod tests {
 
     /// Outside any project there is no workspace, and saying so is not an
     /// error from any package manager.
+    /// anchorbook: A-pm-workspace#no-project
     #[tokio::test]
     async fn no_project_means_no_workspace() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1020,6 +1022,7 @@ mod tests {
         );
     }
 
+    /// anchorbook: A-package-owner#lookup
     #[tokio::test]
     async fn load_plugin_asks_only_the_pm_its_id_names() {
         let pms = PmRegistry::new(vec![echo("cargo", "cargo"), echo("npm", "npm")]);
@@ -1033,6 +1036,7 @@ mod tests {
     /// Consent and `disable` are keyed on the id, so a PM must not be able to
     /// answer as another: not with a plugin, and not with a dependency, which
     /// would satisfy another ecosystem's `depends-on` and enablement.
+    /// anchorbook: A-package-owner#ownership
     #[tokio::test]
     async fn an_answer_under_another_pms_id_is_dropped() {
         let pms = PmRegistry::new(vec![echo("npm", "cargo")]);
@@ -1084,6 +1088,7 @@ mod tests {
         assert!(reports.is_empty(), "{reports:?}");
     }
 
+    /// anchorbook: A-git-registry#unfetched
     #[tokio::test]
     async fn git_registry_without_its_copy_is_unreadable() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1157,6 +1162,7 @@ mod tests {
     }
 
     #[tokio::test]
+    /// anchorbook: A-plugin-use-name#lookup
     async fn identify_asks_each_package_manager_and_the_registry_wins() {
         let tmp = tempfile::tempdir().unwrap();
         let deps = WorkspaceDeps::fixture(
@@ -1208,6 +1214,7 @@ mod tests {
     /// to exist, including a registry plugin's name spelled the way only
     /// cargo would accept it.
     #[tokio::test]
+    /// anchorbook: A-plugin-use-name#lookup
     async fn identify_rejects_a_name_nobody_has() {
         let tmp = tempfile::tempdir().unwrap();
         let (cargo, _) = crate::test_utils::FakeCargo::instance(&[], &[]);

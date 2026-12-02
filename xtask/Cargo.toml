@@ -6,4 +6,5 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 symposium-eval = { version = "0.1.0", path = "../symposium-eval" }

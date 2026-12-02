@@ -9,9 +9,13 @@ Watch for these patterns:
 - **Private is better**: Flag items that are more public than necessary. Default to private; use `pub(crate)` or `pub(super)` before `pub`. The library surface of symposium is mostly internal — `symposium-sdk` is the exception.
 - **Focus on the now**: Flag backwards-compatibility shims, re-exports of removed items, `#[deprecated]` stubs, or dead code left "just in case." Symposium is primarily an application; unused abstractions are waste, not investment.
 
-## RFD compliance
+## Design review
 
-Check whether the PR's changes relate to an active RFD (listed under "Accepted" in `md/SUMMARY.md`, with corresponding content in `md/rfds/`). Completed RFDs (under "Completed") are not active — ignore those.
+Follow the contribution process in `anchor-book/src/contributing.md`. Review the changed anchors and decisions and the new or amended design document explaining their rationale. Implementation refinements amend the existing design document, including after the design PR merges.
+
+## Existing RFDs
+
+Check whether the PR's changes relate to an active RFD (listed under "Accepted" in `anchor-book/src/SUMMARY.md`, with corresponding content in `anchor-book/src/rfds/`). Completed RFDs (under "Completed") are not active — ignore those.
 
 If the PR does relate to an active RFD:
 

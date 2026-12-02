@@ -183,6 +183,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-resources#lookup
     fn rejects_names_that_are_not_one_portable_component() {
         const SEPARATOR: &str = "it contains a path separator or a character Windows forbids";
         let cases = [

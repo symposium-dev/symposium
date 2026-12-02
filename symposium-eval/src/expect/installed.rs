@@ -522,6 +522,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-installation#matching
     fn a_skill_in_a_marked_native_plugin_bundle_is_installed() {
         let root = TempDir::new().unwrap();
         let skills = root.path().join("skills");
@@ -611,6 +612,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-installation#matching
     fn a_marked_copy_of_the_source_is_installed() {
         let root = TempDir::new().unwrap();
         let skills = root.path().join("skills");
@@ -662,6 +664,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-installation#matching
     fn an_unmarked_copy_is_not_symposiums() {
         let root = TempDir::new().unwrap();
         let skills = root.path().join("skills");
@@ -675,6 +678,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-installation#matching
     fn a_copy_whose_contents_differ_is_not_installed() {
         let root = TempDir::new().unwrap();
         let skills = root.path().join("skills");
@@ -803,6 +807,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-installation#uncertain
     fn a_hashed_copy_that_cannot_say_whose_it_is_is_inconclusive() {
         for files in [
             &[("notes.md", "")][..],
@@ -850,6 +855,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-installation#uncertain
     fn a_known_copy_settles_what_an_unreadable_one_cannot() {
         let root = TempDir::new().unwrap();
         let skills = root.path().join("skills");
@@ -1010,6 +1016,7 @@ mod tests {
         }
 
         #[test]
+        /// anchorbook: A-eval-installation#uncertain
         fn a_copy_that_cannot_be_inspected_cannot_pass_not_installed() {
             let root = TempDir::new().unwrap();
             let skills = root.path().join("skills");

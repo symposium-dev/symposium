@@ -3,7 +3,7 @@
 //! Symposium did along the way.
 //!
 //! This crate is the engine behind `cargo xtask agent-eval`. The approved design
-//! is `md/rfds/skill-evaluation/`; `md/design/agent-eval.md` maps it onto this
+//! is `anchor-book/src/rfds/skill-evaluation/`; `anchor-book/src/implementation/agent-eval.md` maps it onto this
 //! crate's modules.
 
 mod client;
@@ -198,6 +198,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#no-agent
     fn checking_tasks_runs_none() {
         assert!(parses(&["--check-tasks"]));
         assert!(!parses(&[
@@ -211,6 +212,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-task-check#empty
     fn checking_no_tasks_is_an_error() {
         let root = TempDir::new().unwrap();
         let evals = Evals::new(root.path());

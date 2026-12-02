@@ -190,6 +190,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-inputs#tools
     fn an_executable_is_copied_into_its_audiences_directory() {
         let host = Host::new();
         let mut batch = host.batch();
@@ -210,6 +211,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-inputs#tools
     fn a_staged_tools_digest_is_of_its_copy() {
         let host = Host::new();
         let mut batch = host.batch();
@@ -329,6 +331,7 @@ mod tests {
     /// `symposium`.
     #[cfg(unix)]
     #[test]
+    /// anchorbook: A-eval-baseline#absent
     fn only_a_symposium_trial_links_symposium_tools() {
         use crate::run::test_support::trial;
 

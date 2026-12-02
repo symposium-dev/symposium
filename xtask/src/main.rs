@@ -3,14 +3,20 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod docs;
+
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("agent-eval") => symposium_eval::run(args),
+        Some(command @ ("build" | "serve")) => {
+            docs::run(std::iter::once(command.to_owned()).chain(args))
+        }
+        Some("docs") => docs::run(args),
         Some("md-orphan-check") => md_orphan_check(),
         Some(cmd) => bail!("unknown xtask command: {cmd}"),
         None => bail!(
-            "usage: cargo xtask <command>\n\ncommands:\n  agent-eval         Evaluate agent tasks with and without Symposium\n  md-orphan-check    Check for .md files not referenced in SUMMARY.md"
+            "usage: cargo task <command>\n\ncommands:\n  serve             Build and serve both books (-p PORT, default 3002)\n  build             Build both documentation books\n  agent-eval        Evaluate agent tasks with and without Symposium\n  docs              Build or serve both documentation books\n  md-orphan-check   Check for .md files not referenced in SUMMARY.md"
         ),
     }
 }

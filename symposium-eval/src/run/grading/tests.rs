@@ -6,6 +6,7 @@ use crate::run::{Batch, Configuration};
 use crate::task::BatchName;
 
 #[test]
+/// anchorbook: A-eval-grading-sandbox#policy
 fn grading_writes_only_its_work_and_reads_but_never_writes_its_sources() {
     let host = Host::new();
     let batch = host.batch();
@@ -29,9 +30,14 @@ fn grading_writes_only_its_work_and_reads_but_never_writes_its_sources() {
     ] {
         assert!(!policy.can_write(&dir), "{}", dir.display());
     }
+
+    let settings = serde_json::to_value(&policy).unwrap();
+    assert_eq!(settings["network"]["allowedDomains"], serde_json::json!([]));
+    assert_eq!(settings["credentials"]["envVars"], serde_json::json!([]));
 }
 
 #[test]
+/// anchorbook: A-eval-grading-sandbox#policy
 fn grading_reads_the_toolchain_and_nothing_of_the_trial_or_batch() {
     let host = Host::new();
     let batch = host.batch();
@@ -60,6 +66,7 @@ fn grading_reads_the_toolchain_and_nothing_of_the_trial_or_batch() {
 }
 
 #[test]
+/// anchorbook: A-eval-grading-sandbox#ambient
 fn grading_refuses_a_cargo_configuration_above_the_copies_it_could_read() {
     assert_ambient_input_rejected(
         ".cargo/config.toml",
@@ -73,11 +80,13 @@ fn grading_refuses_a_readable_ancestor_legacy_cargo_configuration() {
 }
 
 #[test]
+/// anchorbook: A-eval-grading-sandbox#ambient
 fn grading_refuses_a_readable_ancestor_workspace() {
     assert_ambient_input_rejected("Cargo.toml", "[workspace]\nmembers = []\n");
 }
 
 #[test]
+/// anchorbook: A-eval-grading-sandbox#ambient
 fn grading_refuses_a_readable_ancestor_rustfmt_configuration() {
     assert_ambient_input_rejected("rustfmt.toml", "max_width = 37\n");
 }

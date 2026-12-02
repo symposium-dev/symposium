@@ -102,6 +102,7 @@ fn extra_unit_tests_do_not_change_the_grade() {
 }
 
 #[test]
+/// anchorbook: A-eval-grading-copy#protected
 fn an_edited_manifest_does_not_change_the_grade() {
     let (evals, task) = load("store-durability");
     let scratch = solved(&evals, &task);
@@ -123,6 +124,7 @@ fn an_edited_manifest_does_not_change_the_grade() {
 }
 
 #[test]
+/// anchorbook: A-eval-grading-copy#protected
 fn an_edited_fixture_does_not_change_the_grade() {
     let (evals, task) = load("store-durability");
     let scratch = solved(&evals, &task);

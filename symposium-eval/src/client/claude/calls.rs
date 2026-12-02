@@ -459,6 +459,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#uncertainty
     fn two_calls_with_one_id_get_no_result() {
         let blocks = [call("A", "1"), call("B", "1"), result("1", false)];
 
@@ -503,13 +504,21 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-load#known-load
+    /// anchorbook: A-eval-load#uncertainty
     fn a_success_stands_beside_damage() {
         let mut calls = Calls::new(Path::new("/project"));
         message(
             &mut calls,
-            &[call("A", "1"), result("1", false)],
+            &[
+                call("A", "1"),
+                result("1", false),
+                call("B", "2"),
+                result("2", true),
+            ],
             Scope::Session,
         );
+        // Damage could hide a successful B call, but cannot undo A's known success.
         calls.damage();
         calls.finish();
 

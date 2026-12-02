@@ -819,6 +819,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-grading-sandbox#reset
     fn fresh_work_leaves_nothing_a_step_wrote() {
         let fixture = TaskFixture::new("");
         let import = fixture.build_copy(fixture.submission().path()).unwrap();
@@ -848,6 +849,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    /// anchorbook: A-eval-grading-sandbox#reset
     fn fresh_work_restores_directory_access_before_removing_it() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1041,6 +1043,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-grading-copy#replacement
     fn editable_files_replace_the_starters_and_deletions_stay_deleted() {
         let fixture = TaskFixture::new("");
         let submission = fixture.submission();
@@ -1064,6 +1067,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-grading-copy#protected
     fn edits_outside_editable_are_reported_in_order_and_not_imported() {
         let fixture = TaskFixture::new("");
         let submission = fixture.submission();
@@ -1103,6 +1107,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-grading-copy#replacement
     fn an_editable_directory_can_become_a_file() {
         let fixture = TaskFixture::new("");
         fs::create_dir_all(fixture.starter().join("src/generated")).unwrap();
@@ -1121,6 +1126,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-grading-copy#replacement
     fn an_editable_file_can_become_a_directory() {
         let fixture = TaskFixture::new("");
         fs::write(fixture.starter().join("src/data"), "").unwrap();
@@ -1313,6 +1319,7 @@ mod tests {
     }
 
     #[test]
+    /// anchorbook: A-eval-grading-copy#protected
     fn a_type_change_cannot_displace_protected_files() {
         let fixture = TaskFixture::new("");
         let member = fixture.starter().join("src/member");
@@ -1454,6 +1461,7 @@ mod tests {
     // Creating a symlink on Windows needs developer mode or elevation.
     #[cfg(unix)]
     #[test]
+    /// anchorbook: A-eval-grading-copy#links
     fn a_link_under_an_editable_path_invalidates_the_submission() {
         let fixture = TaskFixture::new("");
         let submission = fixture.submission();
@@ -1501,6 +1509,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    /// anchorbook: A-eval-grading-copy#links
     fn a_link_outside_editable_is_reported_and_not_followed() {
         let fixture = TaskFixture::new("");
         let submission = fixture.submission();
