@@ -11,7 +11,7 @@ Watch for these patterns:
 
 ## Design review
 
-Follow the contribution process in `anchor-book/src/contributing.md`. Review the changed anchors and decisions and the new design document explaining their rationale.
+Follow the contribution process in `anchor-book/src/contributing.md`. Review the changed anchors and decisions and the new or amended design document explaining their rationale. Implementation refinements amend the existing design document, including after the design PR merges.
 
 ## Existing RFDs
 

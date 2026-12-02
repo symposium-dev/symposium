@@ -1,4 +1,4 @@
-# Choosing the plugin managers
+# Choosing the package managers
 
 An agent starts a session in `ws/app/src`. Before any manager can answer “what project is here?”, Symposium constructs the manager set for that directory. The same choices apply when the directory contains no Rust project. Whether Cargo recognizes a workspace is a later question.
 

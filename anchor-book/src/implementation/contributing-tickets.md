@@ -27,7 +27,7 @@ The type carries the size, so don't add "Size: epic" or similar to the descripti
 
 ## Ticket types and design documents
 
-A PR that adds, changes, or removes an anchor or decision includes a new design document as described in the [contribution guide](../contributing.md#how-we-review-changes).
+A PR that adds, changes, or removes an anchor or decision includes a new or amended design document as described in the [contribution guide](../contributing.md#how-we-review-changes). Refinements discovered while implementing an existing design amend its document.
 
 Choose the issue type using these guidelines. The person filing the issue makes the call, and a reviewer may suggest a different one.
 
@@ -99,7 +99,7 @@ Open bugs with the **Bug** issue form (`.github/ISSUE_TEMPLATE/bug.yml`), which 
 - **Environment**: Symposium version or commit, agent and its version, OS.
 - **Notes**: suspected cause, possible fixes, related issues or PRs.
 
-A bug needs no description review before it is fixed. If the fix requires changing an anchor or a decision, include a new design document in the PR and review the changed rule.
+A bug needs no description review before it is fixed. If the fix requires changing an anchor or a decision, explain why in a new or amended design document and review the changed rule, following the [contribution guide](../contributing.md#how-we-review-changes).
 
 ## From ticket to PR
 

@@ -13,7 +13,7 @@ The rules live in the book page `anchor-book/src/implementation/contributing-tic
 - Feature (initiative) issues: the issue form in `.github/ISSUE_TEMPLATE/initiative.yml`. Use the form rather than copying its fields, so the issue follows the form when it changes.
 - Bugs: the issue form in `.github/ISSUE_TEMPLATE/bug.yml`. Reproduce the bug before filing it, and include the exact output.
 - PRs: `.github/PULL_REQUEST_TEMPLATE.md`. Answer its disclosure questions (see `anchor-book/src/implementation/governance.md`).
-- A PR changing anchors or decisions includes a new design document, following `anchor-book/src/contributing.md`.
+- A PR changing anchors or decisions explains why in a design document, following `anchor-book/src/contributing.md`. Implementation refinements amend the existing design document, including after the design PR merges.
 
 ## Why the pieces exist
 

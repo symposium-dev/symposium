@@ -22,6 +22,8 @@ Imagine writing “native handlers can run” and “portable handlers can run�
 
 To test native priority, give one plugin both a matching native handler and a matching portable handler. Have each return a distinct marker. Which markers reach the agent? Then make the native handler’s predicate false and ask again. The first case distinguishes priority from running everything. The second distinguishes fallback from always selecting the native format. Several criteria can support one anchor when they exercise different branches of the same decision. [Hook selection criteria](design/hooks.md#A-hook-selection)
 
+Check each branch named in the main sentence and property against the criteria. A successful auto-sync cannot establish that session start continues after sync fails. That branch needs a case that forces a sync error and observes the notices and plugin response afterward. [Session-start criteria](design/session-start.md#A-flow-session)
+
 ## Walk the flow to find what the anchors leave open
 
 Start with one event in one workspace. Follow the sequence diagram and ask at each arrow what the recipient can rely on. A diagram can say that Symposium *prepares* a dependency notice. Can it already mark the notice delivered? An anchor answers that question: delivery counts only when the final reply lets the event proceed and the agent can read the notice. Link the step to the anchor that owns the answer. An arrow you cannot explain is a good place to look for a missing rule. [Session start](design/session-start.md#A-flow-session) · [Notice delivery](design/discovery-consent.md#A-notice-delivery)

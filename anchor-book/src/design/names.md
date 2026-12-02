@@ -7,7 +7,7 @@ Suppose `my-app` declares a direct dependency on `widget` in its `Cargo.toml`. C
 | Workspace | The project Symposium is acting on. Its root is a directory. `my-app` is a **member**, a local package that belongs to that workspace. |
 | Package | Something a manager can identify and locate. Both `my-app` and `widget` are Cargo packages. |
 | Dependency | A relationship between packages. Here `my-app` declares `widget` in its `Cargo.toml`, so `widget` is a direct dependency of `my-app`. |
-| Manager | The instance Symposium asks about packages. The `cargo` manager reads Cargo’s workspace and reports `widget` as a direct dependency. |
+| Package manager (PM) | The instance Symposium asks about packages. The `cargo` manager reads Cargo’s workspace and reports `widget` as a direct dependency. |
 | Registry | A named collection of plugin entries that Symposium can query through a manager. |
 | Plugin | A manifest and the content it describes. A package can supply zero, one, or several plugins. The `widget` author could ship a plugin in the crate, and a registry author could separately publish a plugin about `widget`. |
 | Offer | A plugin a manager reports to Symposium during discovery. If `widget` ships a plugin, Cargo can report its package ID, manifest, and directory. Symposium can show that plugin as awaiting approval while its skills are still inactive. |

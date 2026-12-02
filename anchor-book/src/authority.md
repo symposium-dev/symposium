@@ -49,11 +49,12 @@ Design document: [Making evaluation rules reviewable as anchors](design-document
 ## Contributor decisions
 
 > **`D-design-documents`** (accepted): **Changing an anchor or a decision requires a design document**
-> Choice: A PR that adds, revises, or removes an anchor or a decision includes a new design document explaining why. Treat other changes as bug fixes.
+> Choice: A PR that adds, revises, or removes an anchor or a decision explains why in a design document. Amend the existing document when implementation refines that design, even if its design PR has merged. Create a new document for an unrelated change or a later revision to a completed design. Treat changes that leave anchors and decisions intact as bug fixes.
 > Requirements: none
 > Rationale: A reader can trace a change to the reason for it and the alternatives considered.
 > Alternatives:
 > - Recording the rationale only in the PR makes the reader reconstruct the decision from the review conversation.
+> - Requiring a new document for every implementation PR scatters the rationale for one design across documents.
 > Reconsider when: Contributors find a change to a design rule that the anchor-or-decision boundary fails to capture.
 
 Design document: [When a change needs a design document](design-documents/process.md).

@@ -1,6 +1,6 @@
-# Plugin managers
+# Package managers
 
-Symposium asks a plugin manager which packages a project uses and which plugins those packages supply. A registry manager can also offer its own entries. The protocol and the `[[package-manager]]` configuration call these managers package managers (PMs).
+Symposium asks a package manager (PM) which packages a project uses and which plugins those packages supply. A registry manager can also offer its own entries. External managers are configured with `[[package-manager]]`.
 
 > **`A-pm-offer`** (draft): **A manager offers a plugin by supplying its own package ID, the manifest and the plugin directory**
 > Property: To offer a plugin, a PM supplies its manifest and content directory under a package ID naming that PM. Symposium rejects offers bearing another manager’s ID. Symposium validates the manifest and decides whether the plugin’s contributions become active.

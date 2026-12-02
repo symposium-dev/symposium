@@ -28,9 +28,11 @@ A **decision** records a choice governing the design. A **design document** expl
 
 We primarily review **anchors and decisions**. Lead your PR with the rules you want to change and what those changes mean for someone using Symposium. Give the main sentences care. Someone scanning them should be able to predict what happens in their workspace. The [anchor style guide](anchor-style.md) uses examples from this book to show how to write a rule clearly and choose a case that tests it.
 
-If your PR adds, changes, or removes an anchor or a decision, **include a new design document explaining why**. One document can cover several related changes. Use the [template](design-documents/template.md), list the document under **Design documents** in `SUMMARY.md`, and link each affected decision back to it.
+If your PR adds, changes, or removes an anchor or a decision, **explain why in a design document**. For a new design change, create a document using the [template](design-documents/template.md), list it under **Design documents** in `SUMMARY.md`, and link each affected decision back to it. One document can cover several related changes.
 
-Revise the document and the proposed rules together as the review evolves. Once you implement the change, use the criteria to check it. If implementation reveals that an agreed rule needs to change, bring that choice back for review.
+When implementation reveals an unsettled detail or refines the design being implemented, **amend the existing design document**, including when the original design PR has already merged. Revise the document and anchors together and bring the choices back for review. A document can span the design PR and its implementation PRs.
+
+An unrelated design change, or a later change to a completed design, gets a new document. Once you implement a change, use its criteria to check it.
 
 Work that leaves the anchors and decisions intact follows the bug-fix path. For example, if sync deletes a user-managed skill, the existing rule already says what should happen. Point reviewers to that anchor and show how they can observe the fix. The [process document](design-documents/process.md) explains the boundary, and the [review guide](review.md) shows how to run an anchor’s verification.
 

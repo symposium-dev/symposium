@@ -8,6 +8,7 @@ The `context-merge0` example has auto-sync off. The diagram also shows where syn
 > Property: Symposium finds the workspace from the event’s working directory. With auto-sync enabled, it attempts sync even when recorded workspace inputs are fresh. With auto-sync disabled or a sync error, it continues to built-in notices and plugin dispatch.
 > Authority: `R-events`
 > - Criterion `fresh-inputs` [test]: After a successful sync, remove an installed skill and leave the lockfile unchanged. Open a session and observe the skill restored.
+> - Criterion `sync-failure` [test]: Enable auto-sync and make its lock file impossible to open. Open a session and observe a logged sync failure, followed by one successful agent reply containing the pending dependency notice and the plugin handlers’ context.
 
 <figure class="chapter-diagram" data-anchor="A-flow-session">
 
@@ -61,13 +62,14 @@ sequenceDiagram
 
 7. **Claude gets one response.** On the successful example path, `hookSpecificOutput.additionalContext` contains the `crate-a` notice, then `first plugin context`, `second plugin context`, and `third plugin plain text`. The silent handler leaves that accumulated text intact. The Claude adapter also requests a skill rescan with `reloadSkills`. Sync progress stays off stdout so Claude can parse the reply. Symposium records which pending packages it reported only when the outgoing response carries the notice and does not block the event. The [delivery rule](discovery-consent.md#A-notice-delivery) and the [package release recorded](discovery-consent.md#A-notice-release) determine which notices recur. A new `SessionStart` can report still-pending packages again.
 
-## Try two observations
+## Try three observations
 
-From the repository root, run the fixture that checks context order across agent adapters. Then run the auto-sync fixture, which removes an installed skill after recording a fresh workspace and checks that `SessionStart` restores it.
+From the repository root, run the fixture that checks context order across agent adapters. Then run the auto-sync fixture, which removes an installed skill after recording a fresh workspace and checks that `SessionStart` restores it. Finally, force sync to fail and check that the agent still receives the dependency notice and plugin context.
 
 ```sh
 cargo nextest run -p symposium -E 'test(=session_start_keeps_symposium_and_plugin_context)'
 cargo nextest run -p symposium -E 'test(=auto_sync_always_runs_on_session_start)'
+cargo nextest run -p symposium -E 'test(=session_start_keeps_notices_and_plugin_context_after_sync_fails)'
 ```
 
 ## Review questions
