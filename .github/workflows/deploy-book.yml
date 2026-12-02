@@ -26,7 +26,7 @@ jobs:
         run: |
           curl -sSL https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
           cargo binstall --no-confirm mdbook@0.5.4 mdbook-mermaid@0.17.1
-          cargo install --locked --version 0.1.0 anchor-book
+          cargo install --locked --version 0.1.1 anchor-book
 
       - name: Build both books into the Pages site
         run: |

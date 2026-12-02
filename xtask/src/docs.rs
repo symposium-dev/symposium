@@ -78,7 +78,7 @@ fn ensure_book_tools(project_root: &Path) -> anyhow::Result<OsString> {
     for (package, binary, version) in [
         ("mdbook", "mdbook", "0.5.4"),
         ("mdbook-mermaid", "mdbook-mermaid", "0.17.1"),
-        ("anchor-book", "anchorbook", "0.1.0"),
+        ("anchor-book", "anchorbook", "0.1.1"),
     ] {
         let installed = Command::new(binary)
             .env("PATH", &tools_path)

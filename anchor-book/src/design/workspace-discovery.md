@@ -2,7 +2,7 @@
 
 Suppose you open an agent session in `ws/app/src`. The workspace manifest at `ws/Cargo.toml` lists `app` as a member. The app directly depends on a path crate, `widget` version `0.1.0`, outside `ws`. The crate ships `skills/usage/SKILL.md`. What makes that skill show up as a pending plugin?
 
-> **`A-flow-workspace`** (accepted): **Cargo checks direct dependencies across workspace members for embedded plugins**
+> **`A-flow-workspace`**: **Cargo checks direct dependencies across workspace members for embedded plugins**
 > Property: Starting at the event directory, Symposium combines the selected managers’ project reports. In a Cargo workspace, `project_info` supplies the root, member directories and change-detection inputs. `list_deps` supplies resolved direct dependency IDs across members. During dependency discovery Cargo inspects locally available sources for the Cargo IDs in the combined list and offers the packages that embed plugin content.
 > Authority: `R-ecosystems`
 > - Criterion `embedded-skill` [test]: In a workspace containing `app`, make `widget` a direct path dependency with `skills/usage/SKILL.md`. Ask Cargo for the project, dependencies and offers. Observe the `app` member, a `Cargo.lock` input, a Cargo ID for `widget`, and the skill under the offered content root.
@@ -41,7 +41,7 @@ Three changes to the example expose the boundaries of the flow.
 - Move `widget` one level down the dependency graph so that only another dependency uses it. Cargo leaves it out of the workspace’s direct dependency IDs. [Cargo membership and direct dependencies](cargo.md#A-cargo-workspace)
 - Start outside every recognized project. The managers can report no root, and dependency discovery yields no candidates. With several managers, those reporting a root must agree before Symposium can use it. [Workspace agreement](plugin-managers.md#A-pm-workspace)
 
-> **`A-workspace-freshness`** (accepted): **Mid-session hooks can reuse workspace discovery when recorded inputs exist and all are unchanged**
+> **`A-workspace-freshness`**: **Mid-session hooks can reuse workspace discovery when recorded inputs exist and all are unchanged**
 > Property: During a mid-session auto-sync check for the same starting directory, Symposium can reuse the last synced root, members, and dependencies when at least one input was recorded and every recorded path has the same presence and modification time. Otherwise it must rediscover the workspace when it needs that answer.
 > Authority: `R-ecosystems`
 > - Criterion `inputs` [test]: Check the saved answer with zero inputs, an unchanged input, a modified input, and a file that appears or disappears.
