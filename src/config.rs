@@ -1402,7 +1402,10 @@ mod tests {
         let worktree = tmp.path().join("task");
         let admin = main.join(".git/worktrees/task");
         fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(main.join(".git/objects")).unwrap();
+        fs::create_dir_all(main.join(".git/refs")).unwrap();
         fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(admin.join("HEAD"), "ref: refs/heads/task\n").unwrap();
         fs::write(admin.join("commondir"), "../..\n").unwrap();
         fs::create_dir_all(main.join("tools")).unwrap();
         fs::create_dir_all(worktree.join("tools")).unwrap();

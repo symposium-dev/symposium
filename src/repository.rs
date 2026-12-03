@@ -13,20 +13,34 @@ impl RepoPath {
         let dir = fs::canonicalize(dir).ok()?;
         for top in dir.ancestors() {
             let dot_git = top.join(".git");
-            let git_dir = if dot_git.join("HEAD").is_file() {
-                dot_git
+            let repository = if dot_git.is_dir() {
+                match common_dir(&dot_git)? {
+                    common if is_repository(&dot_git, &common) => common,
+                    _ => continue,
+                }
             } else if dot_git.is_file() {
-                gitfile_target(&dot_git)?
+                let git_dir = gitfile_target(&dot_git)?;
+                let common = common_dir(&git_dir)?;
+                if !is_repository(&git_dir, &common) {
+                    return None;
+                }
+                common
             } else {
                 continue;
             };
             return Some(Self {
-                repository: fs::canonicalize(common_dir(git_dir)?).ok()?,
+                repository: fs::canonicalize(repository).ok()?,
                 path: dir.strip_prefix(top).ok()?.to_path_buf(),
             });
         }
         None
     }
+}
+
+fn is_repository(git_dir: &Path, common_dir: &Path) -> bool {
+    git_dir.join("HEAD").is_file()
+        && common_dir.join("objects").is_dir()
+        && common_dir.join("refs").is_dir()
 }
 
 fn gitfile_target(dot_git: &Path) -> Option<PathBuf> {
@@ -35,10 +49,10 @@ fn gitfile_target(dot_git: &Path) -> Option<PathBuf> {
     Some(dot_git.parent()?.join(without_line_ending(target)))
 }
 
-fn common_dir(git_dir: PathBuf) -> Option<PathBuf> {
+fn common_dir(git_dir: &Path) -> Option<PathBuf> {
     match fs::read_to_string(git_dir.join("commondir")) {
         Ok(relative) => Some(git_dir.join(without_line_ending(&relative))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(git_dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(git_dir.to_path_buf()),
         Err(_) => None,
     }
 }
@@ -50,19 +64,27 @@ fn without_line_ending(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn write(path: &Path, contents: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
 
+    fn init_git_dir(git_dir: &Path) {
+        write(&git_dir.join("HEAD"), "ref: refs/heads/main\n");
+        fs::create_dir_all(git_dir.join("objects")).unwrap();
+        fs::create_dir_all(git_dir.join("refs")).unwrap();
+    }
+
     fn main_checkout(root: &Path) -> PathBuf {
-        write(&root.join("main/.git/HEAD"), "ref: refs/heads/main\n");
+        init_git_dir(&root.join("main/.git"));
         fs::create_dir_all(root.join("main/crates/server")).unwrap();
         fs::canonicalize(root.join("main/.git")).unwrap()
     }
 
     fn linked_worktree(git_dir: &Path, checkout: &Path, gitdir_line: &str) {
+        write(&git_dir.join("HEAD"), "ref: refs/heads/task\n");
         write(&git_dir.join("commondir"), "../..\n");
         write(&checkout.join(".git"), &format!("gitdir: {gitdir_line}\n"));
         fs::create_dir_all(checkout.join("crates/server")).unwrap();
@@ -70,6 +92,76 @@ mod tests {
 
     fn inside_a_repository(dir: &Path) -> bool {
         dir.ancestors().any(|a| a.join(".git").exists())
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_COMMON_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
+    }
+
+    fn as_git_finds_it(dir: &Path) -> RepoPath {
+        let common = git(
+            dir,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        );
+        RepoPath {
+            repository: fs::canonicalize(common).unwrap(),
+            path: PathBuf::from(git(dir, &["rev-parse", "--show-prefix"])),
+        }
+    }
+
+    #[test]
+    fn finds_the_repository_git_finds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        fs::create_dir_all(main.join("tools")).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "../task"]);
+        git(
+            &main,
+            &["worktree", "add", "-q", ".claude/worktrees/nested"],
+        );
+        fs::create_dir_all(tmp.path().join("task/tools")).unwrap();
+        write(&main.join("tools/.git/HEAD"), "ref: refs/heads/main\n");
+
+        for dir in [
+            "main",
+            "main/tools",
+            "task",
+            "task/tools",
+            "main/.claude/worktrees/nested",
+        ] {
+            let dir = tmp.path().join(dir);
+            assert_eq!(
+                RepoPath::of(&dir),
+                Some(as_git_finds_it(&dir)),
+                "{}",
+                dir.display()
+            );
+        }
     }
 
     #[test]
@@ -123,7 +215,7 @@ mod tests {
     #[test]
     fn worktrees_of_a_bare_repository_share_it() {
         let tmp = tempfile::tempdir().unwrap();
-        write(&tmp.path().join("app.git/HEAD"), "ref: refs/heads/main\n");
+        init_git_dir(&tmp.path().join("app.git"));
         for name in ["one", "two"] {
             let git_dir = tmp.path().join("app.git/worktrees").join(name);
             linked_worktree(
@@ -145,7 +237,7 @@ mod tests {
     fn a_submodule_is_a_repository_of_its_own() {
         let tmp = tempfile::tempdir().unwrap();
         let host = main_checkout(tmp.path());
-        write(&host.join("modules/sub/HEAD"), "ref: refs/heads/main\n");
+        init_git_dir(&host.join("modules/sub"));
         write(
             &tmp.path().join("main/sub/.git"),
             "gitdir: ../.git/modules/sub\n",
@@ -161,18 +253,40 @@ mod tests {
     }
 
     #[test]
-    fn a_git_directory_without_head_is_not_a_repository() {
+    fn a_git_directory_git_would_skip_is_not_a_repository() {
         let tmp = tempfile::tempdir().unwrap();
         let repository = main_checkout(tmp.path());
         fs::create_dir_all(tmp.path().join("main/crates/server/.git")).unwrap();
-
-        assert_eq!(
-            RepoPath::of(&tmp.path().join("main/crates/server")),
-            Some(RepoPath {
-                repository,
-                path: PathBuf::from("crates/server"),
-            })
+        write(
+            &tmp.path().join("main/crates/client/.git/HEAD"),
+            "ref: refs/heads/main\n",
         );
+
+        for path in ["crates/server", "crates/client"] {
+            assert_eq!(
+                RepoPath::of(&tmp.path().join("main").join(path)),
+                Some(RepoPath {
+                    repository: repository.clone(),
+                    path: PathBuf::from(path),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_git_file_naming_no_repository_names_none() {
+        let tmp = tempfile::tempdir().unwrap();
+        main_checkout(tmp.path());
+        write(
+            &tmp.path().join("main/stale/HEAD"),
+            "ref: refs/heads/main\n",
+        );
+        write(
+            &tmp.path().join("main/crates/server/.git"),
+            "gitdir: ../../stale\n",
+        );
+
+        assert_eq!(RepoPath::of(&tmp.path().join("main/crates/server")), None);
     }
 
     #[cfg(unix)]
@@ -180,7 +294,7 @@ mod tests {
     fn git_paths_keep_everything_but_the_line_ending() {
         let tmp = tempfile::tempdir().unwrap();
         let git_dir = tmp.path().join("shared.git ");
-        write(&git_dir.join("HEAD"), "ref: refs/heads/main\n");
+        init_git_dir(&git_dir);
         write(
             &tmp.path().join("checkout/.git"),
             &format!("gitdir: {}\r\n", git_dir.display()),
