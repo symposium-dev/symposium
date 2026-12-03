@@ -18,6 +18,7 @@ use tracing_subscriber::layer::Context;
 pub enum ReportMode {
     /// Pretty-print info-level events to stdout as they arrive.
     Normal,
+    Quiet,
     /// Pretty-print all events (info + debug) to stderr as they arrive.
     Verbose,
     /// Accumulate events, emit as a JSON array at the end.
@@ -103,8 +104,20 @@ pub enum ReportEvent {
     /// Informational message.
     Info { message: String },
 
+    /// The heading a group of `symposium search` hits is printed under.
+    SearchOrigin { origin: String },
+
     /// A non-fatal warning.
     Warning { message: String },
+
+    /// `plugin sync` fetched a source.
+    RegistrySynced { name: String },
+
+    /// `plugin sync` could not fetch a source.
+    RegistrySyncFailed { name: String, error: String },
+
+    /// An agent lists every skill `plugin try` installed.
+    AgentListed { agent: String, skills: Vec<String> },
 
     // ── Hook dispatch events ─────────────────────────────────────────
     /// A plugin hook was considered for dispatch.
@@ -230,8 +243,39 @@ impl ReportEvent {
             Self::PayloadDigest {
                 outcome: DigestOutcome::Ineligible(_),
                 ..
-            }
+            } | Self::RegistrySyncFailed { .. }
         )
+    }
+
+    fn is_result(&self) -> bool {
+        match self {
+            Self::Validated { .. }
+            | Self::SearchOrigin { .. }
+            | Self::SearchMatch { .. }
+            | Self::PluginStatus { .. }
+            | Self::PayloadDigest { .. }
+            | Self::ProviderListed { .. }
+            | Self::RegistrySynced { .. }
+            | Self::RegistrySyncFailed { .. }
+            | Self::AgentListed { .. } => true,
+            Self::PluginConsidered { .. }
+            | Self::SkillGroupConsidered { .. }
+            | Self::SkillSourceSearched { .. }
+            | Self::SkillConsidered { .. }
+            | Self::SkillInstalled { .. }
+            | Self::PluginInstalled { .. }
+            | Self::SkillRemoved { .. }
+            | Self::HookRegistered { .. }
+            | Self::McpServerRegistered { .. }
+            | Self::Info { .. }
+            | Self::Warning { .. }
+            | Self::HookConsidered { .. }
+            | Self::HookDispatched { .. }
+            | Self::PluginEnabled { .. }
+            | Self::PluginRemoved { .. }
+            | Self::PluginTried { .. }
+            | Self::PluginTrialRemoved { .. } => false,
+        }
     }
 
     fn format_human(&self) -> String {
@@ -296,7 +340,7 @@ impl ReportEvent {
                 plugin,
                 agent,
                 dest,
-            } => format!("installed plugin {plugin} for {agent} -> {dest}"),
+            } => format!("✅ installed plugin {plugin} for {agent} → {dest}"),
             Self::SkillRemoved { path } => {
                 format!("➖ removed {path}")
             }
@@ -309,9 +353,13 @@ impl ReportEvent {
             Self::Info { message } => {
                 format!("ℹ️  {message}")
             }
+            Self::SearchOrigin { origin } => format!("ℹ️  from {origin}:"),
             Self::Warning { message } => {
                 format!("⚠️  {message}")
             }
+            Self::RegistrySynced { name } => format!("Synced: {name}"),
+            Self::RegistrySyncFailed { name, error } => format!("Sync failed for {name}: {error}"),
+            Self::AgentListed { agent, skills } => format!("{agent} lists {}", skills.join(", ")),
 
             Self::HookConsidered {
                 plugin,
@@ -549,9 +597,14 @@ where
         }
 
         match self.mode {
-            ReportMode::Normal => {
+            ReportMode::Normal | ReportMode::Quiet => {
                 if let Ok(evt) = serde_json::from_str::<ReportEvent>(&json_str) {
-                    if evt.human_to_stderr() {
+                    let quiet = self.mode == ReportMode::Quiet;
+                    let warning = matches!(evt, ReportEvent::Warning { .. });
+                    if quiet && !warning && !evt.is_result() {
+                        return;
+                    }
+                    if evt.human_to_stderr() || (quiet && warning) {
                         eprintln!("{}", evt.format_human());
                     } else {
                         println!("{}", evt.format_human());
@@ -576,6 +629,22 @@ where
 mod tests {
     use super::*;
 
+    #[test]
+    fn quiet_keeps_search_headings_and_drops_progress() {
+        assert!(
+            ReportEvent::SearchOrigin {
+                origin: "user-plugins".into()
+            }
+            .is_result()
+        );
+        assert!(
+            !ReportEvent::Info {
+                message: "scanning 0 workspace dependencies".into()
+            }
+            .is_result()
+        );
+    }
+
     /// Only a digest goes to stdout from `plugin digest`; the reason there is
     /// none goes to stderr, so a script capturing stdout gets nothing.
     #[test]
@@ -588,6 +657,28 @@ mod tests {
         let digest = symposium_sdk::audits::Digest::from_bytes([0; 32]);
         assert!(!event(DigestOutcome::Digest(digest)).human_to_stderr());
         assert!(event(DigestOutcome::Ineligible("why".into())).human_to_stderr());
+    }
+
+    #[test]
+    fn plugin_and_skill_install_lines_read_alike() {
+        let skill = ReportEvent::SkillInstalled {
+            skill: "widget".into(),
+            agent: "claude".into(),
+            dest: "/dest".into(),
+        };
+        let plugin = ReportEvent::PluginInstalled {
+            plugin: "widget".into(),
+            agent: "claude".into(),
+            dest: "/dest".into(),
+        };
+        assert_eq!(
+            skill.format_human(),
+            "✅ installed skill widget for claude → /dest"
+        );
+        assert_eq!(
+            plugin.format_human(),
+            "✅ installed plugin widget for claude → /dest"
+        );
     }
 
     /// A status line ends with the audit answer, in the consent prompt's
