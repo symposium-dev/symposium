@@ -26,6 +26,7 @@ use crate::config::{Symposium, UseEntry};
 use crate::plugins::Plugin;
 use crate::pm::{PackageId, PmRegistry, Workspace};
 use crate::report::ReportEvent;
+use crate::repository::RepoPath;
 
 /// Record an enablement for `name` and sync so its skills install now.
 pub async fn use_plugin(
@@ -107,22 +108,23 @@ async fn use_in(
     let recorded = registry_plugin.map_or(&found.name, |p| &p.manifest.name);
     let entry = match &workspace_root {
         _ if global => UseEntry::Global(recorded.clone()),
-        Some(root) => UseEntry::Workspace {
-            name: recorded.clone(),
-            workspace: root.clone(),
-        },
+        Some(root) => UseEntry::in_workspace(recorded.clone(), root),
         None => unreachable!("checked above"),
     };
 
-    let mut already_enabled = false;
-    for e in &sym.config.plugins.used {
+    let mut matching = Vec::new();
+    for (index, e) in sym.config.plugins.used.iter().enumerate() {
         if in_scope(e, global, workspace_root.as_deref())
             && names(pms, &registry.plugins, e.name(), name, Some(&id)).await
         {
-            already_enabled = true;
-            break;
+            matching.push(index);
         }
     }
+    let worktrees = matches!(entry, UseEntry::Repository { .. });
+    let replaceable = |e: &UseEntry| worktrees && matches!(e, UseEntry::Workspace { .. });
+    let already_enabled = matching
+        .iter()
+        .any(|&index| !replaceable(&sym.config.plugins.used[index]));
     if already_enabled {
         tracing::info!(
             report = %ReportEvent::Info {
@@ -130,12 +132,16 @@ async fn use_in(
             },
         );
     } else {
+        for &index in matching.iter().rev() {
+            sym.config.plugins.used.remove(index);
+        }
         sym.config.plugins.used.push(entry);
         sym.save_config().context("failed to write user config")?;
         tracing::info!(
             report = %ReportEvent::PluginEnabled {
                 name: recorded.clone(),
                 global,
+                worktrees,
             },
         );
     }
@@ -152,8 +158,7 @@ async fn use_in(
 /// Drop a previously recorded enablement and re-sync so the plugin's skills
 /// are reaped now.
 ///
-/// The scope must match: without `--global` this removes the entry recorded
-/// for the current workspace, with it the unscoped entry. The consent prompt's
+/// The consent prompt's
 /// answer for the name, its `auto-enable` or `disable` entry, has no scope and
 /// is dropped either way, so the dependency is offered again. Finding no entry
 /// at all is an error rather than a silent success.
@@ -232,6 +237,10 @@ pub async fn remove_plugin(
             report = %ReportEvent::PluginRemoved {
                 name: name.to_string(),
                 global,
+                worktrees: !global
+                    && workspace_root
+                        .as_deref()
+                        .is_some_and(|root| RepoPath::of(root).is_some()),
             },
         );
     }
@@ -309,7 +318,7 @@ async fn answer_names(pms: &PmRegistry, entry: &str, name: &str, answered: &[Pac
 fn in_scope(entry: &UseEntry, global: bool, workspace_root: Option<&Path>) -> bool {
     match entry {
         UseEntry::Global(_) => global,
-        UseEntry::Workspace { .. } => {
+        UseEntry::Repository { .. } | UseEntry::Workspace { .. } => {
             !global && workspace_root.is_some_and(|root| entry.applies_in(root))
         }
     }

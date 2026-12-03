@@ -281,14 +281,13 @@ pub async fn used_plugins(
     plugins: &[Plugin],
     workspace_root: &Path,
 ) -> Vec<PackageId> {
+    let names = sym.config.plugins.used_names_in(workspace_root);
     let mut used = Vec::new();
     for plugin in plugins {
         let named = PackageId::any_version(&plugin.canonical.pm, &plugin.manifest.name);
-        if sym
-            .config
-            .plugins
-            .is_used_in(pms, &named, workspace_root)
+        if crate::config::names_match(pms, names.iter().copied(), &named)
             .await
+            .unwrap_or(false)
         {
             used.push(plugin.canonical.clone());
         }
