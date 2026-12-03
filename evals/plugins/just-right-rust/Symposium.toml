@@ -1,0 +1,18 @@
+# Copied from https://github.com/symposium-dev/just-right-rust at e1d52fe (v0.1.2): the
+# `skills/` and `hooks/` directories and this manifest. The upstream manifest also has a
+# `source.git` skill group (Google's unsafe Rust review), left out because trials are offline.
+name = "just-right-rust"
+depends-on = ["*"]
+
+[[skills]]
+source.path = "skills"
+
+[[hooks]]
+name = "rust-rules-session-start"
+event = "SessionStart"
+command = { script = "hooks/session-start.sh" }
+
+[[hooks]]
+name = "rust-rules-stop"
+event = "Stop"
+command = { script = "hooks/stop.sh" }

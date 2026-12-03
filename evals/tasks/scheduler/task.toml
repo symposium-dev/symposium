@@ -1,0 +1,12 @@
+kind = "capability"
+plugins = ["just-right-rust"]
+fixtures = ["scheduler-vendor"]
+prompt = """
+Implement the `schedule` command-line tool specified in TASK.md.
+
+The crate's dependencies are fixed: `jiff` (with a bundled time zone database), `serde` and `toml` are available, and no other crate can be added, since there is no network access.
+"""
+expected_output = "schedule reads the meeting from stdin and prints the options TASK.md specifies, as CSV, or an error naming the problem."
+
+[expected.skills]
+installed = ["rust-rules"]
