@@ -40,6 +40,11 @@ checkout root), so a repository holding several workspaces keeps an entry to
 the one it was recorded in. An entry recorded in a worktree outlives that
 worktree. A submodule is a repository of its own.
 
+An entry recorded by an earlier version names the workspace by its directory.
+It applies in every worktree of that directory's repository too, without
+running `use` again, for as long as the directory exists, and the next `use` of
+the plugin in that workspace rewrites it in the repository form.
+
 Then it runs a sync, so the plugin's skills install right away rather than
 waiting for the next one. A `--global` entry installs the plugin once for you
 on the agents that support it, and per project on the others; see
