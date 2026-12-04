@@ -1045,6 +1045,50 @@ mod tests {
 
     // --- Disk cache integration tests ---
 
+    #[test]
+    fn zero_time_watch_is_not_reused_in_memory() {
+        use std::io::Write;
+        // Regression for #530: zero TTL disables both cache layers, even
+        // when the same context evaluates a predicate more than once.
+        let counter = tempfile::NamedTempFile::new().unwrap();
+        let script = tempfile::Builder::new().suffix(".sh").tempfile().unwrap();
+        writeln!(
+            script.as_file(),
+            "echo ran >> \"{}\"\nprintf '{{\"watchTime\":0}}\\n'",
+            sh_path(counter.path())
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("predicates.json");
+        let pred = Predicate::Custom {
+            name: "uncached".into(),
+            arg: "".into(),
+        };
+        // Exercise contexts with and without persistent caching enabled.
+        for disk_enabled in [false, true] {
+            std::fs::write(counter.path(), "").unwrap();
+            let mut ctx = PredicateContext::with_custom_predicates(
+                &[],
+                entries_for("uncached", script.path()),
+            );
+            if disk_enabled {
+                ctx = ctx.with_disk_cache(&cache_path);
+            }
+            assert!(pred.evaluate(&mut ctx));
+            assert!(pred.evaluate(&mut ctx));
+            assert_eq!(
+                std::fs::read_to_string(counter.path())
+                    .unwrap()
+                    .lines()
+                    .count(),
+                2,
+                "zero TTL was reused within the context (disk enabled: {disk_enabled})"
+            );
+            ctx.persist_disk_cache(&cache_path).unwrap();
+            assert!(PredicateCache::load(&cache_path).entries.is_empty());
+        }
+    }
+
     fn ctx_with_disk_cache<'a>(
         deps: &'a [PackageId],
         entries: std::collections::HashMap<String, ResolvedPredicateEntry>,
