@@ -210,6 +210,8 @@ Backs `symposium plugin import`. `import_claude_plugin(source, out)` writes `<ou
 
 ### `predicate.rs`: predicate evaluation
 
+Custom predicate results are reused in memory for the context's lifetime unless the predicate emits `WatchTime(0)`. That event disables insertion into both the in-memory and persistent caches and removes any stale persistent entry for the invocation. The watch set is computed once after execution so both cache layers use the same no-cache decision.
+
 The predicate *syntax* (the `Predicate` tree, both surface spellings, parsing, `Display`, and serde) lives in `symposium_sdk::predicate::syntax` and is re-exported here, so `crate::predicate::Predicate` still names the same type. The split lets a manifest carry predicates without linking evaluation. Evaluation is the `PredicateEval` extension trait, an extension trait because the types are foreign.
 
 The syntax covers both dependency-graph matching and runtime/environment gating: one `Predicate` enum, `PredicateSet` (a list ANDed together), and this module's `PredicateContext` (the workspace dependency list it evaluates against, `PackageId`s from the [package-manager layer](#pm--package-managers)'s `list_deps`, plus the canonical ids of the `use`-enabled plugins that wake dormant ones, threaded in with `with_used` and read by `is_used`, plus the directory `shell` and a relative `path_exists` run in, set with `with_cwd` from the workspace's starting directory). Two surface syntaxes lower to the same tree:
