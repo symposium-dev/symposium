@@ -1073,6 +1073,47 @@ pub fn source_is_missing(
         && !source_is_cached(ctx, source, executable_hint)
 }
 
+/// What the cached copy of `source` currently is, for telling a later
+/// replacement of it apart: the installed binary and its modification time for
+/// cargo, the cached commit for GitHub. `None` when the source is not cached or
+/// lives outside the cache (`global` cargo). Reads the disk only.
+pub fn installed_identity(
+    ctx: &InstallContext,
+    source: &Source,
+    executable_hint: Option<&str>,
+) -> Option<String> {
+    match source {
+        Source::Cargo(cargo) if cargo.global => None,
+        Source::Cargo(cargo) => {
+            let binary = match cargo.git.as_deref() {
+                Some(git_url) => {
+                    let cache_version = git_cache_version(git_url, cargo.version.as_deref());
+                    get_binary_cache_dir(ctx, &cargo.crate_name, &cache_version)
+                        .ok()?
+                        .join("bin")
+                        .join(platform_binary_exe(executable_hint?))
+                }
+                None => {
+                    let registry_dir = crate_cache_dir(ctx, &cargo.crate_name).ok()?;
+                    let pointer = registry_dir.join(CURRENT_VERSION_FILENAME);
+                    let (cache_dir, resolved) =
+                        cached_cargo_version(&registry_dir, &pointer, executable_hint)?;
+                    cache_dir.join("bin").join(platform_binary_exe(&resolved?))
+                }
+            };
+            let modified = std::fs::metadata(&binary).ok()?.modified().ok()?;
+            let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some(format!("{}\n{}", binary.display(), since.as_nanos()))
+        }
+        Source::Github(github) => {
+            let manager = crate::git::GitCacheManager::new(ctx, "plugins");
+            let dir = manager.cache_path_for_url(&github.url)?;
+            let meta = manager.read_meta_for(&dir)?;
+            Some(format!("{}\n{}", dir.display(), meta.commit_sha))
+        }
+    }
+}
+
 /// Whether acquiring `source` failed within the last day and it is still not
 /// in the cache. Reads the disk only.
 pub fn failure_recorded(

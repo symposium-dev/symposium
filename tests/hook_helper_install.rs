@@ -802,6 +802,62 @@ async fn session_start_names_the_plugin_whose_helper_did_not_install_with_auto_s
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sync_runs_install_commands_again_until_they_succeed() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            let dir = ctx.tempdir.display().to_string();
+            let manifest = ctx
+                .sym
+                .config_dir()
+                .join("plugins/helper-kit/Symposium.toml");
+            let with_setup = std::fs::read_to_string(&manifest)?.replace(
+                "executable = \"helper-kit-hooks\"\n",
+                &format!(
+                    "executable = \"helper-kit-hooks\"\n\
+                     install_commands = ['echo run >> \"{dir}/setup-runs\" && test -f \"{dir}/setup-ok\"']\n"
+                ),
+            );
+            std::fs::write(&manifest, with_setup)?;
+            let setup_runs = |ctx: &symposium_testlib::TestContext| {
+                std::fs::read_to_string(ctx.tempdir.join("setup-runs"))
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+            };
+            ctx.set_mock_cargo(&installing_cargo(&ctx));
+
+            let failed = installation_reports(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert_eq!(failed, ["installation_started", "installation_failed"]);
+            assert_eq!(setup_runs(&ctx), 1);
+
+            std::fs::write(ctx.tempdir.join("setup-ok"), "")?;
+            let retried = installation_reports(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert_eq!(retried, ["installation_started", "installation_installed"]);
+            assert_eq!(setup_runs(&ctx), 2);
+            assert_eq!(cargo_calls(&ctx), ["binstall", "install"]);
+
+            let done = installation_reports(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert!(done.is_empty(), "{done:?}");
+            assert_eq!(setup_runs(&ctx), 2);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sync_installs_the_helpers_of_two_plugins_with_one_name() {
     with_fixture(
         TestMode::SimulationOnly,
@@ -957,6 +1013,99 @@ async fn sync_installs_the_helpers_of_a_registry_and_a_crate_plugin_with_one_nam
                 .filter(|event| event["kind"] == "installation_failed")
                 .collect();
             assert_eq!(failed.len(), 2, "{events:#?}");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn edit_plugin(ctx: &TestContext, plugin: &str, from: &str, to: &str) -> anyhow::Result<()> {
+    let manifest = ctx
+        .sym
+        .config_dir()
+        .join(format!("plugins/{plugin}/Symposium.toml"));
+    let text = std::fs::read_to_string(&manifest)?;
+    assert!(text.contains(from), "{text}");
+    std::fs::write(&manifest, text.replace(from, to))?;
+    Ok(())
+}
+
+fn add_counted_setup(ctx: &TestContext) -> anyhow::Result<()> {
+    let dir = ctx.tempdir.display();
+    edit_plugin(
+        ctx,
+        "helper-kit",
+        "executable = \"helper-kit-hooks\"\n",
+        &format!(
+            "executable = \"helper-kit-hooks\"\n\
+             install_commands = ['echo run >> \"{dir}/setup-runs\"']\n"
+        ),
+    )
+}
+
+fn setup_runs(ctx: &TestContext) -> usize {
+    std::fs::read_to_string(ctx.tempdir.join("setup-runs"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+fn helper_binary(ctx: &TestContext) -> PathBuf {
+    std::fs::read_dir(ctx.sym.cache_dir().join("binaries/helper-kit-hooks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("bin/helper-kit-hooks"))
+        .find(|binary| binary.is_file())
+        .expect("installed helper")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_events_do_not_run_install_commands_a_sync_completed() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            add_counted_setup(&ctx)?;
+            ctx.set_mock_cargo(&installing_cargo(&ctx));
+
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(setup_runs(&ctx), 1);
+
+            for _ in 0..2 {
+                let event = pre_tool_use(&mut ctx).await?;
+                assert!(event.has_context_containing(HELPER_CONTEXT), "{event:#?}");
+            }
+            assert_eq!(setup_runs(&ctx), 1);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_runs_install_commands_again_once_the_helper_is_replaced() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            add_counted_setup(&ctx)?;
+            ctx.set_mock_cargo(&installing_cargo(&ctx));
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(setup_runs(&ctx), 1);
+
+            std::fs::File::options()
+                .write(true)
+                .open(helper_binary(&ctx))?
+                .set_modified(SystemTime::now() - Duration::from_secs(3600))?;
+
+            let reports = installation_reports(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert_eq!(reports, ["installation_started", "installation_installed"]);
+            assert_eq!(setup_runs(&ctx), 2);
+            assert_eq!(cargo_calls(&ctx), ["binstall", "install"]);
             Ok(())
         },
     )

@@ -32,8 +32,8 @@ use = [
 
 Then it runs a sync, so the plugin's skills install right away rather than
 waiting for the next one, and so do the tools its hooks run: a `cargo` or
-`github` installation that is not in the cache yet is installed now, with no
-time limit, as [`symposium sync`](./symposium-sync.md#behavior) does in
+`github` installation that is not installed yet, or whose `install_commands`
+have not completed, is installed now, with no time limit, as [`symposium sync`](./symposium-sync.md#behavior) does in
 its last step. With `--global` this covers every hook of the plugins enabled
 for every workspace, inside a workspace or not, and whether or not their
 conditions hold where you run it, the same way their skills install. A
