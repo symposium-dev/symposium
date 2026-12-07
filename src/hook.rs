@@ -373,7 +373,7 @@ async fn execute_hook_inner(
             tracing::debug!("auto-sync skipped during package manager cooldown");
             (false, None)
         } else {
-            run_auto_sync(sym, &deps, session_start, &mut state).await
+            run_auto_sync(sym, &deps, session_start, retrying, &mut state).await
         };
 
         // SessionStart (once per session) also refreshes every hook's already-
@@ -586,12 +586,14 @@ fn write_hook_trace(agent: HookAgent, event: HookEvent, input: &str, response: &
 /// the freshness gate, so upstream skill changes land even when the
 /// workspace's dependencies are unchanged.
 ///
-/// Returns whether it re-synced mid-session because an input changed, and
-/// what the sync installed or updated for each agent, if it ran.
+/// Returns whether to check for new dependency plugins mid-session, along
+/// with the installs and updates from this sync. A retry can discover offers
+/// even after the cached snapshot was invalidated.
 async fn run_auto_sync(
     sym: &Symposium,
     deps: &Arc<Workspace>,
     session_start: bool,
+    retrying: bool,
     state: &mut WorkspaceState,
 ) -> (bool, Option<crate::sync::Synced>) {
     if !sym.config.auto_sync {
@@ -642,7 +644,7 @@ async fn run_auto_sync(
         state.record_sync(workspace, deps.dep_ids().await);
         state.save(sym, &start);
     }
-    (!session_start && inputs_changed, Some(synced))
+    (!session_start && (inputs_changed || retrying), Some(synced))
 }
 
 fn take_reload_notice(
@@ -1577,11 +1579,19 @@ mod tests {
 
                 let attempt = async |ws: Arc<Workspace>, session_start| {
                     let mut state = WorkspaceState::load(&sym, &root);
-                    run_auto_sync(&sym, &ws, session_start, &mut state).await;
+                    let retrying = state.failed_attempt.take().is_some();
+                    let (notify, _) =
+                        run_auto_sync(&sym, &ws, session_start, retrying, &mut state).await;
+                    let failed = ws.failed();
+                    if !failed.is_empty() {
+                        state.record_pm_failure(0, failed, [root.join("project.lock")]);
+                        state.save(&sym, &root);
+                    }
+                    notify
                 };
 
                 if previous_sync {
-                    attempt(workspace(None), true).await;
+                    assert!(!attempt(workspace(None), true).await);
                     assert!(WorkspaceState::load(&sym, &root).fresh().is_some());
                 }
                 let offered = PackageId::new("demo", "example", "1.0.0");
@@ -1593,7 +1603,12 @@ mod tests {
                 // successful snapshot. A second failure must retry mid-session.
                 for session_start in [true, false] {
                     let failed = workspace(Some(failure));
-                    attempt(Arc::clone(&failed), session_start).await;
+                    let notify = attempt(Arc::clone(&failed), session_start).await;
+                    assert_eq!(
+                        notify,
+                        !session_start && failure == Failure::Dependencies,
+                        "a mid-session retry can discover plugins from a partial workspace",
+                    );
                     assert_eq!(failed.failed(), ["demo"]);
                     let state = WorkspaceState::load(&sym, &root);
                     assert!(
@@ -1604,13 +1619,16 @@ mod tests {
                 }
 
                 // Recovery needs neither another SessionStart nor an input edit.
-                attempt(workspace(None), false).await;
+                assert!(
+                    attempt(workspace(None), false).await,
+                    "recovery should check for new plugins after {failure:?} failure"
+                );
                 let state = WorkspaceState::load(&sym, &root);
                 assert_eq!(state.fresh().unwrap().1, std::slice::from_ref(&offered));
 
                 // Once resolution succeeds, unchanged inputs skip PM work again.
                 let warm = workspace(Some(Failure::Project));
-                attempt(Arc::clone(&warm), false).await;
+                assert!(!attempt(Arc::clone(&warm), false).await);
                 assert!(warm.failed().is_empty());
                 assert_eq!(warm.dep_ids().await, [offered]);
             }

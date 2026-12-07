@@ -125,7 +125,10 @@ Keep the retry cooldown separate from the successful snapshot. For five
 seconds after a failure, skip auto-sync and omit the failed PMs from the
 hook's PM set. This also covers dispatch, which resolves the workspace even
 when sync is skipped. A new session or a change to a known input allows an
-immediate retry. The consent notice history survives either outcome.
+immediate retry. A mid-session retry can check for newly offered dependency
+plugins even after the earlier snapshot was invalidated. The consent notice
+history survives either outcome, so a retry only names offers the agent has
+yet to receive.
 
 ## An input that does not exist yet is still an input
 
