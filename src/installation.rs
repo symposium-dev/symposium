@@ -105,8 +105,9 @@ pub enum AcquiredRunnable {
 }
 
 /// Acquire an installation: run its source step (if any), run
-/// `install_commands`, and resolve its runnable using the installation's
-/// own `executable`/`script` plus any hook-level overrides.
+/// `install_commands` unless they completed for the copy now cached, and
+/// resolve its runnable using the installation's own `executable`/`script`
+/// plus any hook-level overrides.
 ///
 /// `update` is forwarded to the source step: hook dispatch acquires with
 /// `None` (serve cache, debounced), while the `SessionStart` prewarm uses
@@ -163,7 +164,10 @@ pub async fn acquire_installation(
         None => None,
     };
 
-    run_install_commands(&installation.install_commands, deadline).await?;
+    if !setup_complete(sym, installation, exec_choice) {
+        run_install_commands(&installation.install_commands, deadline).await?;
+        record_setup(sym, installation, exec_choice);
+    }
 
     let runnable = match (&acquired, exec_choice, script_choice) {
         // Unmanaged source (global cargo): bare name, $PATH lookup at spawn.
@@ -233,6 +237,75 @@ pub fn source_is_missing(
     })
 }
 
+pub fn install_incomplete(
+    sym: &Symposium,
+    installation: &Installation,
+    override_executable: Option<&str>,
+) -> bool {
+    let executable = installation.executable.as_deref().or(override_executable);
+    source_is_missing(sym, installation, override_executable)
+        || setup_record(sym, installation, executable).is_some()
+            && !setup_complete(sym, installation, executable)
+}
+
+fn setup_record(
+    sym: &Symposium,
+    installation: &Installation,
+    executable: Option<&str>,
+) -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let source = installation.source.as_ref()?;
+    if installation.install_commands.is_empty()
+        || matches!(source, symposium_install::Source::Cargo(cargo) if cargo.global)
+    {
+        return None;
+    }
+    let mut name = String::new();
+    for byte in Sha256::digest(install_key(installation, executable)) {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    Some(sym.cache_dir().join("install-commands").join(name))
+}
+
+fn setup_complete(sym: &Symposium, installation: &Installation, executable: Option<&str>) -> bool {
+    let (Some(record), Some(identity)) = (
+        setup_record(sym, installation, executable),
+        installed_identity(sym, installation, executable),
+    ) else {
+        return false;
+    };
+    std::fs::read_to_string(record).is_ok_and(|recorded| recorded == identity)
+}
+
+fn installed_identity(
+    sym: &Symposium,
+    installation: &Installation,
+    executable: Option<&str>,
+) -> Option<String> {
+    symposium_install::installed_identity(
+        &sym.install_context(),
+        installation.source.as_ref()?,
+        executable,
+    )
+}
+
+fn record_setup(sym: &Symposium, installation: &Installation, executable: Option<&str>) {
+    let (Some(record), Some(identity)) = (
+        setup_record(sym, installation, executable),
+        installed_identity(sym, installation, executable),
+    ) else {
+        return;
+    };
+    let recorded = record
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&record, identity));
+    if let Err(e) = recorded {
+        tracing::debug!(installation = %installation.name, error = %e, "failed to record completed install_commands");
+    }
+}
+
 pub fn install_failed(
     sym: &Symposium,
     installation: &Installation,
@@ -245,7 +318,8 @@ pub fn install_failed(
 }
 
 /// Refresh an installation's already-acquired source in place (a freshness
-/// `Check`), running its `install_commands` only when a refresh actually ran.
+/// `Check`), running its `install_commands` when they have not completed for
+/// the copy now cached.
 /// A source that was never acquired — or a no-source installation — is left
 /// untouched. This backs the `SessionStart` prewarm: it keeps installed hook
 /// tools current without eagerly installing ones a hook may never use (those
@@ -265,8 +339,9 @@ pub async fn refresh_installation_if_present(
         exec_choice,
     )
     .await?;
-    if refreshed {
+    if refreshed && !setup_complete(sym, installation, exec_choice) {
         run_install_commands(&installation.install_commands, None).await?;
+        record_setup(sym, installation, exec_choice);
     }
     Ok(())
 }

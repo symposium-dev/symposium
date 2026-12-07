@@ -12,8 +12,8 @@ use symposium_install::Runnable;
 
 use crate::discovery::DiscoveredPlugin;
 use crate::installation::{
-    AcquiredInstallation, AcquiredRunnable, acquire_installation, install_failed, install_key,
-    refresh_installation_if_present, resolve_runnable, source_is_missing,
+    AcquiredInstallation, AcquiredRunnable, acquire_installation, install_failed,
+    install_incomplete, install_key, refresh_installation_if_present, resolve_runnable,
 };
 use crate::plugins::{HookFormat, Installation};
 use crate::pm::{PackageId, Workspace};
@@ -795,7 +795,7 @@ async fn install_sources(
     let mut attempted = std::collections::BTreeSet::new();
     for hook in hooks {
         for (installation, executable, script) in hook.installations() {
-            if !source_is_missing(sym, installation, executable)
+            if !install_incomplete(sym, installation, executable)
                 || !attempted.insert(install_key(installation, executable))
             {
                 continue;
