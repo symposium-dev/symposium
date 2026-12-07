@@ -202,11 +202,15 @@ async fn handle_plugin_command(
                 });
             }
             if outcome.synced.is_empty() && outcome.failed.is_empty() {
-                let message = match provider {
-                    Some(p) => format!("No git source found for provider: {p}"),
-                    None => "No git sources to sync.".to_string(),
+                let event = match provider {
+                    Some(p) => report::ReportEvent::Warning {
+                        message: format!("No git source found for provider: {p}"),
+                    },
+                    None => report::ReportEvent::Info {
+                        message: "No git sources to sync.".to_string(),
+                    },
                 };
-                tracing::info!(report = %report::ReportEvent::Info { message });
+                tracing::info!(report = %event);
             }
             if outcome.failed.is_empty() {
                 ExitCode::SUCCESS
