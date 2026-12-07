@@ -134,7 +134,7 @@ After syncing, `try` asks each configured agent what it loaded, using the agent'
 | Goose | `goose skills list` |
 | OpenCode | `opencode debug skill` |
 
-Claude Code, Antigravity CLI and Kiro have no such command: start a new session in the project and run `/skills`. An agent whose command is not on `PATH` is skipped.
+Claude Code, Antigravity CLI and Kiro have no such command: start a new session in the project and run `/skills`. An agent whose command is not on `PATH` is skipped. Either way `try` says which agents it did not check, and why, under `-q` too. With `--json`, an agent's listing is an `agent_listed` event carrying `agent` and the `skills` it lists, and an agent it did not check is an `agent_not_checked` event carrying `agent` and the `reason`.
 
 `--remove` discards the trial: it removes the link and the enablement `try` added, and syncs, which removes everything installed for the plugin for you and in the current workspace, its MCP servers included, or only what was installed for you when it runs outside a workspace. Other workspaces are cleaned on their next sync. A directory in `~/.symposium/plugins/` that `try` did not link is left alone.
 
