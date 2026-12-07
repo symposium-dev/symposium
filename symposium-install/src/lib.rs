@@ -1062,15 +1062,114 @@ fn source_is_cached(ctx: &InstallContext, source: &Source, executable_hint: Opti
     }
 }
 
-/// Whether `source` belongs in this cache and is not there yet. Always false
-/// for a `global` cargo source, which is installed outside it.
+/// Whether `source` is not installed yet: not in this cache, or for a
+/// `global` cargo source, whose binary lands outside it, not on `$PATH`.
 pub fn source_is_missing(
     ctx: &InstallContext,
     source: &Source,
     executable_hint: Option<&str>,
 ) -> bool {
-    !matches!(source, Source::Cargo(cargo) if cargo.global)
-        && !source_is_cached(ctx, source, executable_hint)
+    match source {
+        Source::Cargo(cargo) if cargo.global => !executable_hint.is_some_and(on_path),
+        _ => !source_is_cached(ctx, source, executable_hint),
+    }
+}
+
+/// A `global` cargo source whose executable is already on `$PATH`, as the
+/// source it would acquire, without running cargo. `None` for any other source.
+pub fn global_on_path(source: &Source, executable_hint: Option<&str>) -> Option<AcquiredSource> {
+    let Source::Cargo(cargo) = source else {
+        return None;
+    };
+    let executable = executable_hint.filter(|name| cargo.global && on_path(name))?;
+    Some(AcquiredSource {
+        base: None,
+        resolved_executable: Some(executable.to_string()),
+        kind: AcquiredKind::Cargo,
+        built_from_source: None,
+    })
+}
+
+/// What acquiring `source` would serve from disk, without running anything or
+/// touching the network: the cached copy, or for a `global` cargo source the
+/// executable on `$PATH`. `None` when it is not there.
+pub fn cached_source(
+    ctx: &InstallContext,
+    source: &Source,
+    executable_hint: Option<&str>,
+) -> Option<AcquiredSource> {
+    match source {
+        Source::Cargo(cargo) if cargo.global => global_on_path(source, executable_hint),
+        Source::Cargo(cargo) => {
+            let (cache_dir, resolved_executable) = match cargo.git.as_deref() {
+                Some(git_url) => {
+                    let executable = executable_hint?;
+                    let cache_version = git_cache_version(git_url, cargo.version.as_deref());
+                    let cache_dir =
+                        get_binary_cache_dir(ctx, &cargo.crate_name, &cache_version).ok()?;
+                    if !cache_dir
+                        .join("bin")
+                        .join(platform_binary_exe(executable))
+                        .exists()
+                    {
+                        return None;
+                    }
+                    (cache_dir, Some(executable.to_string()))
+                }
+                None => {
+                    let registry_dir = crate_cache_dir(ctx, &cargo.crate_name).ok()?;
+                    let pointer = registry_dir.join(CURRENT_VERSION_FILENAME);
+                    cached_cargo_version(&registry_dir, &pointer, executable_hint)?
+                }
+            };
+            Some(AcquiredSource {
+                base: Some(cache_dir),
+                resolved_executable,
+                kind: AcquiredKind::Cargo,
+                built_from_source: None,
+            })
+        }
+        Source::Github(github) => {
+            let dir = crate::git::GitCacheManager::new(ctx, "plugins")
+                .cache_path_for_url(&github.url)
+                .filter(|dir| dir.exists())?;
+            Some(AcquiredSource {
+                base: Some(dir),
+                resolved_executable: None,
+                kind: AcquiredKind::Github,
+                built_from_source: None,
+            })
+        }
+    }
+}
+
+fn on_path(executable: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| on_path_in(&paths, executable))
+}
+
+fn on_path_in(paths: &std::ffi::OsStr, executable: &str) -> bool {
+    let name = path_binary_name(executable);
+    std::env::split_paths(paths).any(|dir| is_executable_file(&dir.join(&name)))
+}
+
+fn path_binary_name(executable: &str) -> String {
+    if cfg!(windows) && !executable.to_ascii_lowercase().ends_with(".exe") {
+        format!("{executable}.exe")
+    } else {
+        executable.to_string()
+    }
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// What the cached copy of `source` currently is, for telling a later
@@ -1351,6 +1450,38 @@ mod tests {
         let source = Source::Cargo(CargoSource::new("tool"));
         assert!(!source_is_cached(&ctx, &source, Some("tool")));
         assert!(!source_is_cached(&ctx, &source, None));
+    }
+
+    #[test]
+    fn on_path_finds_only_executable_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tool = tmp.path().join(path_binary_name("tool"));
+        std::fs::write(&tool, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(!on_path_in(tmp.path().as_os_str(), "tool"));
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(on_path_in(tmp.path().as_os_str(), "tool"));
+        assert!(!on_path_in(tmp.path().as_os_str(), "other"));
+        std::fs::create_dir(tmp.path().join(path_binary_name("dir"))).unwrap();
+        assert!(!on_path_in(tmp.path().as_os_str(), "dir"));
+    }
+
+    #[test]
+    fn on_path_takes_an_executable_named_with_its_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tool = tmp.path().join(path_binary_name("tool"));
+        std::fs::write(&tool, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let named = tool.file_name().unwrap().to_str().unwrap();
+        assert!(on_path_in(tmp.path().as_os_str(), named));
+        assert_eq!(path_binary_name(named), named);
     }
 
     #[test]

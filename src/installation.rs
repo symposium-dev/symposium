@@ -126,6 +126,12 @@ pub async fn acquire_installation(
     let script_choice = installation.script.as_deref().or(override_script);
 
     let acquired = match &installation.source {
+        Some(source)
+            if deadline.is_some()
+                && let Some(on_path) = symposium_install::global_on_path(source, exec_choice) =>
+        {
+            Some(on_path)
+        }
         Some(source) => {
             let context = match deadline {
                 Some(_) => sym.install_context(),
@@ -169,6 +175,55 @@ pub async fn acquire_installation(
         record_setup(sym, installation, exec_choice);
     }
 
+    Ok(resolve_acquired(
+        installation,
+        acquired,
+        exec_choice,
+        script_choice,
+    ))
+}
+
+/// An installation as far as it is already on disk, without acquiring a source,
+/// touching the network or running `install_commands`: its cached source (for
+/// a `global` cargo source, the executable on `$PATH`). `None` when the source
+/// is not there, or when its `install_commands` have not completed for the
+/// copy now cached. An installation with no source, or a `global` one, has no
+/// record of its setup, so its `install_commands` are not waited for.
+pub fn present_installation(
+    sym: &Symposium,
+    installation: &Installation,
+    override_executable: Option<&str>,
+    override_script: Option<&str>,
+) -> Option<AcquiredInstallation> {
+    let exec_choice = installation.executable.as_deref().or(override_executable);
+    let script_choice = installation.script.as_deref().or(override_script);
+    let acquired = match &installation.source {
+        Some(source) => Some(symposium_install::cached_source(
+            &sym.install_context(),
+            source,
+            exec_choice,
+        )?),
+        None => None,
+    };
+    if setup_record(sym, installation, exec_choice).is_some()
+        && !setup_complete(sym, installation, exec_choice)
+    {
+        return None;
+    }
+    Some(resolve_acquired(
+        installation,
+        acquired,
+        exec_choice,
+        script_choice,
+    ))
+}
+
+fn resolve_acquired(
+    installation: &Installation,
+    acquired: Option<symposium_install::AcquiredSource>,
+    exec_choice: Option<&str>,
+    script_choice: Option<&str>,
+) -> AcquiredInstallation {
     let runnable = match (&acquired, exec_choice, script_choice) {
         // Unmanaged source (global cargo): bare name, $PATH lookup at spawn.
         // Validation guarantees `exec_choice` is set for cargo + global.
@@ -206,12 +261,12 @@ pub async fn acquire_installation(
         make_executable(path).ok();
     }
 
-    Ok(AcquiredInstallation {
+    AcquiredInstallation {
         name: installation.name.clone(),
         base: acquired.as_ref().and_then(|a| a.base.clone()),
         runnable,
         built_from_source: acquired.as_ref().and_then(|a| a.built_from_source),
-    })
+    }
 }
 
 /// What an installation installs: two installations with the same key are one
@@ -237,13 +292,20 @@ pub fn source_is_missing(
     })
 }
 
+/// Whether `symposium sync` and `use` should acquire the installation: its
+/// source is missing, its `install_commands` have not completed for the copy
+/// now cached, or its source is `global` cargo, which only cargo can tell
+/// holds the declared version and which keeps no record of its setup.
 pub fn install_incomplete(
     sym: &Symposium,
     installation: &Installation,
     override_executable: Option<&str>,
 ) -> bool {
     let executable = installation.executable.as_deref().or(override_executable);
-    source_is_missing(sym, installation, override_executable)
+    matches!(
+        &installation.source,
+        Some(symposium_install::Source::Cargo(cargo)) if cargo.global
+    ) || source_is_missing(sym, installation, override_executable)
         || setup_record(sym, installation, executable).is_some()
             && !setup_complete(sym, installation, executable)
 }
