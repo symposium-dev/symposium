@@ -178,6 +178,18 @@ fn quiet_silences_progress_but_keeps_results() {
     ));
     assert_eq!(quiet, "");
 
+    let unknown = run(
+        home.path(),
+        Binary::Symposium,
+        &["-q", "plugin", "sync", "nosuch"],
+    );
+    assert_eq!(stdout(&unknown), "");
+    let stderr = String::from_utf8_lossy(&unknown.stderr);
+    assert!(
+        stderr.contains("No git source found for provider: nosuch"),
+        "{stderr}"
+    );
+
     let validated = stdout(&run(
         home.path(),
         Binary::Symposium,
