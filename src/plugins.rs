@@ -1717,7 +1717,8 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
 
         // Validate that local skill groups contain discoverable skills.
         if let Some(parsed) = &plugin {
-            let mut listed = std::collections::HashSet::new();
+            let mut listed_groups = std::collections::HashSet::new();
+            let mut listed_skills = std::collections::HashSet::new();
             for group in &parsed.manifest.skills {
                 let skills_dir = match &group.source {
                     PluginSource::Path(skills_dir) => skills_dir.clone(),
@@ -1737,7 +1738,7 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                     }
                 };
                 let canonical = |path: &Path| fs::canonicalize(path).unwrap_or(path.to_path_buf());
-                if !listed.insert(canonical(&skills_dir)) {
+                if !listed_groups.insert(canonical(&skills_dir)) {
                     continue;
                 }
                 let found = crate::skills::discover_skill_files(
@@ -1750,16 +1751,21 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                     .clone()
                     .unwrap_or_else(|| "skills".to_string());
                 if found.is_empty() {
+                    let warning = if skills_dir.is_file() {
+                        "skill group source.path names a file, not a directory"
+                    } else {
+                        "skill group source.path contains no SKILL.md files"
+                    };
                     children.push(ValidationResult {
                         id: group_label,
                         kind: ValidationKind::Skill,
                         result: Ok(()),
-                        warnings: vec!["skill group source.path contains no SKILL.md files".into()],
+                        warnings: vec![warning.into()],
                         children: Vec::new(),
                     });
                 } else {
                     for (skill_md, skill_result) in found {
-                        if !listed.insert(canonical(&skill_md)) {
+                        if !listed_skills.insert(canonical(&skill_md)) {
                             continue;
                         }
                         let (skill_id, result, warnings) = match skill_result {

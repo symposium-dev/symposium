@@ -102,20 +102,37 @@ async fn lists_each_crate_skill_once_and_reports_a_git_group() {
     .await;
 }
 
-#[tokio::test]
-async fn reports_a_broken_skill_once_when_two_groups_reach_it() {
+async fn assert_one_error(subdir: &str, skill: &str, warning: Option<&str>) {
     with_fixture(
         TestMode::SimulationOnly,
         &["plugin-validate0"],
         async |ctx| {
-            let results = validate_source_dir(&ctx.tempdir.join("broken-crate"))?;
+            let results = validate_source_dir(&ctx.tempdir.join(subdir))?;
             let lines = outline(&results);
             let errors: Vec<&String> = lines.iter().filter(|l| l.contains("error:")).collect();
             assert_eq!(errors.len(), 1, "{lines:#?}");
-            assert!(errors[0].contains("broken-guide"), "{lines:#?}");
+            assert!(errors[0].contains(skill), "{lines:#?}");
+            if let Some(warning) = warning {
+                assert!(lines.iter().any(|l| l.contains(warning)), "{lines:#?}");
+            }
             Ok(())
         },
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn reports_a_broken_skill_once_when_two_groups_reach_it() {
+    assert_one_error("broken-crate", "broken-guide", None).await;
+}
+
+#[tokio::test]
+async fn a_group_naming_a_skill_file_does_not_hide_that_skill_error() {
+    assert_one_error(
+        "file-group-crate",
+        "broken",
+        Some("warning: skill group source.path names a file, not a directory"),
+    )
+    .await;
 }
