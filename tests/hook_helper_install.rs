@@ -1287,3 +1287,56 @@ async fn auto_sync_does_not_run_the_setup_of_a_custom_predicate_tool() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_try_installs_the_helper_of_the_plugin_it_tries() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            std::fs::remove_dir_all(ctx.sym.config_dir().join("plugins/helper-kit"))?;
+            let authoring = ctx
+                .workspace_root
+                .clone()
+                .expect("workspace fixture")
+                .join("authoring/try-kit");
+            std::fs::create_dir_all(&authoring)?;
+            std::fs::write(
+                authoring.join("Symposium.toml"),
+                "name = \"try-kit\"\n\
+                 depends-on = [\"*\"]\n\
+                 \n\
+                 [[installations]]\n\
+                 name = \"helper\"\n\
+                 source = \"cargo\"\n\
+                 crate = \"try-kit-hooks\"\n\
+                 git = \"file:///try-kit-hooks-is-never-cloned\"\n\
+                 executable = \"helper-kit-hooks\"\n\
+                 \n\
+                 [[hooks]]\n\
+                 name = \"context\"\n\
+                 event = \"PreToolUse\"\n\
+                 format = \"symposium\"\n\
+                 command = \"helper\"\n",
+            )?;
+            ctx.set_mock_cargo(&installing_cargo(&ctx));
+
+            let path = authoring.display().to_string();
+            let events = installation_events(async || {
+                ctx.symposium(&["plugin", "try", &path]).await.unwrap();
+            })
+            .await;
+            assert!(
+                events
+                    .iter()
+                    .any(|event| event["kind"] == "installation_installed"
+                        && event["plugin"] == "try-kit"),
+                "{events:#?}"
+            );
+            assert_eq!(cargo_calls(&ctx), ["binstall", "install"]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}

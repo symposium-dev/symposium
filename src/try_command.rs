@@ -84,7 +84,14 @@ pub async fn try_plugin(
         report_gate(&plugin);
     }
 
-    if let Some(synced) = sync_here(sym, cwd, update, &BTreeSet::new()).await? {
+    let workspace = sym.workspace(cwd);
+    let synced = sync_here(sym, &workspace, update, &BTreeSet::new()).await?;
+    if global {
+        crate::hook::install_global_hook_sources(sym, &workspace, update).await;
+    } else {
+        crate::hook::install_hook_sources(sym, &workspace, update).await;
+    }
+    if let Some(synced) = synced {
         report_loaded(sym, cwd, &plugin, &synced.skill_origins).await;
     }
     Ok(())
@@ -117,22 +124,23 @@ pub async fn remove_trial(
 
     tracing::info!(report = %ReportEvent::PluginTrialRemoved { name });
 
-    sync_here(sym, cwd, update, &withdrawn).await.map(|_| ())
+    sync_here(sym, &sym.workspace(cwd), update, &withdrawn)
+        .await
+        .map(|_| ())
 }
 
 async fn sync_here(
     sym: &Symposium,
-    cwd: &Path,
+    workspace: &std::sync::Arc<crate::pm::Workspace>,
     update: UpdateLevel,
     withdrawn_mcp_servers: &BTreeSet<String>,
 ) -> Result<Option<Synced>> {
-    let workspace = sym.workspace(cwd);
     if workspace.root().await.is_some() {
-        return crate::sync::sync_disabling(sym, &workspace, update, withdrawn_mcp_servers)
+        return crate::sync::sync_disabling(sym, workspace, update, withdrawn_mcp_servers)
             .await
             .map(Some);
     }
-    crate::sync::sync_user_plugins(sym, &workspace, update, withdrawn_mcp_servers).await?;
+    crate::sync::sync_user_plugins(sym, workspace, update, withdrawn_mcp_servers).await?;
     Ok(None)
 }
 
