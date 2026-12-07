@@ -1,6 +1,8 @@
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+const HEAD_BYTES_GIT_READS: u64 = 255;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepoPath {
@@ -14,14 +16,20 @@ impl RepoPath {
         for top in dir.ancestors() {
             let dot_git = top.join(".git");
             let repository = if dot_git.is_dir() {
+                if !is_valid_head(&dot_git.join("HEAD")) {
+                    continue;
+                }
                 match common_dir(&dot_git)? {
-                    common if is_repository(&dot_git, &common) => common,
+                    common if has_objects_and_refs(&common) => common,
                     _ => continue,
                 }
             } else if dot_git.is_file() {
                 let git_dir = gitfile_target(&dot_git)?;
+                if !is_valid_head(&git_dir.join("HEAD")) {
+                    return None;
+                }
                 let common = common_dir(&git_dir)?;
-                if !is_repository(&git_dir, &common) {
+                if !has_objects_and_refs(&common) {
                     return None;
                 }
                 common
@@ -37,10 +45,38 @@ impl RepoPath {
     }
 }
 
-fn is_repository(git_dir: &Path, common_dir: &Path) -> bool {
-    git_dir.join("HEAD").is_file()
-        && common_dir.join("objects").is_dir()
-        && common_dir.join("refs").is_dir()
+fn has_objects_and_refs(common_dir: &Path) -> bool {
+    common_dir.join("objects").is_dir() && common_dir.join("refs").is_dir()
+}
+
+fn is_valid_head(head: &Path) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(head) else {
+        return false;
+    };
+    if metadata.is_symlink() {
+        return fs::read_link(head)
+            .is_ok_and(|target| target.as_os_str().as_encoded_bytes().starts_with(b"refs/"));
+    }
+    let mut contents = Vec::new();
+    fs::File::open(head)
+        .and_then(|file| file.take(HEAD_BYTES_GIT_READS).read_to_end(&mut contents))
+        .is_ok_and(|_| names_a_ref(&contents) || names_an_object(&contents))
+}
+
+fn names_a_ref(head: &[u8]) -> bool {
+    head.strip_prefix(b"ref:").is_some_and(|target| {
+        let spaces = target
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+            .count();
+        target[spaces..].starts_with(b"refs/")
+    })
+}
+
+fn names_an_object(head: &[u8]) -> bool {
+    const SHORTEST_OBJECT_ID: usize = 40;
+    head.get(..SHORTEST_OBJECT_ID)
+        .is_some_and(|id| id.iter().all(u8::is_ascii_hexdigit))
 }
 
 fn gitfile_target(dot_git: &Path) -> Option<PathBuf> {
@@ -72,7 +108,11 @@ mod tests {
     }
 
     fn init_git_dir(git_dir: &Path) {
-        write(&git_dir.join("HEAD"), "ref: refs/heads/main\n");
+        git_dir_with_head(git_dir, "ref: refs/heads/main\n");
+    }
+
+    fn git_dir_with_head(git_dir: &Path, head: &str) {
+        write(&git_dir.join("HEAD"), head);
         fs::create_dir_all(git_dir.join("objects")).unwrap();
         fs::create_dir_all(git_dir.join("refs")).unwrap();
     }
@@ -146,10 +186,27 @@ mod tests {
         );
         fs::create_dir_all(tmp.path().join("task/tools")).unwrap();
         write(&main.join("tools/.git/HEAD"), "ref: refs/heads/main\n");
+        let detached = format!("{}\n", git(&main, &["rev-parse", "HEAD"]));
+        let past_what_git_reads = format!("ref:{}refs/heads/main\n", " ".repeat(252));
+        for (dir, head) in [
+            ("empty-head", ""),
+            ("garbage-head", "main\n"),
+            ("detached", detached.as_str()),
+            ("long-head", past_what_git_reads.as_str()),
+            ("head-before-commondir", ""),
+        ] {
+            git_dir_with_head(&main.join(dir).join(".git"), head);
+        }
+        fs::create_dir(main.join("head-before-commondir/.git/commondir")).unwrap();
 
         for dir in [
             "main",
             "main/tools",
+            "main/empty-head",
+            "main/garbage-head",
+            "main/detached",
+            "main/long-head",
+            "main/head-before-commondir",
             "task",
             "task/tools",
             "main/.claude/worktrees/nested",
@@ -271,6 +328,33 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_head_link_counts_as_git_counts_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        fs::create_dir_all(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        write(&main.join("elsewhere/HEAD"), "ref: refs/heads/main\n");
+        for (dir, target) in [("into-refs", "refs/heads/main"), ("elsewhere", "../HEAD")] {
+            let git_dir = main.join(dir).join(".git");
+            git_dir_with_head(&git_dir, "");
+            fs::remove_file(git_dir.join("HEAD")).unwrap();
+            std::os::unix::fs::symlink(target, git_dir.join("HEAD")).unwrap();
+            let dir = main.join(dir);
+            assert_eq!(
+                RepoPath::of(&dir),
+                Some(as_git_finds_it(&dir)),
+                "{}",
+                dir.display()
+            );
+        }
+        assert_ne!(
+            RepoPath::of(&main.join("into-refs")),
+            RepoPath::of(&main.join("elsewhere"))
+        );
     }
 
     #[test]
