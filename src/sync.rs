@@ -30,6 +30,21 @@ use std::sync::Arc;
 pub(crate) const MARKER_FILE: &str = ".symposium";
 const PLUGIN_DATA_DIR: &str = "plugin-data";
 
+/// Older installations used an empty marker. It still marks a managed
+/// directory, but it does not identify an owner for targeted cleanup.
+pub(crate) fn installed_owner(dir: &Path) -> Option<crate::pm::PackageId> {
+    serde_json::from_slice(&fs::read(dir.join(MARKER_FILE)).ok()?).ok()
+}
+
+fn write_install_marker(dir: &Path, owner: Option<&crate::pm::PackageId>) -> Result<()> {
+    let path = dir.join(MARKER_FILE);
+    let content = owner
+        .map(serde_json::to_vec)
+        .transpose()?
+        .unwrap_or_default();
+    fs::write(&path, content).with_context(|| format!("write {}", path.display()))
+}
+
 /// Create `path` and any missing ancestors up to `boundary`.
 ///
 /// `boundary` is the workspace root — we never walk above it.
@@ -69,9 +84,8 @@ fn resolved(path: &Path) -> PathBuf {
 /// Idempotent — overwrites any pre-existing marker or `.gitignore` in
 /// `dir`. Callers use this both for freshly-installed plugin skills and
 /// for skills propagated by the agents-syncing feature.
-fn mark_generated_skill_directory(dir: &Path) -> Result<()> {
-    fs::write(dir.join(MARKER_FILE), "")
-        .with_context(|| format!("write marker in {}", dir.display()))?;
+fn mark_generated_skill_directory(dir: &Path, owner: Option<&crate::pm::PackageId>) -> Result<()> {
+    write_install_marker(dir, owner)?;
     fs::write(dir.join(".gitignore"), "*\n")
         .with_context(|| format!("write .gitignore in {}", dir.display()))?;
     Ok(())
@@ -246,18 +260,22 @@ pub(crate) fn recently_synced(dir: &Path, debounce: Duration) -> bool {
             .is_some_and(|elapsed| elapsed < debounce)
 }
 
-pub(crate) fn sync_tree(dest: &Path, sorted: &TreeContents) -> Result<bool> {
+pub(crate) fn sync_tree(
+    dest: &Path,
+    sorted: &TreeContents,
+    owner: Option<&crate::pm::PackageId>,
+) -> Result<bool> {
     if slot_taken(dest) && !is_managed_skill_dir(dest) {
         anyhow::bail!("{} is not managed by symposium", display_path(dest));
     }
     if dest.is_dir() && collect_dir_contents(dest, None)?.0 == *sorted {
-        touch_marker(&dest.join(MARKER_FILE))?;
+        write_install_marker(dest, owner)?;
         return Ok(false);
     }
     let parent = dest.parent().expect("plugin dir must have parent");
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     install_staged(dest, |staging| {
-        touch_marker(&staging.join(MARKER_FILE))?;
+        write_install_marker(staging, owner)?;
         for (rel, data) in sorted {
             let path = staging.join(rel);
             match data {
@@ -272,12 +290,14 @@ pub(crate) fn sync_tree(dest: &Path, sorted: &TreeContents) -> Result<bool> {
 }
 
 pub(crate) fn sync_plugin_dir(source: &Path, dest: &Path, debounce: Duration) -> Result<bool> {
+    let owner = installed_owner(source);
     if recently_synced(dest, debounce)
+        && installed_owner(dest) == owner
         && crate::compile::skill_dir_names(source) == crate::compile::skill_dir_names(dest)
     {
         return Ok(false);
     }
-    sync_tree(dest, &collect_dir_contents(source, None)?.0)
+    sync_tree(dest, &collect_dir_contents(source, None)?.0, owner.as_ref())
 }
 
 pub(crate) fn reap_unlisted(parent: &Path, keep: impl Fn(&Path) -> bool) {
@@ -340,6 +360,7 @@ fn sync_skill_dir(
     debounce: Duration,
     warned: &mut BTreeSet<String>,
     package_root: Option<&Path>,
+    owner: Option<&crate::pm::PackageId>,
 ) -> Result<bool> {
     if dest_dir == source_dir {
         return Ok(false);
@@ -347,26 +368,39 @@ fn sync_skill_dir(
 
     // If the destination doesn't exist yet, do a fresh install.
     if !slot_taken(dest_dir) {
-        install_skill_dir(source_dir, dest_dir, project_root, warned, package_root)?;
+        install_skill_dir(
+            source_dir,
+            dest_dir,
+            project_root,
+            warned,
+            package_root,
+            owner,
+        )?;
         return Ok(true);
     }
 
     // Debounce: if we synced recently, skip the content comparison.
-    if recently_synced(dest_dir, debounce) {
+    if recently_synced(dest_dir, debounce) && installed_owner(dest_dir).as_ref() == owner {
         tracing::debug!(dest = %dest_dir.display(), "skill sync debounced");
         return Ok(false);
     }
 
     // Compare content (excluding managed metadata).
-    let marker_path = dest_dir.join(MARKER_FILE);
     if !dir_contents_differ(source_dir, dest_dir, package_root)? {
         // Content is identical — just touch the marker to reset debounce.
-        touch_marker(&marker_path)?;
+        write_install_marker(dest_dir, owner)?;
         return Ok(false);
     }
 
     // Content changed: replace entirely.
-    install_skill_dir(source_dir, dest_dir, project_root, warned, package_root)?;
+    install_skill_dir(
+        source_dir,
+        dest_dir,
+        project_root,
+        warned,
+        package_root,
+        owner,
+    )?;
     Ok(true)
 }
 
@@ -376,13 +410,14 @@ fn install_skill_dir(
     project_root: &Path,
     warned: &mut BTreeSet<String>,
     package_root: Option<&Path>,
+    owner: Option<&crate::pm::PackageId>,
 ) -> Result<()> {
     let parent = dest_dir.parent().expect("skill dir must have parent");
     create_managed_dir_all(parent, project_root)?;
     install_staged(dest_dir, |staging| {
-        mark_generated_skill_directory(staging)?;
+        mark_generated_skill_directory(staging, owner)?;
         copy_dir_recursive(source_dir, staging, package_root, warned)?;
-        mark_generated_skill_directory(staging)
+        mark_generated_skill_directory(staging, owner)
     })
 }
 
@@ -399,13 +434,6 @@ fn install_staged(dest: &Path, fill: impl FnOnce(&Path) -> Result<()>) -> Result
     fs::rename(staging.path(), dest)
         .with_context(|| format!("rename {} -> {}", staging.path().display(), dest.display()))?;
     staging.disable_cleanup(true);
-    Ok(())
-}
-
-/// Update the marker file's mtime to now without changing content.
-fn touch_marker(marker_path: &Path) -> Result<()> {
-    fs::write(marker_path, "")
-        .with_context(|| format!("touch marker {}", marker_path.display()))?;
     Ok(())
 }
 
@@ -579,7 +607,7 @@ pub(crate) async fn sync_disabling(
     // plain name and their origin hash so we can decide later whether each one
     // needs an `<name>-<hash>` suffix to avoid collisions.
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut to_install: Vec<(String, String, &Path, Option<&Path>)> = Vec::new();
+    let mut to_install = Vec::new();
 
     for entry in &applicable {
         let name = entry.skill.name().to_string();
@@ -589,6 +617,7 @@ pub(crate) async fn sync_disabling(
                 entry.origin_hash.clone(),
                 &entry.skill.path,
                 entry.agent_plugin_root.as_deref(),
+                &active[entry.plugin_index].canonical,
             ));
         }
     }
@@ -619,6 +648,19 @@ pub(crate) async fn sync_disabling(
         "sync started"
     );
 
+    let plugins_root = sym.config_dir().join(INSTALLED_PLUGINS_SUBDIR);
+    // A revoked package's staged plugin comes off first, so the hold-back
+    // below cannot hand it to the agents again.
+    let project_staging = compile::project_plugins_root(&project_root);
+    let mut install_roots = user_install_roots(sym, &plugins_root);
+    install_roots.insert(project_staging.clone());
+    install_roots.extend(
+        Agent::all()
+            .iter()
+            .filter_map(|&agent| skills_parent_dir(agent, &project_root).canonicalize().ok()),
+    );
+    let install_spellings = installed_disable_spellings(sym, pms, &install_roots).await;
+
     let _lock = lock_sync(sym)?;
 
     if agent_names.is_empty() {
@@ -641,11 +683,8 @@ pub(crate) async fn sync_disabling(
     let skip_cleanup = cleanup_held_back(&registry, &failed_pms);
 
     let mut warned = BTreeSet::new();
-    let plugins_root = sym.config_dir().join(INSTALLED_PLUGINS_SUBDIR);
-    // A revoked package's staged plugin comes off first, so the hold-back
-    // below cannot hand it to the agents again.
+    withdraw_disabled_plugins(sym, &install_roots, &install_spellings, out);
     if skip_cleanup {
-        let project_staging = compile::project_plugins_root(&project_root);
         reap_revoked_plugins(&revoked, &[&plugins_root, &project_staging]);
     }
     let compiled = compile::compile(&plugins_root, &global, debounce, &mut warned, skip_cleanup);
@@ -675,7 +714,7 @@ pub(crate) async fn sync_disabling(
         }
         let agent_copies: Vec<_> = to_install
             .iter()
-            .filter(|(_, origin_hash, _, _)| !as_plugins.contains(origin_hash))
+            .filter(|(_, origin_hash, _, _, _)| !as_plugins.contains(origin_hash))
             .collect();
         copied
             .entry(skills_parent_dir(agent, &project_root))
@@ -683,7 +722,7 @@ pub(crate) async fn sync_disabling(
             .extend(
                 agent_copies
                     .iter()
-                    .map(|(name, origin_hash, _, _)| (name, origin_hash)),
+                    .map(|(name, origin_hash, _, _, _)| (name, origin_hash)),
             );
         copies.insert(agent_name, agent_copies);
     }
@@ -727,7 +766,7 @@ pub(crate) async fn sync_disabling(
         // machine-wide entry.
         if mcp_scope == crate::agents::McpScope::Project
             && !agent.supports_project_mcp_scope()
-            && !mcp_servers.is_empty()
+            && !mcp_servers.servers.is_empty()
         {
             tracing::info!(
                 report = %crate::report::ReportEvent::Info {
@@ -763,7 +802,9 @@ pub(crate) async fn sync_disabling(
             *name_counts.entry(*skill_name).or_default() += 1;
         }
 
-        for (skill_name, origin_hash, skill_source, package_root) in &copies[agent_name.as_str()] {
+        for (skill_name, origin_hash, skill_source, package_root, owner) in
+            &copies[agent_name.as_str()]
+        {
             // `skill_source` is the path to the SKILL.md file; the skill
             // directory is its parent.
             let source_dir = match skill_source.parent() {
@@ -825,6 +866,7 @@ pub(crate) async fn sync_disabling(
                 debounce,
                 &mut warned,
                 *package_root,
+                Some(owner),
             ) {
                 Ok(true) => {
                     let parent = skills_parent_dir(agent, &project_root);
@@ -964,7 +1006,7 @@ pub(crate) async fn sync_disabling(
         .collect();
     let skill_origins = to_install
         .iter()
-        .map(|(_, origin_hash, _, _)| origin_hash)
+        .map(|(_, origin_hash, _, _, _)| origin_hash)
         .chain(compiled.skill_origins.values().flatten())
         .cloned()
         .collect();
@@ -1004,14 +1046,19 @@ pub(crate) async fn sync_user_plugins(
     )
     .await;
     let global = compile::global_plugins(sym, pms, &registry, &active, &mut ctx, update).await;
-    let for_user = compile::installed_for_user(sym, pms, &registry.plugins, ctx.deps, &active).await;
+    let for_user =
+        compile::installed_for_user(sym, pms, &registry.plugins, ctx.deps, &active).await;
     let mcp_servers = applicable_mcp_servers(sym, for_user, &mut ctx);
     let register_mcp = sym.config.hook_scope == crate::config::HookScope::Global;
+
+    let plugins_root = sym.config_dir().join(INSTALLED_PLUGINS_SUBDIR);
+    let install_roots = user_install_roots(sym, &plugins_root);
+    let install_spellings = installed_disable_spellings(sym, pms, &install_roots).await;
 
     let _lock = lock_sync(sym)?;
     let out = &Output::quiet();
     let skip_cleanup = cleanup_held_back(&registry, &ws.failed());
-    let plugins_root = sym.config_dir().join(INSTALLED_PLUGINS_SUBDIR);
+    withdraw_disabled_plugins(sym, &install_roots, &install_spellings, out);
     if skip_cleanup {
         reap_revoked_plugins(&revoked, &[&plugins_root]);
     }
@@ -1057,7 +1104,7 @@ pub(crate) async fn sync_user_plugins(
             },
         );
     }
-    if !register_mcp && !mcp_servers.is_empty() {
+    if !register_mcp && !mcp_servers.servers.is_empty() {
         tracing::info!(
             report = %crate::report::ReportEvent::Info {
                 message: "MCP servers not registered: with `hook-scope = \"project\"` the next sync in a workspace registers them there".into(),
@@ -1079,6 +1126,82 @@ fn ensure_config_readable(sym: &Symposium) -> Result<()> {
 
 fn cleanup_held_back(registry: &plugins::PluginRegistry, failed_pms: &[String]) -> bool {
     !registry.unreadable_registries.is_empty() || !failed_pms.is_empty()
+}
+
+fn user_install_roots(sym: &Symposium, plugins_root: &Path) -> BTreeSet<PathBuf> {
+    let mut roots = BTreeSet::from([plugins_root.to_path_buf()]);
+    roots.extend(
+        Agent::all()
+            .iter()
+            .filter_map(|agent| agent.user_plugin_copy_dir(sym)),
+    );
+    roots
+}
+
+/// Resolve aliases before taking the sync lock. Cleanup reads the current
+/// owners again under the lock before touching any installed files.
+async fn installed_disable_spellings(
+    sym: &Symposium,
+    pms: &crate::pm::PmRegistry,
+    roots: &BTreeSet<PathBuf>,
+) -> crate::config::Spellings {
+    let disable = &sym.config.plugins.disable;
+    if disable.is_empty() {
+        return Default::default();
+    }
+
+    let mut owners = BTreeSet::new();
+    for root in roots {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        owners.extend(entries.flatten().filter_map(|entry| {
+            let dir = entry.path();
+            is_managed_skill_dir(&dir)
+                .then(|| installed_owner(&dir))
+                .flatten()
+        }));
+    }
+    owners.extend(
+        crate::state::mcp_registrations(sym.config_dir())
+            .into_iter()
+            .filter_map(|registration| registration.owner),
+    );
+
+    let config = crate::config::PluginsConfig {
+        disable: disable.clone(),
+        ..Default::default()
+    };
+    crate::discovery::Names::new(&[], &[], pms)
+        .spellings_for(&config, owners.iter())
+        .await
+}
+
+/// Explicit disable decisions still apply while discovery is incomplete.
+/// Require a known match before deleting anything from disk, even when an
+/// uncertain alias is enough to keep a plugin out of the active set.
+fn withdraw_disabled_plugins(
+    sym: &Symposium,
+    roots: &BTreeSet<PathBuf>,
+    spellings: &crate::config::Spellings,
+    out: &Output,
+) {
+    let disable = &sym.config.plugins.disable;
+    if disable.is_empty() {
+        return;
+    }
+    let disabled =
+        |id: &crate::pm::PackageId| disable.iter().any(|entry| spellings.names(entry, id));
+    for root in roots {
+        reap_unlisted(root, |dir| {
+            !installed_owner(dir).as_ref().is_some_and(disabled)
+        });
+    }
+    unregister_recorded_mcp_servers(
+        sym,
+        |_, registration| registration.owner.as_ref().is_some_and(disabled),
+        out,
+    );
 }
 
 fn reap_revoked_plugins(revoked: &[plugins::Plugin], roots: &[&Path]) {
@@ -1162,19 +1285,28 @@ pub fn register_hooks(sym: &Symposium, out: &Output) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct McpOffers<'a> {
+    servers: Vec<sacp::schema::McpServer>,
+    owners: Vec<&'a crate::pm::PackageId>,
+}
+
 fn applicable_mcp_servers<'a>(
     sym: &Symposium,
     plugins: impl IntoIterator<Item = &'a plugins::Plugin>,
     ctx: &mut crate::predicate::PredicateContext,
-) -> Vec<sacp::schema::McpServer> {
-    let mut servers = Vec::new();
+) -> McpOffers<'a> {
+    let mut offers = McpOffers::default();
     for plugin in plugins {
         if plugin.applies(ctx) {
             let applicable = plugin.manifest.applicable_mcp_servers(ctx);
-            servers.extend(package_mcp_servers(sym, plugin, applicable));
+            for server in package_mcp_servers(sym, plugin, applicable) {
+                offers.servers.push(server);
+                offers.owners.push(&plugin.canonical);
+            }
         }
     }
-    servers
+    offers
 }
 
 fn register_mcp_servers(
@@ -1182,13 +1314,30 @@ fn register_mcp_servers(
     agent: Agent,
     scope: crate::agents::McpScope,
     project_root: &Path,
-    servers: &[sacp::schema::McpServer],
+    offers: &McpOffers<'_>,
     out: &Output,
 ) -> Option<Vec<String>> {
-    match agent.register_mcp_servers(scope, project_root, sym, servers, out) {
-        Ok(names) => {
+    match agent.register_mcp_server_indices(scope, project_root, sym, &offers.servers, out) {
+        Ok(indices) => {
             let file = agent.mcp_config_path(scope, project_root, sym);
-            record_mcp_registrations(sym, agent, &file, names.clone());
+            let mut registrations = std::collections::BTreeMap::new();
+            for index in indices {
+                let name = crate::agents::mcp_server_name(&offers.servers[index]).to_string();
+                registrations.insert(
+                    name.clone(),
+                    crate::state::McpRegistration {
+                        agent: agent.config_name().to_string(),
+                        file: file.clone(),
+                        name,
+                        owner: Some(offers.owners[index].clone()),
+                    },
+                );
+            }
+            let names = registrations.keys().cloned().collect();
+            crate::state::record_mcp_registrations(
+                sym.config_dir(),
+                registrations.into_values().collect(),
+            );
             Some(names)
         }
         Err(e) => {
@@ -1250,20 +1399,6 @@ fn plugin_data_dir(sym: &Symposium, id: &crate::pm::PackageId) -> Result<PathBuf
         .join(&id.name);
     fs::create_dir_all(&dir).with_context(|| format!("cannot create {}", display_path(&dir)))?;
     Ok(fs::canonicalize(&dir)?)
-}
-
-fn record_mcp_registrations(sym: &Symposium, agent: Agent, file: &Path, names: Vec<String>) {
-    crate::state::record_mcp_registrations(
-        sym.config_dir(),
-        names
-            .into_iter()
-            .map(|name| crate::state::McpRegistration {
-                agent: agent.config_name().to_string(),
-                file: file.to_path_buf(),
-                name,
-            })
-            .collect(),
-    );
 }
 
 fn unknown_agent_warning(agent_name: &str) -> String {
@@ -1350,10 +1485,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dest = tmp.path().join("plugin");
         let installed: TreeContents = vec![(PathBuf::from("a.txt"), Some(b"one".to_vec()))];
-        assert!(sync_tree(&dest, &installed).unwrap());
+        assert!(sync_tree(&dest, &installed, None).unwrap());
 
         let broken: TreeContents = vec![(PathBuf::from("missing/b.txt"), Some(b"two".to_vec()))];
-        assert!(sync_tree(&dest, &broken).is_err());
+        assert!(sync_tree(&dest, &broken, None).is_err());
 
         assert_eq!(fs::read_to_string(dest.join("a.txt")).unwrap(), "one");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
@@ -1556,7 +1691,7 @@ mod tests {
         let dst = tmp.path().join("dst");
 
         copy_dir_recursive(&src, &dst, None, &mut BTreeSet::new()).unwrap();
-        mark_generated_skill_directory(&dst).unwrap();
+        mark_generated_skill_directory(&dst, None).unwrap();
 
         assert!(!dir_contents_differ(&src, &dst, None).unwrap());
     }
@@ -1583,6 +1718,7 @@ mod tests {
             tmp.path(),
             Duration::ZERO,
             &mut BTreeSet::new(),
+            None,
             None,
         );
 
@@ -1618,7 +1754,8 @@ mod tests {
                 tmp.path(),
                 Duration::ZERO,
                 &mut BTreeSet::new(),
-                None
+                None,
+                None,
             )
             .is_err()
         );
@@ -1632,7 +1769,8 @@ mod tests {
                 tmp.path(),
                 Duration::ZERO,
                 &mut BTreeSet::new(),
-                None
+                None,
+                None,
             )
             .unwrap()
         );

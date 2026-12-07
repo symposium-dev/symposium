@@ -112,6 +112,15 @@ A listing that swallows read errors returns the same empty list for "nothing the
 
 Where one rule guards several passes, bind it once and have every guard read that binding. `sync` has several such passes, the project MCP removal inside the per-agent loop, the MCP removal for a plugin `use --remove` disabled, and the stale-skill reap, and all read the single `skip_cleanup`. Spelling the rule out twice instead invites the copies to diverge, and a shadowed rebinding hides the divergence at the use site: the guard still reads `skip_cleanup`, so nothing there says which of the two it got. Had one copy omitted `Workspace::failed`, a failed package manager would keep its skills and silently lose its MCP entries, which is exactly the data loss the rule exists to prevent. The same holds for anything else derived from a condition several passes share, and across entry points: `sync_user_plugins` compiles and reaps the user-level plugins outside a workspace, so the rule is one function, `cleanup_held_back`, that it and `sync` both call.
 
+An explicit `[plugins] disable` still withdraws managed installs while a
+package manager is unavailable. Sync stores the package ID in generated
+skill and compiled-plugin markers and with each MCP registration it writes.
+Cleanup uses those IDs to remove disabled installs and keeps unrelated ones
+under the normal cleanup hold. Older installs without an owner are adopted
+when refreshed and otherwise follow the ordinary stale-install cleanup.
+A plugin omitted during resolution can still have files or MCP entries on disk
+until cleanup succeeds.
+
 ## An input that does not exist yet is still an input
 
 A cache keyed on "have my inputs changed?" has to name the files whose *appearance* changes the answer, not just the ones it read. `ProjectInfo::inputs` is the files a package manager's answers depend on, and the mtime of a file that does not exist records as `None`, so a path reported while absent and later found present reads as a change. That is what lets a hook notice a workspace it could not have read before: a `Cargo.toml` appearing between the session's starting directory and the cached root re-roots the workspace, and no lockfile under the old root would ever show it. A package manager that reports only the files it actually opened will pin a stale root for the rest of the session. The matching rule on the consumer side is already in `WorkspaceState::fresh`: a workspace that names no inputs is never fresh, since nothing would tell that its answers had changed.

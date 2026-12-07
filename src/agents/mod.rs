@@ -401,6 +401,24 @@ impl Agent {
         servers: &[sacp::schema::McpServer],
         out: &Output,
     ) -> Result<Vec<String>> {
+        let registered =
+            self.register_mcp_server_indices(scope, project_root, sym, servers, out)?;
+        Ok(registered
+            .into_iter()
+            .map(|index| mcp_server_name(&servers[index]).to_string())
+            .collect())
+    }
+
+    /// Return the successfully registered offers in write order, including
+    /// which offer won when several plugins named the same server.
+    pub(crate) fn register_mcp_server_indices(
+        &self,
+        scope: McpScope,
+        project_root: &Path,
+        sym: &Symposium,
+        servers: &[sacp::schema::McpServer],
+        out: &Output,
+    ) -> Result<Vec<usize>> {
         tracing::debug!(agent = %self.config_name(), count = servers.len(), ?scope, "registering MCP servers");
         let path = self.mcp_config_path(scope, project_root, sym);
         match self {
@@ -447,34 +465,33 @@ impl Agent {
         }
     }
 
+    pub(crate) fn user_plugin_copy_dir(&self, sym: &Symposium) -> Option<PathBuf> {
+        Some(match self {
+            Agent::Antigravity => sym.home_dir().join(".gemini/config/plugins"),
+            Agent::Claude => claude_config_dir(sym).join("skills"),
+            Agent::Codex => plugin_registration::codex::cache_dir(&codex_dir(sym)),
+            Agent::Goose => goose_path_root(sym)
+                .unwrap_or_else(|| sym.home_dir().to_path_buf())
+                .join(".agents/plugins"),
+            Agent::Copilot | Agent::Kiro | Agent::OpenCode => return None,
+        })
+    }
+
     pub(crate) fn deliver_user_plugins(
         &self,
         sym: &Symposium,
         plugins: &[CompiledPlugin],
     ) -> Option<Delivery> {
-        let plugins_dir = match self {
-            Agent::Antigravity => sym
-                .home_dir()
-                .join(".gemini")
-                .join("config")
-                .join("plugins"),
-            Agent::Claude => claude_config_dir(sym).join("skills"),
-            Agent::Codex => return plugin_registration::codex::deliver_user_plugins(sym, plugins),
-            Agent::Copilot => {
-                return plugin_registration::copilot::deliver_user_plugins(sym, plugins);
-            }
-            Agent::Goose => goose_path_root(sym)
-                .unwrap_or_else(|| sym.home_dir().to_path_buf())
-                .join(".agents")
-                .join("plugins"),
-            Agent::Kiro | Agent::OpenCode => return None,
-        };
-        Some(plugin_registration::deliver_copies(
-            sym,
-            *self,
-            &plugins_dir,
-            plugins,
-        ))
+        match self {
+            Agent::Codex => plugin_registration::codex::deliver_user_plugins(sym, plugins),
+            Agent::Copilot => plugin_registration::copilot::deliver_user_plugins(sym, plugins),
+            _ => Some(plugin_registration::deliver_copies(
+                sym,
+                *self,
+                &self.user_plugin_copy_dir(sym)?,
+                plugins,
+            )),
+        }
     }
 
     pub(crate) fn deliver_project_plugins(

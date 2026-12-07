@@ -223,11 +223,18 @@ impl<'a> Names<'a> {
     /// The registry plugins and dependencies each `auto-enable` and `disable`
     /// entry names here under another spelling than its own.
     pub async fn spellings(&self, plugins: &crate::config::PluginsConfig) -> Spellings {
+        self.spellings_for(plugins, self.registry.iter().chain(&self.deps))
+            .await
+    }
+
+    pub(crate) async fn spellings_for<'b>(
+        &self,
+        plugins: &crate::config::PluginsConfig,
+        ids: impl Iterator<Item = &'b PackageId> + Clone,
+    ) -> Spellings {
         let mut spellings = Spellings::default();
-        let canonical = self
-            .resolve_spellings(plugins, self.registry.iter().chain(&self.deps))
-            .await;
-        for id in self.registry.iter().chain(&self.deps) {
+        let canonical = self.resolve_spellings(plugins, ids.clone()).await;
+        for id in ids {
             self.spell_resolved(plugins, id, &canonical, &mut spellings);
         }
         spellings

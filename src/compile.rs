@@ -80,6 +80,7 @@ pub(crate) fn project_plugins_root(project_root: &Path) -> PathBuf {
 }
 
 pub(crate) struct PluginSkills {
+    owner: PackageId,
     name: String,
     version: String,
     skills: Vec<SkillWithGroupContext>,
@@ -124,12 +125,17 @@ pub(crate) async fn global_plugins(
         .plugins
         .iter()
         .filter(|plugin| !active.iter().any(|a| a.canonical == plugin.canonical));
-    let mut plugins: Vec<Plugin> =
-        installed_for_user(sym, pms, &registry.plugins, ctx.deps, active.iter().chain(inactive))
-            .await
-            .into_iter()
-            .cloned()
-            .collect();
+    let mut plugins: Vec<Plugin> = installed_for_user(
+        sym,
+        pms,
+        &registry.plugins,
+        ctx.deps,
+        active.iter().chain(inactive),
+    )
+    .await
+    .into_iter()
+    .cloned()
+    .collect();
     ctx.set_conditions_met(true);
     plugins.retain(|plugin| plugin.applies(ctx));
     let skills = crate::skills::collect_skills(sym, &plugins, ctx, update).await;
@@ -161,6 +167,7 @@ fn group_skills(plugins: Vec<Plugin>, skills: Vec<SkillWithGroupContext>) -> Vec
         .map(|plugin| PluginSkills {
             version: plugin_version(&plugin),
             name: plugin.manifest.name,
+            owner: plugin.canonical,
             skills: Vec::new(),
         })
         .collect();
@@ -208,7 +215,14 @@ pub(crate) fn compile(
         };
         let dir = root.join(&name);
         let manifest = manifest(&name, &plugin.version);
-        match write_plugin(&dir, &manifest, &skill_dirs(plugin), debounce, warned) {
+        match write_plugin(
+            &dir,
+            &manifest,
+            &skill_dirs(plugin),
+            &plugin.owner,
+            debounce,
+            warned,
+        ) {
             Ok(updated) => {
                 let origins = plugin.skills.iter().map(|s| s.origin_hash.clone());
                 compiled
@@ -340,15 +354,19 @@ fn write_plugin(
     dir: &Path,
     manifest: &serde_json::Value,
     skills: &[(String, &SkillWithGroupContext)],
+    owner: &PackageId,
     debounce: Duration,
     warned: &mut BTreeSet<String>,
 ) -> Result<bool> {
     let names = skills.iter().map(|(dir, _)| OsString::from(dir)).collect();
-    if sync::recently_synced(dir, debounce) && skill_dir_names(dir) == names {
+    if sync::recently_synced(dir, debounce)
+        && sync::installed_owner(dir).as_ref() == Some(owner)
+        && skill_dir_names(dir) == names
+    {
         return Ok(false);
     }
     let (contents, skipped) = plugin_contents(manifest, skills)?;
-    let updated = sync::sync_tree(dir, &contents)?;
+    let updated = sync::sync_tree(dir, &contents, Some(owner))?;
     if updated {
         sync::report_skipped(skipped, warned);
     }

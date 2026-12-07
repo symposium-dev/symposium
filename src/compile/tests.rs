@@ -52,6 +52,7 @@ fn skill(name: &str, origin: &str, skill_md: &Path, plugin_index: usize) -> Skil
 
 fn plugin(name: &str, skills: Vec<SkillWithGroupContext>) -> PluginSkills {
     PluginSkills {
+        owner: PackageId::any_version("test", name),
         name: name.into(),
         version: UNVERSIONED.into(),
         skills,
