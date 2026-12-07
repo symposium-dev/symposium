@@ -1112,3 +1112,178 @@ async fn sync_runs_install_commands_again_once_the_helper_is_replaced() {
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_events_do_not_reinstall_a_global_helper_already_on_path() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            edit_plugin(
+                &ctx,
+                "helper-kit",
+                "git = \"file:///helper-kit-hooks-is-never-cloned\"\n\
+                 executable = \"helper-kit-hooks\"\n",
+                "global = true\n\
+                 executable = \"sh\"\n\
+                 args = [\"-c\", \"cat > /dev/null\"]\n",
+            )?;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+
+            for _ in 0..2 {
+                pre_tool_use(&mut ctx).await?;
+            }
+            assert!(cargo_calls(&ctx).is_empty(), "{:?}", cargo_calls(&ctx));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_installs_the_declared_version_of_a_global_helper_already_on_path() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            edit_plugin(
+                &ctx,
+                "helper-kit",
+                "git = \"file:///helper-kit-hooks-is-never-cloned\"\n\
+                 executable = \"helper-kit-hooks\"\n",
+                "global = true\n\
+                 version = \"2.0.0\"\n\
+                 executable = \"sh\"\n\
+                 args = [\"-c\", \"cat > /dev/null\"]\n",
+            )?;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+
+            ctx.symposium(&["sync"]).await?;
+            assert!(!cargo_calls(&ctx).is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn make_checker(ctx: &TestContext, installation: &str) -> anyhow::Result<()> {
+    edit_plugin(
+        ctx,
+        "tool-gated",
+        "source = \"cargo\"\n\
+         crate = \"tool-checker\"\n\
+         git = \"file:///tool-checker-is-never-cloned\"\n\
+         executable = \"helper-kit-hooks\"\n",
+        &format!(
+            "{installation}\
+             install_commands = ['echo run >> \"{dir}/setup-runs\"']\n",
+            dir = ctx.tempdir.display(),
+        ),
+    )
+}
+
+async fn auto_sync_resolves_the_checker_without_setup(installation: &str) {
+    let installation = installation.to_string();
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["predicate-tool0"],
+        async move |mut ctx| {
+            make_checker(&ctx, &installation)?;
+            ctx.sym.config.auto_sync = true;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+            let skill = ctx
+                .workspace_root
+                .clone()
+                .unwrap()
+                .join(".agents/skills/tool-gated-skill/SKILL.md");
+
+            for _ in 0..2 {
+                ctx.prompt_or_hook("ignored", &[HookStep::session_start()], HookAgent::Codex)
+                    .await?;
+            }
+            assert_eq!(setup_runs(&ctx), 0);
+            assert!(cargo_calls(&ctx).is_empty(), "{:?}", cargo_calls(&ctx));
+            assert!(skill.exists());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_sync_runs_no_setup_of_a_custom_predicate_tool_without_a_source() {
+    auto_sync_resolves_the_checker_without_setup("executable = \"true\"\n").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_sync_runs_neither_cargo_nor_setup_for_a_global_custom_predicate_tool_on_path() {
+    auto_sync_resolves_the_checker_without_setup(
+        "source = \"cargo\"\n\
+         crate = \"tool-checker\"\n\
+         global = true\n\
+         executable = \"true\"\n",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_sync_does_not_install_a_global_custom_predicate_tool() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["predicate-tool0"],
+        async |mut ctx| {
+            edit_plugin(
+                &ctx,
+                "tool-gated",
+                "git = \"file:///tool-checker-is-never-cloned\"\n\
+                 executable = \"helper-kit-hooks\"\n",
+                "global = true\n\
+                 executable = \"symposium-test-checker-not-on-path\"\n",
+            )?;
+            ctx.sym.config.auto_sync = true;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+
+            ctx.prompt_or_hook("ignored", &[HookStep::session_start()], HookAgent::Codex)
+                .await?;
+            assert!(cargo_calls(&ctx).is_empty(), "{:?}", cargo_calls(&ctx));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn auto_sync_does_not_run_the_setup_of_a_custom_predicate_tool() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["predicate-tool0"],
+        async |mut ctx| {
+            let dir = ctx.tempdir.display().to_string();
+            edit_plugin(
+                &ctx,
+                "tool-gated",
+                "executable = \"helper-kit-hooks\"\n",
+                &format!(
+                    "executable = \"helper-kit-hooks\"\n\
+                     install_commands = ['echo run >> \"{dir}/setup-runs\"; exit 1']\n"
+                ),
+            )?;
+            ctx.set_mock_cargo(&installing_cargo(&ctx));
+            ctx.symposium(&["sync"]).await?;
+            let after_sync = setup_runs(&ctx);
+            assert!(after_sync > 0);
+
+            ctx.sym.config.auto_sync = true;
+            ctx.prompt_or_hook("ignored", &[HookStep::session_start()], HookAgent::Codex)
+                .await?;
+            assert_eq!(setup_runs(&ctx), after_sync);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
