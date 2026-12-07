@@ -1,6 +1,6 @@
 # Structured report layer
 
-Commands produce user-facing output by emitting tracing events with a `report` field. A custom tracing layer (`ReportLayer`) intercepts these events and renders them in one of three modes depending on CLI flags.
+Commands produce user-facing output by emitting tracing events with a `report` field. A custom tracing layer (`ReportLayer`) intercepts these events and renders them in one of four modes depending on CLI flags.
 
 ## How it works
 
@@ -27,7 +27,7 @@ tracing::info!(           →   ReportLayer::on_event()      →   stdout/stderr
 
 The layer is **always installed** — commands don't need to check whether reporting is active.
 
-`Quiet` prints only the events that are a command's result (`ReportEvent::is_result`: validation lines, search hits and the origin headings they are grouped under, status lines, the digest, provider listings, the sources `plugin sync` fetched or failed to fetch, and the skills an agent lists after `plugin try`) and the warnings, which go to stderr so stdout holds results alone. It drops progress, installs and enablement changes, the same things `Output::quiet` drops. An `Info` event is never a result, so a command with nothing to show prints nothing on stdout under `-q`. `is_result` is an exhaustive `match`, so a new variant does not compile until it is classified. Errors are not report events, so they still print. `--json` and `-v` take precedence over `-q`.
+`Quiet` prints only the events that are a command's result (`ReportEvent::is_result`: validation lines, search hits and the origin headings they are grouped under, status lines, the digest, provider listings, the sources `plugin sync` fetched or failed to fetch, and the agent check of `plugin try`: the skills an agent lists, or why an agent was not checked) and the warnings, which go to stderr so stdout holds results alone. It drops progress, installs and enablement changes, the same things `Output::quiet` drops. An `Info` event is never a result, so a command with nothing to show prints nothing on stdout under `-q`. `is_result` is an exhaustive `match`, so a new variant does not compile until it is classified. Errors are not report events, so they still print. `--json` and `-v` take precedence over `-q`.
 
 A warning is rendered once per layer, so once per command: `symposium use` loads the registries and then syncs, which loads them again, and each load reports the same skipped entries.
 
@@ -67,7 +67,11 @@ Use emoji prefixes to match the existing style:
 - `ℹ️ ` — informational
 - `🟢` — already in place / no-op
 
-### Step 3: Emit from command code
+### Step 3: Classify it in `is_result`
+
+In the `is_result()` method, add the variant to the arm returning `true` when it is what the command was run to see (a listing, a check, a validation line), or to the arm returning `false` when it is progress, an install or an enablement change. `-q` keeps only the `true` ones on stdout, plus warnings on stderr. The match has no `_` arm, so the crate does not compile until the variant is in one of them.
+
+### Step 4: Emit from command code
 
 ```rust
 tracing::info!(

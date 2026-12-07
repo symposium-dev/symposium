@@ -119,6 +119,9 @@ pub enum ReportEvent {
     /// An agent lists every skill `plugin try` installed.
     AgentListed { agent: String, skills: Vec<String> },
 
+    /// An agent `plugin try` could not ask what it lists, and why.
+    AgentNotChecked { agent: String, reason: String },
+
     // ── Hook dispatch events ─────────────────────────────────────────
     /// A plugin hook was considered for dispatch.
     HookConsidered {
@@ -257,7 +260,8 @@ impl ReportEvent {
             | Self::ProviderListed { .. }
             | Self::RegistrySynced { .. }
             | Self::RegistrySyncFailed { .. }
-            | Self::AgentListed { .. } => true,
+            | Self::AgentListed { .. }
+            | Self::AgentNotChecked { .. } => true,
             Self::PluginConsidered { .. }
             | Self::SkillGroupConsidered { .. }
             | Self::SkillSourceSearched { .. }
@@ -360,6 +364,7 @@ impl ReportEvent {
             Self::RegistrySynced { name } => format!("Synced: {name}"),
             Self::RegistrySyncFailed { name, error } => format!("Sync failed for {name}: {error}"),
             Self::AgentListed { agent, skills } => format!("{agent} lists {}", skills.join(", ")),
+            Self::AgentNotChecked { agent, reason } => format!("{agent} not checked: {reason}"),
 
             Self::HookConsidered {
                 plugin,
@@ -642,6 +647,19 @@ mod tests {
                 message: "scanning 0 workspace dependencies".into()
             }
             .is_result()
+        );
+    }
+
+    #[test]
+    fn quiet_keeps_why_plugin_try_did_not_check_an_agent() {
+        let event = ReportEvent::AgentNotChecked {
+            agent: "Codex CLI".into(),
+            reason: "`codex` is not on PATH".into(),
+        };
+        assert!(event.is_result());
+        assert_eq!(
+            event.format_human(),
+            "Codex CLI not checked: `codex` is not on PATH"
         );
     }
 
