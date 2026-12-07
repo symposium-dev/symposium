@@ -66,7 +66,11 @@ pub async fn try_plugin(
     }
 
     let entry = UseEntry::global(PluginRef::new(USER_PLUGINS, &name));
-    let mut global = sym.config.plugins.used.iter()
+    let mut global = sym
+        .config
+        .plugins
+        .used
+        .iter()
         .any(|used| used.is_global() && used.plugin.matches(&named));
     if plugin.manifest.requires_use && !global {
         sym.config.plugins.used.push(entry);
@@ -283,7 +287,10 @@ fn load_plugin_dir(dir: &Path) -> Result<Plugin> {
 fn report_gate(plugin: &Plugin) {
     let name = &plugin.manifest.name;
     let mut deps = BTreeSet::new();
-    plugin.manifest.predicates.collect_dep_names("cargo", &mut deps);
+    plugin
+        .manifest
+        .predicates
+        .collect_dep_names("cargo", &mut deps);
     let deps: Vec<String> = deps.iter().map(|dep| format!("`{dep}`")).collect();
     if deps.is_empty() {
         info(format!(

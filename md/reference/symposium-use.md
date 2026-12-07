@@ -5,8 +5,8 @@ Enable a plugin by name, and sync it into the workspace immediately.
 ## Usage
 
 ```bash
-symposium use <NAME> [--global]
-symposium use <NAME> --remove [--global]
+symposium use <NAME> [--pm <PM>] [--global]
+symposium use <NAME> --remove [--pm <PM>] [--global]
 ```
 
 ## Options
@@ -14,6 +14,7 @@ symposium use <NAME> --remove [--global]
 | Flag | Description |
 |------|-------------|
 | `<NAME>` | Plugin or crate name to enable |
+| `--pm <PM>` | Select a package manager or registry by its configured name |
 | `--global` | Enable for every workspace instead of just the current one, and install it for you rather than per project |
 | `--remove` | Drop a previously recorded enablement or consent answer instead of adding one |
 
@@ -25,8 +26,8 @@ symposium use <NAME> --remove [--global]
 ```toml
 [plugins]
 use = [
-  "everywhere-plugin",                                    # --global
-  { name = "crate-a", workspace = "/home/me/my-project" }, # default
+  { pm = "user-plugins", name = "everywhere-plugin" },
+  { pm = "cargo", name = "crate-a", workspace = "/home/me/my-project" },
 ]
 ```
 
@@ -73,14 +74,12 @@ trusting its curation. `use`-ing it is a no-op and reports as such, unless
 Enablement is not activation: `use` only adds to what *may* run. The plugin's
 own [predicates](./predicates.md) still decide when it applies.
 
-The name must name a package before it is recorded: a registry plugin (matched
-exactly), a workspace dependency, or a crate on crates.io (matched the way
-cargo matches crate names, so `widget-lib` and `widget_lib` are the same).
-When a registry plugin and a crate share the name, the registry plugin wins.
-Otherwise the command fails with `no package named <NAME>` and writes nothing.
-Use [`symposium search`](./symposium-search.md) to find the right name.
-The entry records the name the package goes by, so `symposium use widget_lib`
-records `widget-lib`.
+The command looks for the name in configured registries, then in workspace
+dependencies, then through the configured ecosystem package managers. Each
+package manager interprets its own names. For example, Cargo treats
+`widget-lib` and `widget_lib` as the same crate. If more than one package
+manager offers the name at the first matching step, use `--pm <PM>` to choose
+one. The entry records the package manager and the name it reports.
 
 A crate the [audits list](./audits.md#revocations) revokes cannot be enabled:
 `use` fails with the revocation and its reason (for example ``revoked by the
@@ -109,7 +108,8 @@ workspace. A registry plugin of the same name does not hide the answer about
 the dependency, whose MCP servers are unregistered too. Unless another entry,
 such as a `use` entry or `"*"`, still covers it, the dependency is then
 undecided again, so the next interactive `symposium sync` asks about it. A
-`"*"` entry is left alone. With no `use` entry in that scope and no
+`"*"` entry is left alone. With `--pm`, only decisions explicitly scoped to
+that package manager are forgotten. With no `use` entry in that scope and no
 `auto-enable` or `disable` entry naming the plugin, the command is an error
 rather than a silent success.
 

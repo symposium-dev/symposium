@@ -519,8 +519,12 @@ async fn use_global_again_changes_nothing() {
                 "the second run changed (before, after): {changed:#?}"
             );
 
-            let config = read_config(&ctx);
-            assert!(config.contains(r#"use = ["facet-kit"]"#), "{config}");
+            assert_eq!(
+                ctx.sym.config.plugins.used,
+                [symposium::config::UseEntry::global(
+                    symposium::config::PluginRef::new("user-plugins", "facet-kit",)
+                )],
+            );
 
             let bookkeeping: Vec<_> = installed
                 .keys()
@@ -1169,7 +1173,10 @@ async fn use_remove_forgets_a_consent_answer() {
             );
             ctx.symposium(&["use", "--remove", "crate-a"]).await?;
             assert!(ctx.sym.config.plugins.disable.is_empty());
-            assert_eq!(ctx.sym.config.plugins.auto_enable, ["*"]);
+            assert_eq!(
+                ctx.sym.config.plugins.auto_enable,
+                [symposium::config::PluginRef::bare("*")]
+            );
             find_installed_skill(&skills_dir, "a-guidance");
 
             ctx.sym.config.plugins.disable = vec!["*".into()];
@@ -1611,7 +1618,7 @@ async fn decide_crate_d(ctx: &mut TestContext, approve: bool) -> anyhow::Result<
     } else {
         (vec![], vec![candidate.id])
     };
-    symposium::discovery::apply_consent(&mut ctx.sym, deps.pms(), &approved, &declined).await
+    symposium::discovery::apply_consent(&mut ctx.sym, &approved, &declined)
 }
 
 async fn crate_d_is_offered(ctx: &mut TestContext) -> anyhow::Result<(bool, bool)> {
@@ -1689,7 +1696,10 @@ async fn declined_dependency_plugin_stays_inactive() {
             assert_eq!(crate_d_is_offered(&mut ctx).await?, (true, true));
 
             decide_crate_d(&mut ctx, false).await?;
-            assert_eq!(ctx.sym.config.plugins.disable, ["crate-d"]);
+            assert_eq!(
+                ctx.sym.config.plugins.disable,
+                [symposium::config::PluginRef::new("cargo", "crate-d")]
+            );
             ctx.sym.config.plugins.auto_enable = vec!["*".into()];
             ctx.symposium(&["sync"]).await?;
 

@@ -170,7 +170,7 @@ Each entry names a plugin by the canonical name its package manager knows it by 
 
 A bare name that could mean more than one plugin is resolved by what the list is for:
 
-- In `use`, the nearest match answers: a registry plugin of that name, then a dependency of that name, then a package one of your [package managers](#package-manager) has: cargo's cache, and, when `cargo agents sync` runs, crates.io. Two matches at the nearest of these, say a crate and an npm package of the same name that the workspace both depends on, leave the entry ambiguous: it enables nothing, and `cargo agents sync` and `cargo agents status` say which package managers it could mean. A name no package manager has enables nothing, and `status` lists it.
+- In `use`, the nearest match answers: a registry plugin of that name, then a dependency of that name, then a package one of your [package managers](#package-manager) has: cargo's cache, and, when `symposium sync` runs, crates.io. Two matches at the nearest of these, say a crate and an npm package of the same name that the workspace both depends on, leave the entry ambiguous: it enables nothing, and `symposium sync` and `symposium status` say which package managers it could mean. A name no package manager has enables nothing, and `status` lists it.
 - In `auto-enable`, a bare name is consent for the dependency of that name, and for nothing while dependencies from two package managers share it, so consent to one ecosystem's package never silently covers another's.
 - In `disable`, a bare name turns off every plugin of that name, since turning off too much is the safe way to be wrong.
 
@@ -198,7 +198,7 @@ use = ["standalone-plugin", { name = "team-tools", workspace = "/home/me/work/se
 
 `use` is what wakes a dormant plugin, and it also enables a plugin whether or not any dependency references it. `"*"` names every package of its package manager, or every plugin at all when bare. `auto-enable` is narrower: it is consent for what a dependency you already have carries with it.
 
-You rarely edit this section by hand. [`cargo agents use`](./cargo-agents-use.md) writes and removes `use` entries; the [consent prompt](./cargo-agents-sync.md#consent-prompt) in an interactive `cargo agents sync` writes `auto-enable` and `disable`; and [`cargo agents status`](./cargo-agents-status.md) reports what the section currently decides. Both write entries precisely, naming the package manager as well as the plugin; a bare name is for entries you write yourself.
+You rarely edit this section by hand. [`symposium use`](./symposium-use.md) writes and removes `use` entries; the [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`; and [`symposium status`](./symposium-status.md) reports what the section currently decides. Both write entries precisely, naming the package manager as well as the plugin; a bare name is for entries you write yourself.
 
 ## Directory resolution
 

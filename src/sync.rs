@@ -986,7 +986,9 @@ pub(crate) async fn sync_user_plugins(
     let dep_ids = ws.dep_ids().await.to_vec();
     let registry = plugins::load_registry(sym).await;
     let pms = ws.pms();
-    let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, here).await;
+    sym.config.plugins.validate_disable_managers(pms)?;
+    let used =
+        crate::discovery::used_plugins(sym, Some(here), &registry.plugins, &dep_ids, pms).await;
     let custom_entries = resolve_custom_predicate_entries(sym, &registry, update).await;
     let mut ctx =
         crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)

@@ -120,7 +120,12 @@ pub async fn render_help(binary: Binary, sym: &Symposium, cwd: &Path) -> String 
     render(binary, &active, &dep_ids, &used)
 }
 
-fn render(binary: Binary, plugins: &[Plugin], deps: &[PackageId], used: &[crate::config::PluginRef]) -> String {
+fn render(
+    binary: Binary,
+    plugins: &[Plugin],
+    deps: &[PackageId],
+    used: &[crate::config::PluginRef],
+) -> String {
     let mut cmd = binary.command();
     let full = cmd.render_help().to_string();
 

@@ -451,7 +451,7 @@ pub async fn discover(
 /// 1. workspace **dependencies** covered by `[plugins] auto-enable` or an
 ///    applicable `use` entry, and
 /// 2. packages named by a `use` entry that are **not** dependencies:
-///    `cargo agents use <crate>` pulls a plugin in from its registry
+///    `symposium use <crate>` pulls a plugin in from its registry
 ///    (crates.io) whether or not the workspace depends on it.
 ///
 /// `auto-enable` intentionally contributes only (1): it is consent for what a
@@ -622,13 +622,13 @@ fn shown(ids: &[PackageId]) -> String {
         .join(", ")
 }
 
-/// The `cargo agents use` command that enables `plugin`, which names its
+/// The `symposium use` command that enables `plugin`, which names its
 /// package manager: by name and `--pm`, since `use` takes the name a package
 /// manager knows a package by, not the `pm:name` it is shown as.
 pub fn use_command(plugin: &PluginRef) -> String {
     match &plugin.pm {
-        Some(pm) => format!("cargo agents use {} --pm {pm}", plugin.name),
-        None => format!("cargo agents use {}", plugin.name),
+        Some(pm) => format!("symposium use {} --pm {pm}", plugin.name),
+        None => format!("symposium use {}", plugin.name),
     }
 }
 

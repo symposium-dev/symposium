@@ -22,7 +22,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use symposium_install::UpdateLevel;
 
-use crate::config::{Symposium, UseEntry};
+use crate::config::{PluginRef, Symposium, UseEntry};
 use crate::discovery::Names;
 use crate::plugins::Plugin;
 use crate::pm::{PackageId, PmRegistry, Workspace};
@@ -102,13 +102,14 @@ pub async fn use_plugin(
     update: UpdateLevel,
 ) -> Result<()> {
     let deps = sym.workspace(cwd);
-    use_in(sym, &deps, name, global, update).await
+    use_in(sym, &deps, name, pm, global, update).await
 }
 
 async fn use_in(
     sym: &mut Symposium,
     deps: &Arc<Workspace>,
     name: &str,
+    pm: Option<&str>,
     global: bool,
     update: UpdateLevel,
 ) -> Result<()> {
@@ -120,7 +121,7 @@ async fn use_in(
     let chosen = match found.len() {
         0 => match pm {
             Some(pm) => bail!("no package manager `{pm}` offers `{name}`"),
-            None => bail!("no package named `{name}` (try `cargo agents search {name}`)"),
+            None => bail!("no package named `{name}` (try `symposium search {name}`)"),
         },
         1 => found.remove(0),
         _ => {
@@ -132,7 +133,6 @@ async fn use_in(
             bail!(msg);
         }
     };
-    let id = pms.identity(&found).await?;
 
     // `disable` outranks every way of enabling a plugin, `use` included, so
     // recording an entry here would report success and then install nothing.
@@ -143,7 +143,11 @@ async fn use_in(
         .spell(&sym.config.plugins, &chosen.id, &mut spellings)
         .await;
     if sym.config.plugins.is_disabled(&chosen.id, &spellings) {
-        bail!("`{name}` is disabled in `[plugins] disable`; remove that entry to enable it again");
+        let manager = pm.map_or(String::new(), |pm| format!(" --pm {pm}"));
+        bail!(
+            "`{name}` is disabled in `[plugins] disable`; remove that entry to enable it again \
+             (`symposium use {name} --remove{manager}` for a matching entry)"
+        );
     }
 
     // Trust roots are already enabled, except dormant plugins and global installs.
@@ -177,7 +181,8 @@ async fn use_in(
         bail!("{e}; pass --global to enable `{name}` everywhere");
     }
 
-    let plugin = crate::config::PluginRef::new(&chosen.id.pm, &chosen.id.name);
+    let plugin = PluginRef::new(&chosen.id.pm, &chosen.id.name);
+    let recorded = plugin.to_string();
     let entry = match &workspace_root {
         _ if global => UseEntry::global(plugin),
         Some(root) => UseEntry::scoped(plugin, root.clone()),
@@ -244,13 +249,32 @@ pub async fn remove_plugin(
 
     let used = std::mem::take(&mut sym.config.plugins.used);
     let before = used.len();
+    let mut answered = names.nearest(name, pm).await;
+    for dep in deps.dep_ids().await {
+        if pm.is_none_or(|pm| dep.pm == pm) && name_matches(pms, name, dep).await {
+            let id = pms.identity(dep);
+            if !answered.contains(&id) {
+                answered.push(id);
+            }
+        }
+    }
     let mut removed_global = Vec::new();
     for entry in used {
         let remove = in_scope(&entry, global, workspace_root.as_deref())
             && entry_names(&names, pms, &entry, name, pm).await;
         if !remove {
             sym.config.plugins.used.push(entry);
-        } else if entry.is_global()
+            continue;
+        }
+        if let Some(plugin) = resolved_entry(&names, pms, &entry).await
+            && let Some(pm) = plugin.pm
+        {
+            let id = PackageId::any_version(pm, plugin.name);
+            if !answered.contains(&id) {
+                answered.push(id);
+            }
+        }
+        if entry.is_global()
             && entry
                 .plugin
                 .pm
@@ -262,17 +286,6 @@ pub async fn remove_plugin(
     }
     let removed_use = sym.config.plugins.used.len() != before;
 
-    let mut answered: Vec<PackageId> = found.iter().cloned().collect();
-    for dep in deps.dep_ids().await {
-        let dep = PackageId::any_version(&dep.pm, &dep.name);
-        if !answered.contains(&dep)
-            && crate::config::names_match(pms, std::iter::once(name), &dep)
-                .await
-                .unwrap_or(false)
-        {
-            answered.push(dep);
-        }
-    }
     let plugins = &mut sym.config.plugins;
     let mut forgotten = BTreeSet::new();
     for (list, key) in [
@@ -280,7 +293,7 @@ pub async fn remove_plugin(
         (&mut plugins.disable, "disable"),
     ] {
         for entry in std::mem::take(list) {
-            if answer_names(pms, &entry, name, &answered).await {
+            if answer_names(pms, &entry, name, pm, &answered).await {
                 forgotten.insert(key);
             } else {
                 list.push(entry);
@@ -314,25 +327,19 @@ pub async fn remove_plugin(
         );
     }
 
-    let registry_plugin = match &id {
-        Some(id) => registry_plugin_of(pms, &registry.plugins, id)
-            .await
-            .ok()
-            .flatten(),
-        None => None,
-    };
-    let mut disabled = match (registry_plugin, &found) {
-        (Some(plugin), _) => crate::sync::declared_mcp_servers([plugin]),
-        (None, Some(found)) => {
-            crate::sync::declared_mcp_servers(&pms.load_plugin(found, UpdateLevel::None).await)
-        }
-        (None, None) => BTreeSet::new(),
-    };
-    if !forgotten.is_empty() {
-        for dep in answered.iter().filter(|dep| Some(*dep) != found.as_ref()) {
+    let mut disabled = BTreeSet::new();
+    for id in &answered {
+        let local: Vec<_> = registry
+            .plugins
+            .iter()
+            .filter(|plugin| pms.identity(&plugin.canonical) == *id)
+            .collect();
+        if local.is_empty() {
             disabled.extend(crate::sync::declared_mcp_servers(
-                &pms.load_plugin(dep, UpdateLevel::None).await,
+                &pms.load_plugin(id, UpdateLevel::None).await,
             ));
+        } else {
+            disabled.extend(crate::sync::declared_mcp_servers(local));
         }
     }
     if workspace_root.is_some() {
@@ -343,38 +350,37 @@ pub async fn remove_plugin(
     Ok(())
 }
 
-async fn registry_plugin_of<'a>(
+/// Forget decisions about an individual package. A qualified removal leaves
+/// bare decisions in place because they can apply to other package managers.
+async fn answer_names(
     pms: &PmRegistry,
-    plugins: &'a [Plugin],
-    id: &PackageId,
-) -> Result<Option<&'a Plugin>> {
-    for plugin in plugins {
-        if pms.identity(&plugin.canonical).await? == *id {
-            return Ok(Some(plugin));
-        }
-    }
-    Ok(None)
-}
-
-/// Does the `auto-enable` or `disable` entry `entry` name one of the packages
-/// `answered` that `name` resolved to, compared the way those lists are? `"*"`
-/// names no package in particular, so it is never one to drop.
-async fn answer_names(pms: &PmRegistry, entry: &str, name: &str, answered: &[PackageId]) -> bool {
-    if entry == "*" {
+    entry: &PluginRef,
+    name: &str,
+    pm: Option<&str>,
+    answered: &[PackageId],
+) -> bool {
+    if entry.name == "*" || pm.is_some_and(|pm| entry.pm.as_deref() != Some(pm)) {
         return false;
     }
-    if entry == name {
+    if entry.name == name {
         return true;
     }
     for id in answered {
-        if crate::config::names_match(pms, std::iter::once(entry), id)
-            .await
-            .unwrap_or(false)
+        if entry.pm.as_ref().is_none_or(|pm| *pm == id.pm)
+            && name_matches(pms, &entry.name, id).await
         {
             return true;
         }
     }
     false
+}
+
+async fn name_matches(pms: &PmRegistry, name: &str, id: &PackageId) -> bool {
+    name == id.name
+        || pms
+            .canonical_names(&id.pm, &[name.to_string(), id.name.clone()])
+            .await
+            .is_ok_and(|names| names[0] == names[1])
 }
 
 fn in_scope(entry: &UseEntry, global: bool, workspace_root: Option<&Path>) -> bool {
@@ -514,4 +520,5 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests;
+#[path = "use_command/tests.rs"]
+mod integration_tests;

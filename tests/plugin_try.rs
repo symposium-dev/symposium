@@ -263,7 +263,7 @@ async fn try_checks_a_gated_plugin_the_user_enabled_everywhere() {
         &["plugin-try0"],
         async |mut ctx| {
             init(&mut ctx).await?;
-            let own = symposium::config::UseEntry::Global("gated-kit".into());
+            let own = symposium::config::UseEntry::global("gated-kit".into());
             ctx.sym.config.plugins.used.push(own);
             ctx.sym.save_config()?;
             fake_agent(&ctx, "codex", "[]");
