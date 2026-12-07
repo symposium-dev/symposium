@@ -432,16 +432,7 @@ async fn resolve_custom_predicate_entries(
             continue;
         };
 
-        if !install_missing && crate::installation::source_is_missing(sym, install, None) {
-            tracing::info!(
-                predicate = name,
-                installation = &install.name,
-                "custom predicate tool is not installed; `symposium sync` installs it"
-            );
-            continue;
-        }
-
-        let acquired =
+        let acquired = if install_missing {
             match crate::installation::acquire_installation(sym, install, None, None, update, None)
                 .await
             {
@@ -454,7 +445,20 @@ async fn resolve_custom_predicate_entries(
                     );
                     continue;
                 }
-            };
+            }
+        } else {
+            match crate::installation::present_installation(sym, install, None, None) {
+                Some(a) => a,
+                None => {
+                    tracing::info!(
+                        predicate = name,
+                        installation = &install.name,
+                        "custom predicate tool is not installed; `symposium sync` installs it"
+                    );
+                    continue;
+                }
+            }
+        };
 
         let runnable =
             match crate::installation::resolve_runnable(acquired, &format!("predicate `{name}`")) {
