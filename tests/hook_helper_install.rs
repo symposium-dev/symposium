@@ -800,3 +800,166 @@ async fn session_start_names_the_plugin_whose_helper_did_not_install_with_auto_s
     .await
     .unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_installs_the_helpers_of_two_plugins_with_one_name() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            let workspace = ctx.workspace_root.clone().expect("workspace fixture");
+            std::fs::write(
+                workspace.join("Symposium.toml"),
+                "name = \"helper-kit\"\n\
+                 \n\
+                 [[installations]]\n\
+                 name = \"helper\"\n\
+                 source = \"cargo\"\n\
+                 crate = \"other-kit-hooks\"\n\
+                 git = \"file:///other-kit-hooks-is-never-cloned\"\n\
+                 executable = \"other-kit-hooks\"\n\
+                 \n\
+                 [[hooks]]\n\
+                 name = \"context\"\n\
+                 event = \"PreToolUse\"\n\
+                 format = \"symposium\"\n\
+                 command = \"helper\"\n",
+            )?;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+
+            let reports = installation_reports(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert_eq!(
+                reports,
+                [
+                    "installation_started",
+                    "installation_failed",
+                    "installation_started",
+                    "installation_failed"
+                ]
+            );
+            assert_eq!(
+                cargo_calls(&ctx),
+                ["binstall", "install", "binstall", "install"]
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_installs_the_helpers_of_two_registry_plugins_with_one_name() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            let copy = ctx.sym.config_dir().join("plugins/helper-kit-copy");
+            std::fs::create_dir_all(&copy)?;
+            std::fs::write(
+                copy.join("Symposium.toml"),
+                "name = \"helper-kit\"\n\
+                 depends-on = [\"*\"]\n\
+                 \n\
+                 [[installations]]\n\
+                 name = \"helper\"\n\
+                 source = \"cargo\"\n\
+                 crate = \"other-kit-hooks\"\n\
+                 git = \"file:///other-kit-hooks-is-never-cloned\"\n\
+                 executable = \"other-kit-hooks\"\n\
+                 \n\
+                 [[hooks]]\n\
+                 name = \"context\"\n\
+                 event = \"PreToolUse\"\n\
+                 format = \"symposium\"\n\
+                 command = \"helper\"\n",
+            )?;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+
+            let reports = installation_reports(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert_eq!(
+                reports,
+                [
+                    "installation_started",
+                    "installation_failed",
+                    "installation_started",
+                    "installation_failed"
+                ]
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_installs_the_helpers_of_a_registry_and_a_crate_plugin_with_one_name() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["crate-facets0"],
+        async |mut ctx| {
+            let hook = "[[hooks]]\n\
+                        name = \"context\"\n\
+                        event = \"PreToolUse\"\n\
+                        format = \"symposium\"\n\
+                        command = \"helper\"\n";
+            let registry = ctx.sym.config_dir().join("plugins/helper-kit");
+            std::fs::create_dir_all(&registry)?;
+            std::fs::write(
+                registry.join("Symposium.toml"),
+                format!(
+                    "name = \"helper-kit\"\n\
+                     depends-on = [\"*\"]\n\
+                     \n\
+                     [[installations]]\n\
+                     name = \"helper\"\n\
+                     source = \"cargo\"\n\
+                     crate = \"helper-kit-hooks\"\n\
+                     git = \"file:///helper-kit-hooks-is-never-cloned\"\n\
+                     executable = \"helper-kit-hooks\"\n\
+                     \n\
+                     {hook}"
+                ),
+            )?;
+            std::fs::write(
+                ctx.workspace_root
+                    .clone()
+                    .expect("workspace fixture")
+                    .join("crate-f/Symposium.toml"),
+                format!(
+                    "name = \"helper-kit\"\n\
+                     \n\
+                     [[installations]]\n\
+                     name = \"helper\"\n\
+                     source = \"cargo\"\n\
+                     crate = \"other-kit-hooks\"\n\
+                     git = \"file:///other-kit-hooks-is-never-cloned\"\n\
+                     executable = \"other-kit-hooks\"\n\
+                     \n\
+                     {hook}"
+                ),
+            )?;
+            ctx.set_mock_cargo(&failing_cargo(&ctx));
+
+            let events = installation_events(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            let failed: Vec<_> = events
+                .iter()
+                .filter(|event| event["kind"] == "installation_failed")
+                .collect();
+            assert_eq!(failed.len(), 2, "{events:#?}");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}

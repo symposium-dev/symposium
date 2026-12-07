@@ -210,6 +210,18 @@ pub async fn acquire_installation(
     })
 }
 
+/// What an installation installs: two installations with the same key are one
+/// install, whichever plugin declares them.
+pub fn install_key(installation: &Installation, override_executable: Option<&str>) -> String {
+    let executable = installation.executable.as_deref().or(override_executable);
+    serde_json::to_string(&(
+        &installation.source,
+        executable,
+        &installation.install_commands,
+    ))
+    .unwrap_or_default()
+}
+
 pub fn source_is_missing(
     sym: &Symposium,
     installation: &Installation,
