@@ -1321,7 +1321,9 @@ fn unregister_withdrawn_mcp_servers(
     }
 }
 
-/// An entry whose removal fails stays recorded, so the next run retries it.
+/// An entry whose removal fails is reported and stays recorded. A sync retries it while it is
+/// still stale; one withdrawn by `use --remove` or `plugin try --remove` is not retried, so the
+/// warning is what names it for the user to remove.
 fn unregister_recorded_mcp_servers(
     sym: &Symposium,
     stale: impl Fn(Agent, &crate::state::McpRegistration) -> bool,
@@ -1332,12 +1334,20 @@ fn unregister_recorded_mcp_servers(
         let Ok(agent) = Agent::from_config_name(&registration.agent) else {
             continue;
         };
-        if stale(agent, &registration)
-            && agent
-                .unregister_mcp_servers(&registration.file, &[&registration.name], out)
-                .is_ok()
-        {
-            removed.push(registration);
+        if !stale(agent, &registration) {
+            continue;
+        }
+        match agent.unregister_mcp_servers(&registration.file, &[&registration.name], out) {
+            Ok(()) => removed.push(registration),
+            Err(e) => tracing::info!(
+                report = %crate::report::ReportEvent::Warning {
+                    message: format!(
+                        "failed to remove MCP server {} from {}: {e:#}",
+                        registration.name,
+                        display_path(&registration.file),
+                    ),
+                },
+            ),
         }
     }
     crate::state::forget_mcp_registrations(sym.config_dir(), &removed);

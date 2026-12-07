@@ -983,6 +983,91 @@ async fn switching_to_project_hook_scope_moves_the_mcp_servers_into_the_project(
 
 #[cfg(unix)]
 #[tokio::test]
+async fn sync_warns_when_the_user_level_mcp_servers_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["mcp-filtering0", "workspace0"],
+        async |mut ctx| {
+            let home = ctx.sym.home_dir().to_path_buf();
+            let claude_user = home.join(".claude.json");
+            ctx.symposium(&["init", "--hook-scope", "global", "--add-agent", "claude"])
+                .await?;
+            ctx.symposium(&["sync"]).await?;
+            ctx.symposium(&["init", "--hook-scope", "project"]).await?;
+            let set_mode =
+                |mode| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode));
+
+            set_mode(0o555)?;
+            let events = ctx.sync_with_report(tracing::Level::INFO).await;
+            set_mode(0o755)?;
+
+            let events = events?;
+            assert!(
+                events.iter().any(|e| e
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.contains("failed to remove MCP server always-server"))),
+                "{events:?}"
+            );
+            assert!(std::fs::read_to_string(&claude_user)?.contains("always-server"));
+
+            ctx.symposium(&["sync"]).await?;
+            assert!(!std::fs::read_to_string(&claude_user)?.contains("always-server"));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn sync_warns_when_the_user_level_mcp_file_cannot_be_reached() {
+    use std::os::unix::fs::PermissionsExt;
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["mcp-filtering0", "workspace0"],
+        async |mut ctx| {
+            let settings = ctx.sym.home_dir().join(".kiro/settings");
+            let kiro_user = settings.join("mcp.json");
+            ctx.symposium(&["init", "--hook-scope", "global", "--add-agent", "kiro"])
+                .await?;
+            ctx.symposium(&["sync"]).await?;
+            assert!(std::fs::read_to_string(&kiro_user)?.contains("always-server"));
+            ctx.symposium(&["init", "--hook-scope", "project"]).await?;
+            let set_mode =
+                |mode| std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(mode));
+
+            set_mode(0o600)?;
+            if kiro_user.try_exists().is_ok() {
+                set_mode(0o755)?;
+                return Ok(());
+            }
+            let events = ctx.sync_with_report(tracing::Level::INFO).await;
+            set_mode(0o755)?;
+
+            let events = events?;
+            assert!(
+                events.iter().any(|e| e
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.contains("failed to remove MCP server always-server"))),
+                "{events:?}"
+            );
+            assert!(std::fs::read_to_string(&kiro_user)?.contains("always-server"));
+
+            ctx.symposium(&["sync"]).await?;
+            assert!(!std::fs::read_to_string(&kiro_user)?.contains("always-server"));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn sync_keeps_the_mcp_servers_of_a_project_file_linked_to_the_user_level_one() {
     with_fixture(
         TestMode::SimulationOnly,
