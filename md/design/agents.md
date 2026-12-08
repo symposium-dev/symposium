@@ -424,7 +424,7 @@ Tool names are each agent's own, and symposium passes them to plugin hooks uncha
 
 To add support for a new agent:
 
-1. Add a variant to the `HookAgent` enum in `hook_schema.rs`.
-2. Create an agent module (e.g., `hook_schema/newagent.rs`) implementing the `Agent` trait and the event-specific payload/output types.
-3. Implement the `AgentHookPayload` and `AgentHookOutput` traits to convert between the agent's wire format and the internal `HookPayload`/`HookOutput` types.
+1. Add a variant to the `HookAgent` enum in `symposium-sdk/src/hook.rs`.
+2. Create an agent module (e.g., `symposium-sdk/src/hook_schema/newagent.rs`) implementing the `Agent` trait and the event-specific input and output types, and map the variant to it in `agent_event`.
+3. Implement the `AgentHookInput` and `AgentHookOutput` traits to convert between the agent's wire format and the canonical `Input`/`Output` events.
 4. Document the agent's hook registration locations and extension file layout in this page.

@@ -1,14 +1,15 @@
 //! SDK for writing symposium hook handlers in Rust.
 //!
 //! A symposium hook is a program that reads a JSON event on stdin and writes a
-//! JSON response to stdout. This crate provides the types and a `run()` harness
-//! so you can focus on the logic.
+//! JSON response to stdout. This crate provides the types and a `hook_main()`
+//! harness, which answers Symposium and each agent in its own format, so you can
+//! focus on the logic.
 //!
 //! # Example
 //!
 //! ```no_run
 //! use std::process::ExitCode;
-//! use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, run};
+//! use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, hook_main};
 //!
 //! struct MyHook;
 //!
@@ -23,7 +24,7 @@
 //! }
 //!
 //! fn main() -> ExitCode {
-//!     run(MyHook)
+//!     hook_main(MyHook)
 //! }
 //! ```
 

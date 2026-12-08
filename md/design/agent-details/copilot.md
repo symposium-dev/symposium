@@ -99,6 +99,10 @@ Also reads hooks from `.claude/settings.json`, `.claude/settings.local.json`, an
 - `toolName`, `toolArgs`: as in `preToolUse`
 - `toolResult`: `{ "resultType": "success", "textResultForLlm": "..." }`
 
+### PascalCase registrations
+
+A hook registered under a PascalCase event name (`PreToolUse`, as Claude Code's files and plugins write it) receives snake_case input instead: `hook_event_name`, `session_id`, `tool_name` (Claude's tool name, `Bash` rather than `bash`) and `tool_input`, per GitHub's hooks reference.
+
 ### sessionStart
 
 - `source`: `"new"` | `"resume"`
@@ -157,7 +161,7 @@ Observed on Copilot CLI 1.0.80 (2026-09-29), with a hook per event returning a d
 
 ## Environment Variables
 
-No built-in variables beyond those specified in the hook's `env` field. The `cwd` field controls the working directory.
+No documented variables beyond those specified in the hook's `env` field. Observed on Copilot CLI 1.0.89: a hook it runs from `.claude/settings.json` has `COPILOT_CLI=1` in its environment. The `cwd` field controls the working directory.
 
 ## Additional Extension Surfaces (not hooks, but related)
 

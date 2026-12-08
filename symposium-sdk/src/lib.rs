@@ -6,14 +6,15 @@
 //!
 //! # Hooks
 //!
-//! Use [`hook::run`] when Symposium supplies canonical events. For a standalone
-//! binary installed directly in an agent's hook configuration, use
-//! [`hook::hook_main`] instead: it accepts `--agent` / `--event` arguments and
-//! otherwise tries Claude Code, Codex, then Kiro before invoking the handler.
+//! [`hook::hook_main`] runs a handler both as a Symposium plugin hook and
+//! directly from an agent's own hook configuration: it reads Symposium's
+//! canonical events or the agent's native input (`--agent` / `--event`, or
+//! guessed from an input that names its event) and answers in the same format.
+//! [`hook::run`] reads canonical events only.
 //!
 //! ```no_run
 //! use std::process::ExitCode;
-//! use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, run};
+//! use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, hook_main};
 //!
 //! struct MyHook;
 //!
@@ -27,7 +28,7 @@
 //! }
 //!
 //! fn main() -> ExitCode {
-//!     run(MyHook)
+//!     hook_main(MyHook)
 //! }
 //! ```
 //!
