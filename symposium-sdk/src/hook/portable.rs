@@ -415,6 +415,9 @@ fn rewrite_dropped(requested: &Output, answered: &Output) -> bool {
 }
 
 #[cfg(test)]
+mod replay;
+
+#[cfg(test)]
 mod tests {
     use std::cell::Cell;
 
