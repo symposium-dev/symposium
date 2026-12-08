@@ -1228,8 +1228,9 @@ pub async fn dispatch_plugin_hooks(
 
 /// The context every source contributed to one hook invocation (the builtin
 /// output first, then each plugin hook in dispatch order), kept whole across
-/// [`merge`], which would let each hook's context replace the one before it.
-/// Agents do the same when several hooks answer one event.
+/// [`merge`](crate::hook_schema::merge), which would let each hook's context
+/// replace the one before it. Agents do the same when several hooks answer one
+/// event.
 ///
 /// Only for events whose context is pure context. On `PreToolUse` and `Stop`
 /// some agents carry it in the field that also holds the decision (a denial's
@@ -1272,33 +1273,13 @@ impl JoinedContext {
 }
 
 /// Whether a hook's output denies the tool call. A denial is final, like exit
-/// 2: otherwise a later hook's decision would overwrite it in [`merge`].
+/// 2: otherwise a later hook's decision would overwrite it in
+/// [`merge`](crate::hook_schema::merge).
 fn denies(output: &symposium::OutputEvent) -> bool {
     matches!(
         output,
         symposium::OutputEvent::PreToolUse(o) if matches!(o.decision, symposium_sdk::hook::Decision::Deny)
     )
-}
-
-/// Recursively merge two JSON objects, with `b` taking precedence over `a`.
-/// Fields with null values in `b` will delete the corresponding field in `a`.
-/// Fields not present in `b` will be left unchanged in `a`.
-pub fn merge(a: &mut serde_json::Value, b: serde_json::Value) {
-    if let serde_json::Value::Object(a) = a
-        && let serde_json::Value::Object(b) = b
-    {
-        for (k, v) in b {
-            if v.is_null() {
-                a.remove(&k);
-            } else {
-                merge(a.entry(k).or_insert(serde_json::Value::Null), v);
-            }
-        }
-
-        return;
-    }
-
-    *a = b;
 }
 
 /// Match plugin hooks against the incoming event, selecting each plugin's

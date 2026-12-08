@@ -39,7 +39,7 @@ use std::process::ExitCode;
 ///
 /// Lives here rather than in Symposium because a plugin manifest names an
 /// agent (`[[hooks]] agent = "claude"`), and manifests cross the package-manager
-/// boundary. Dispatching an event to an agent's wire format stays in Symposium.
+/// boundary. Each agent's wire format is in [`crate::hook_schema`].
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
 pub enum HookAgent {

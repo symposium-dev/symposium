@@ -15,7 +15,6 @@ impl Agent for ClaudeCode {
             }
             super::HookEvent::SessionStart => Some(erase_agent_hook_event(ClaudeSessionStartEvent)),
             super::HookEvent::Stop => Some(erase_agent_hook_event(ClaudeStopEvent)),
-            _ => None,
         }
     }
 }
@@ -167,7 +166,7 @@ impl AgentHookOutput for ClaudePreToolUseOutput {
         let symposium::OutputEvent::PreToolUse(o) = event else {
             return Self::default();
         };
-        let denied = matches!(o.decision, symposium_sdk::hook::Decision::Deny);
+        let denied = matches!(o.decision, crate::hook::Decision::Deny);
         // Claude applies `updatedInput` only alongside a permission decision.
         // `ask` shows the rewritten call to the user; `allow` would approve it
         // on the plugin's behalf, skipping the user's permission prompt.
@@ -198,11 +197,11 @@ impl AgentHookOutput for ClaudePreToolUseOutput {
     fn to_symposium(&self) -> symposium::OutputEvent {
         let h = self.hook_specific_output.as_ref();
         let decision = match h.and_then(|h| h.permission_decision.as_deref()) {
-            Some("deny") => symposium_sdk::hook::Decision::Deny,
-            _ => symposium_sdk::hook::Decision::Allow,
+            Some("deny") => crate::hook::Decision::Deny,
+            _ => crate::hook::Decision::Allow,
         };
         let context = match decision {
-            symposium_sdk::hook::Decision::Deny => h.and_then(|h| {
+            crate::hook::Decision::Deny => h.and_then(|h| {
                 h.permission_decision_reason
                     .clone()
                     .or_else(|| h.additional_context.clone())

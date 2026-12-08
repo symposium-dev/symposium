@@ -50,6 +50,7 @@ pub mod dir_walk;
 pub mod env;
 pub mod fs;
 pub mod hook;
+pub mod hook_schema;
 pub mod manifest;
 pub mod pm;
 pub mod predicate;

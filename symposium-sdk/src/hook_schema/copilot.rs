@@ -90,7 +90,7 @@ macro_rules! copilot_output_impl {
                     return Self::default();
                 };
                 let mut out = Self::default();
-                if matches!(o.decision, symposium_sdk::hook::Decision::Deny) {
+                if matches!(o.decision, crate::hook::Decision::Deny) {
                     out.permission_decision = Some("deny".into());
                     out.permission_decision_reason = o.additional_context.clone();
                 } else {
@@ -102,13 +102,13 @@ macro_rules! copilot_output_impl {
             fn to_symposium(&self) -> symposium::OutputEvent {
                 let (decision, context) = match self.permission_decision.as_deref() {
                     Some("deny") => (
-                        symposium_sdk::hook::Decision::Deny,
+                        crate::hook::Decision::Deny,
                         self.permission_decision_reason
                             .clone()
                             .or_else(|| self.additional_context.clone()),
                     ),
                     _ => (
-                        symposium_sdk::hook::Decision::Allow,
+                        crate::hook::Decision::Allow,
                         self.additional_context.clone(),
                     ),
                 };

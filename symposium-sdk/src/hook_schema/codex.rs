@@ -15,7 +15,6 @@ impl Agent for Codex {
             }
             super::HookEvent::SessionStart => Some(erase_agent_hook_event(CodexSessionStartEvent)),
             super::HookEvent::Stop => Some(erase_agent_hook_event(CodexStopEvent)),
-            _ => None,
         }
     }
 }
@@ -183,7 +182,7 @@ impl AgentHookOutput for CodexPreToolUseOutput {
                 "Codex cannot rewrite a tool call without auto-approving it; ignoring the hook's updated input"
             );
         }
-        if !matches!(o.decision, symposium_sdk::hook::Decision::Deny) {
+        if !matches!(o.decision, crate::hook::Decision::Deny) {
             return codex_hook_output_from_symposium("PreToolUse", event)
                 .map(|v| serde_json::from_value(v).unwrap())
                 .unwrap_or_default();
@@ -208,10 +207,10 @@ impl AgentHookOutput for CodexPreToolUseOutput {
                 .clone()
                 .or_else(|| h.and_then(|h| h.permission_decision_reason.clone()))
                 .or_else(|| h.and_then(|h| h.additional_context.clone()));
-            (symposium_sdk::hook::Decision::Deny, reason)
+            (crate::hook::Decision::Deny, reason)
         } else {
             (
-                symposium_sdk::hook::Decision::Allow,
+                crate::hook::Decision::Allow,
                 h.and_then(|h| h.additional_context.clone()),
             )
         };
