@@ -94,6 +94,11 @@ Also reads hooks from `.claude/settings.json`, `.claude/settings.local.json`, an
 
 **Note**: `toolArgs` is a **JSON string**, not an object. Scripts must parse it (e.g., with `jq`).
 
+### postToolUse
+
+- `toolName`, `toolArgs`: as in `preToolUse`
+- `toolResult`: `{ "resultType": "success", "textResultForLlm": "..." }`
+
 ### sessionStart
 
 - `source`: `"new"` | `"resume"`

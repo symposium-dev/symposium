@@ -241,7 +241,7 @@ pub struct CopilotPostToolUseInput {
     pub tool_name: String,
     #[serde(rename = "toolArgs", default)]
     pub tool_args: serde_json::Value,
-    #[serde(rename = "toolResponse", default)]
+    #[serde(rename = "toolResult", default)]
     pub tool_response: serde_json::Value,
     #[serde(flatten)]
     pub rest: serde_json::Map<String, serde_json::Value>,
@@ -435,8 +435,21 @@ mod tests {
     }
 
     #[test]
+    fn post_tool_use_reads_the_tool_result() {
+        let raw = r#"{"sessionId":"s","timestamp":1,"cwd":"/w","toolName":"bash","toolArgs":"{\"command\":\"ls\"}","toolResult":{"resultType":"success","textResultForLlm":"ok"}}"#;
+        let input: CopilotPostToolUseInput = serde_json::from_str(raw).unwrap();
+        let symposium::InputEvent::PostToolUse(canon) = input.to_symposium() else {
+            panic!("wrong event type")
+        };
+        assert_eq!(
+            canon.tool_response,
+            serde_json::json!({"resultType": "success", "textResultForLlm": "ok"})
+        );
+    }
+
+    #[test]
     fn post_tool_use_parses_string_tool_args() {
-        let raw = r#"{"toolName":"bash","toolArgs":"{\"command\":\"ls\"}","toolResponse":{}}"#;
+        let raw = r#"{"toolName":"bash","toolArgs":"{\"command\":\"ls\"}","toolResult":{}}"#;
         let input: CopilotPostToolUseInput = serde_json::from_str(raw).unwrap();
         let symposium::InputEvent::PostToolUse(canon) = input.to_symposium() else {
             panic!("wrong event type")
