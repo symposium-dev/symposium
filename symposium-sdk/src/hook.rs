@@ -585,6 +585,9 @@ pub trait HookHandler {
 
 // ── Harness ─────────────────────────────────────────────────────────────
 
+mod portable;
+pub use portable::hook_main;
+
 /// Run a hook handler. Reads the input event from stdin, dispatches to the
 /// handler, and writes the output to stdout with the correct exit code.
 ///
