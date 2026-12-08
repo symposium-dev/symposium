@@ -252,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn session_start_always_requests_a_skill_rescan() {
+    fn session_start_output_requests_no_skill_rescan() {
         let output = ClaudeSessionStartOutput::from_symposium(&symposium::OutputEvent::empty_for(
             crate::hook_schema::HookEvent::SessionStart,
         ));
@@ -261,7 +261,6 @@ mod tests {
             serde_json::json!({
                 "hookSpecificOutput": {
                     "hookEventName": "SessionStart",
-                    "reloadSkills": true,
                 }
             })
         );
@@ -621,7 +620,7 @@ impl AgentHookOutput for ClaudeSessionStartOutput {
             hook_specific_output: Some(ClaudeSessionStartHookOutput {
                 hook_event_name: "SessionStart".into(),
                 additional_context: event.additional_context().map(String::from),
-                reload_skills: Some(true),
+                reload_skills: None,
                 rest: serde_json::Map::new(),
             }),
             ..Self::default()

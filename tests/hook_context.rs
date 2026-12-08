@@ -3,10 +3,13 @@
 //! consent) and every plugin hook. Each one's context must reach the agent,
 //! in dispatch order, the way agents themselves combine several hooks.
 //!
-//! `first` and `second` add context; `zz-silent` runs last and adds none.
+//! In `context-merge0`, `first` and `second` add context, `third` answers
+//! natively in plain text, and `zz-silent` runs last and adds none. In
+//! `rescan-off0`, a native Claude hook is the only answer and sets
+//! `reloadSkills: false`.
 
-use serde_json::Value;
-use symposium::hook_schema::{HookAgent, agent_event};
+use serde_json::{Value, json};
+use symposium::hook_schema::{HookAgent, HookEvent, agent_event};
 use symposium_testlib::{HookStep, TestContext, TestMode, with_fixture};
 
 /// `step`'s stdout for `agent`, invoked the way the agent would.
@@ -129,6 +132,43 @@ async fn prompt_context_survives_a_non_zero_exit() {
         assert_in_order(HookAgent::Claude, context, &["first prompt context"]);
         Ok(())
     })
+    .await
+    .unwrap();
+}
+
+/// Symposium asks Claude Code to rescan its skills on every `SessionStart`,
+/// even when no source added context and a plugin hook answered `false`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_hook_does_not_cancel_the_claude_skill_rescan() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["rescan-off0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
+            let response = ctx
+                .invoke_hook(
+                    HookAgent::Claude,
+                    HookEvent::SessionStart,
+                    &json!({
+                        "hook_event_name": "SessionStart",
+                        "session_id": "s",
+                        "cwd": ctx.tempdir.display().to_string(),
+                    }),
+                )
+                .await?;
+            let stdout = String::from_utf8(response.stdout)?;
+            let output: Value = serde_json::from_str(&stdout)?;
+            assert_eq!(
+                output,
+                json!({"hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "reloadSkills": true,
+                }}),
+                "{stdout}"
+            );
+            Ok(())
+        },
+    )
     .await
     .unwrap();
 }

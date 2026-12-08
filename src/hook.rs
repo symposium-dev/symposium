@@ -390,7 +390,8 @@ async fn execute_hook_inner(
         )
         .await
         {
-            Ok(final_output) => {
+            Ok(mut final_output) => {
+                request_skill_rescan(agent, event, &mut final_output);
                 let response = handler.respond(&final_output);
                 if receives(
                     handler.as_ref(),
@@ -413,6 +414,23 @@ async fn execute_hook_inner(
     } else {
         // Agent doesn't support this event
         anyhow::bail!("agent {agent:?} does not support hook event {event:?}")
+    }
+}
+
+/// Claude Code lists skills before `SessionStart` hooks finish, so its response
+/// asks for a rescan, which shows the skills this invocation's sync installed.
+/// Applied after the plugin hooks, so no plugin output can drop it.
+fn request_skill_rescan(agent: HookAgent, event: HookEvent, output: &mut serde_json::Value) {
+    if agent == HookAgent::Claude && event == HookEvent::SessionStart {
+        crate::hook_schema::merge(
+            output,
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "reloadSkills": true,
+                }
+            }),
+        );
     }
 }
 
