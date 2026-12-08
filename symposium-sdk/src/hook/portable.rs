@@ -10,62 +10,122 @@ use serde_json::Value;
 use super::{Decision, HookAgent, HookEvent, HookHandler, Input, Output, is_empty_output};
 use crate::hook_schema::{HookResponse, agent_event};
 
-const HELP: &str = "Portable Symposium hook\n\nUsage: <hook> [--agent <agent>] [--event <event>]\n\nAgents: guess (default), claude, codex, kiro, copilot, antigravity, symposium\nEvents: pre-tool-use, post-tool-use, user-prompt-submit, session-start, stop\n\nReads one JSON event from stdin. Without --agent, tries Claude Code, Codex,\nthen Kiro. The selected adapter also determines the output protocol.\nUse --event when the input omits the event name. Native event names are also accepted.\n";
+const HELP: &str = "Portable Symposium hook\n\nUsage: <hook> [--agent <agent> [--event <event>]]\n\nAgents: guess (default), claude, codex, kiro, copilot, antigravity, symposium\nEvents: pre-tool-use, post-tool-use, user-prompt-submit, session-start, stop\n\nReads one JSON event from stdin. Without --agent, reads Symposium's own format,\nor an input naming its event as Claude Code, Codex, then Kiro (Codex first when\nit carries a turn_id). The selected adapter also determines the output protocol.\nUse --event with --agent when the input omits the event name. Native event names\nare also accepted.\n";
 
 /// Run a portable hook directly under an agent, using the existing [`HookHandler`].
 ///
 /// Reads process arguments and one JSON event from stdin. `--agent=claude`,
 /// `codex`, `kiro`, `copilot`, or `antigravity` selects a native adapter;
 /// `--agent=symposium` accepts the canonical format used by [`super::run`].
-/// Without `--agent` (or with `--agent=guess`), tries Claude Code, Codex, then
-/// Kiro, in that order. Overlapping inputs intentionally select Claude Code.
-/// `--event=pre-tool-use` (and the other [`HookEvent`] names) supplies an event
-/// name when the input omits it; a conflicting input name is an error.
-/// Both `--flag=value` and `--flag value` are supported.
+/// Without `--agent` (or with `--agent=guess`), canonical input is read as
+/// such, and an input naming its event (`hook_event_name`) is tried as Claude
+/// Code, Codex, then Kiro, or Codex first when it carries a `turn_id`.
+/// `--event=pre-tool-use` (and the other [`HookEvent`] names) supplies the
+/// event for an `--agent` whose input omits it; a conflicting input name is an
+/// error. Both `--flag=value` and `--flag value` are supported.
 ///
 /// Fallback only decodes input: the handler runs at most once, and a handler
 /// error never retries another adapter. Diagnostics go to stderr. Empty
 /// responses produce no stdout; native responses use the selected agent's
 /// protocol, including Kiro's plain text and exit status 2 for denied tools.
-/// Kiro and Copilot input replacement is unsupported and returns an error.
+/// A native agent always gets its adapter's answer, the neutral one when the
+/// handler returns nothing, as Symposium's dispatcher sends it. A rewritten tool
+/// input the agent cannot apply (Codex, Kiro) is dropped with a diagnostic on
+/// stderr. Errors exit 1, except when Copilot runs the hook (`--agent copilot`,
+/// or `COPILOT_CLI` set), since Copilot denies a tool call on any non-zero exit:
+/// there they exit 0.
 ///
 /// Like [`super::run`], this synchronous process entry point owns its Tokio
 /// runtime and should be called from `fn main() -> ExitCode`.
 pub fn hook_main(handler: impl HookHandler) -> ExitCode {
-    match run_process(handler) {
-        Ok(code) => code,
-        Err(error) => {
-            eprintln!("symposium-hook: {error:#}");
-            ExitCode::FAILURE
-        }
+    ExitCode::from(run_on_stdio(
+        handler,
+        std::env::args_os().skip(1),
+        std::env::var_os("COPILOT_CLI").is_some(),
+        &mut std::io::stdin(),
+    ))
+}
+
+/// The standard handles stay unlocked while the handler runs, so the handler
+/// can write to them from other threads.
+fn run_on_stdio(
+    handler: impl HookHandler,
+    args: impl IntoIterator<Item = OsString>,
+    under_copilot: bool,
+    stdin: &mut impl Read,
+) -> u8 {
+    run_with(
+        handler,
+        args,
+        under_copilot,
+        stdin,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    )
+}
+
+fn run_with(
+    handler: impl HookHandler,
+    args: impl IntoIterator<Item = OsString>,
+    under_copilot: bool,
+    stdin: &mut impl Read,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> u8 {
+    let args: Vec<OsString> = args.into_iter().collect();
+    let fail_open = under_copilot || selects_copilot(&args);
+    let options = match Options::parse(args) {
+        Ok(options) => options,
+        Err(error) => return fail(fail_open, &error, stderr),
+    };
+    if options.help {
+        return match stdout.write_all(HELP.as_bytes()) {
+            Ok(()) => 0,
+            Err(error) => fail(fail_open, &error.into(), stderr),
+        };
+    }
+    let response = match answer(&handler, &options, stdin) {
+        Ok(response) => response,
+        Err(error) => return fail(fail_open, &error, stderr),
+    };
+    let written = stdout
+        .write_all(&response.stdout)
+        .and_then(|()| stderr.write_all(&response.stderr));
+    match written {
+        Ok(()) => response.exit_code,
+        Err(error) => fail(fail_open, &error.into(), stderr),
     }
 }
 
-fn run_process(handler: impl HookHandler) -> Result<ExitCode> {
-    let options = Options::parse(std::env::args_os().skip(1))?;
-    if options.help {
-        std::io::stdout().lock().write_all(HELP.as_bytes())?;
-        return Ok(ExitCode::SUCCESS);
-    }
+fn selects_copilot(args: &[OsString]) -> bool {
+    args.iter().any(|arg| arg == "--agent=copilot")
+        || args
+            .windows(2)
+            .any(|pair| pair[0] == "--agent" && pair[1] == "copilot")
+}
+
+fn answer(
+    handler: &impl HookHandler,
+    options: &Options,
+    stdin: &mut impl Read,
+) -> Result<HookResponse> {
     let mut payload = String::new();
-    std::io::stdin()
+    stdin
         .read_to_string(&mut payload)
         .context("reading hook input")?;
-    let decoded = decode(&options, &payload)?;
+    let decoded = decode(options, &payload)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .context("starting hook runtime")?;
-    let response = runtime.block_on(dispatch(&handler, decoded))?;
-    std::io::stdout()
-        .lock()
-        .write_all(&response.stdout)
-        .context("writing hook response")?;
-    std::io::stderr()
-        .lock()
-        .write_all(&response.stderr)
-        .context("writing hook diagnostic")?;
-    Ok(ExitCode::from(response.exit_code))
+    runtime.block_on(dispatch(handler, decoded))
+}
+
+/// Copilot denies a tool call on any non-zero exit, so a hook it runs exits 0
+/// on failure and lets the call proceed, as exit 1 does on the other agents.
+fn fail(fail_open: bool, error: &anyhow::Error, stderr: &mut impl Write) -> u8 {
+    let _ = writeln!(stderr, "symposium-hook: {error:#}");
+    if fail_open { 0 } else { 1 }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -138,6 +198,10 @@ impl Options {
                 _ => unreachable!(),
             }
         }
+        ensure!(
+            options.event.is_none() || !matches!(options.protocol, Protocol::Guess),
+            "--event needs --agent: without it, the input must name its own event"
+        );
         Ok(options)
     }
 }
@@ -192,18 +256,30 @@ fn decode(options: &Options, payload: &str) -> Result<Decoded> {
                 options.event.is_none_or(|hint| hint == input.event()),
                 "--event conflicts with the input event"
             );
-            Ok(Decoded {
-                agent: None,
-                input,
-                should_dispatch: true,
-            })
+            Ok(canonical(input))
         }
         Protocol::Native(agent) => decode_native(agent, options.event, &value)
             .with_context(|| format!("decoding {} hook input", agent.as_str())),
         Protocol::Guess => {
+            if is_canonical(&value) {
+                let input: Input =
+                    serde_json::from_value(value).context("decoding Symposium event")?;
+                return Ok(canonical(input));
+            }
+            ensure!(
+                value.get("hook_event_name").is_some(),
+                "the input names no event; supply --agent and --event"
+            );
+            // Claude Code and Codex inputs share a shape, but Codex cannot take
+            // Claude's answer to a rewrite; only Codex sends a `turn_id`.
+            let order = if value.get("turn_id").is_some() {
+                [HookAgent::Codex, HookAgent::Claude, HookAgent::Kiro]
+            } else {
+                [HookAgent::Claude, HookAgent::Codex, HookAgent::Kiro]
+            };
             let mut failures = Vec::new();
-            for agent in [HookAgent::Claude, HookAgent::Codex, HookAgent::Kiro] {
-                match decode_native(agent, options.event, &value) {
+            for agent in order {
+                match decode_native(agent, None, &value) {
                     Ok(decoded) => return Ok(decoded),
                     Err(error) => failures.push(format!("{}: {error:#}", agent.as_str())),
                 }
@@ -213,6 +289,25 @@ fn decode(options: &Options, payload: &str) -> Result<Decoded> {
                 failures.join("; ")
             )
         }
+    }
+}
+
+/// Canonical input is an object whose only key is its event's tag, a shape no
+/// agent's own input has.
+fn is_canonical(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == 1
+            && object
+                .keys()
+                .all(|key| serde_json::from_value::<HookEvent>(key.as_str().into()).is_ok())
+    })
+}
+
+fn canonical(input: Input) -> Decoded {
+    Decoded {
+        agent: None,
+        input,
+        should_dispatch: true,
     }
 }
 
@@ -265,10 +360,10 @@ fn decode_native(agent: HookAgent, hint: Option<HookEvent>, value: &Value) -> Re
 }
 
 async fn dispatch(handler: &impl HookHandler, decoded: Decoded) -> Result<HookResponse> {
-    if !decoded.should_dispatch {
-        return Ok(HookResponse::default());
-    }
     let event = decoded.input.event();
+    if !decoded.should_dispatch {
+        return encode(decoded.agent, event, &Output::empty_for(event));
+    }
     let output = handler
         .handle_event(&decoded.input)
         .await
@@ -288,26 +383,35 @@ async fn dispatch(handler: &impl HookHandler, decoded: Decoded) -> Result<HookRe
 }
 
 fn encode(agent: Option<HookAgent>, event: HookEvent, output: &Output) -> Result<HookResponse> {
-    if let Output::PreToolUse(output) = output
-        && let Some(agent @ (HookAgent::Kiro | HookAgent::Copilot)) = agent
-    {
-        ensure!(
-            output.decision == Decision::Deny || output.updated_input.is_none(),
-            "{} does not support tool input replacement",
-            agent.as_str()
+    let Some(agent) = agent else {
+        if is_empty_output(output) {
+            return Ok(HookResponse::default());
+        }
+        return Ok(HookResponse::success(serde_json::to_vec(output)?));
+    };
+    let adapter = agent_event(agent, event).context("selected hook adapter is unavailable")?;
+    let answer = adapter.translate_output(output);
+    let mut response = adapter.respond(&answer.to_hook_output());
+    if rewrite_dropped(output, &answer.to_symposium()) {
+        response.stderr.extend_from_slice(
+            format!(
+                "symposium-hook: {} cannot apply a rewritten tool input; the call runs unchanged\n",
+                agent.as_str()
+            )
+            .as_bytes(),
         );
     }
-    if is_empty_output(output) {
-        return Ok(HookResponse::default());
-    }
-    match agent {
-        None => Ok(HookResponse::success(serde_json::to_vec(output)?)),
-        Some(agent) => {
-            let adapter =
-                agent_event(agent, event).context("selected hook adapter is unavailable")?;
-            Ok(adapter.respond(&adapter.translate_output(output).to_hook_output()))
-        }
-    }
+    Ok(response)
+}
+
+fn rewrite_dropped(requested: &Output, answered: &Output) -> bool {
+    let (Output::PreToolUse(requested), Output::PreToolUse(answered)) = (requested, answered)
+    else {
+        return false;
+    };
+    requested.decision == Decision::Allow
+        && requested.updated_input.is_some()
+        && answered.updated_input.is_none()
 }
 
 #[cfg(test)]
@@ -324,19 +428,18 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_inputs_intentionally_choose_claude() {
-        let decoded = decode(
-            &Options::default(),
-            &json!({
-                "hook_event_name": "PreToolUse",
-                "tool_name": "Bash",
-                "tool_input": {"command": "pwd"},
-                "turn_id": "codex-extension",
-                "extra": true,
-            })
-            .to_string(),
-        )
-        .unwrap();
+    fn a_turn_id_selects_codex_and_its_absence_claude() {
+        let mut payload = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "pwd"},
+            "turn_id": "turn-1",
+            "extra": true,
+        });
+        let decoded = decode(&Options::default(), &payload.to_string()).unwrap();
+        assert_eq!(decoded.agent, Some(HookAgent::Codex));
+        payload.as_object_mut().unwrap().remove("turn_id");
+        let decoded = decode(&Options::default(), &payload.to_string()).unwrap();
         assert_eq!(decoded.agent, Some(HookAgent::Claude));
     }
 
@@ -382,7 +485,10 @@ mod tests {
         )
         .unwrap();
         let response = dispatch(&hook, decoded).await.unwrap();
-        assert!(response.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response.stdout).unwrap(),
+            json!({"injectSteps": []})
+        );
         assert_eq!(response.exit_code, 0);
         assert_eq!(hook.0.get(), 0);
     }
@@ -437,18 +543,184 @@ mod tests {
     }
 
     #[test]
-    fn canonical_input_requires_explicit_selection() {
+    fn canonical_input_needs_no_flags() {
         let payload = r#"{"SessionStart":{"session_id":null,"cwd":null}}"#;
-        assert!(decode(&Options::default(), payload).is_err());
+        let decoded = decode(&Options::default(), payload).unwrap();
+        assert_eq!(decoded.agent, None);
+        assert_eq!(decoded.input.event(), HookEvent::SessionStart);
         assert!(decode(&options(&["--agent=symposium"]), payload).is_ok());
         assert!(decode(&options(&["--agent=symposium", "--event=stop"]), payload).is_err());
+        assert!(decode(&options(&["--agent=claude"]), payload).is_err());
+    }
+
+    #[test]
+    fn a_canonical_tag_with_a_bad_payload_is_an_error_not_a_native_input() {
+        let payload = r#"{"PreToolUse":{"tool_input":{"command":"pwd"}}}"#;
+        let error = decode(&Options::default(), payload).err().unwrap();
+        assert!(
+            format!("{error:#}").contains("Symposium event"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn an_event_hint_needs_an_agent() {
+        for args in [
+            vec!["--event=session-start"],
+            vec!["--agent=guess", "--event=pre-tool-use"],
+        ] {
+            assert!(Options::parse(args.iter().map(OsString::from)).is_err());
+        }
+    }
+
+    #[test]
+    fn guessing_never_reads_an_input_that_names_no_event() {
+        for payload in [
+            json!({"timestamp": 1, "cwd": "/workspace", "source": "new", "initialPrompt": "hi"}),
+            json!({"timestamp": 1, "cwd": "/workspace", "prompt": "hi"}),
+            json!({"conversationId": "c", "workspacePaths": ["/workspace"]}),
+        ] {
+            let error = decode(&Options::default(), &payload.to_string())
+                .err()
+                .unwrap();
+            assert!(format!("{error:#}").contains("names no event"), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn an_empty_answer_is_the_agent_s_neutral_one() {
+        for (agent, event, expected) in [
+            (HookAgent::Claude, HookEvent::Stop, "{}"),
+            (HookAgent::Codex, HookEvent::PreToolUse, "{}"),
+            (HookAgent::Copilot, HookEvent::PreToolUse, "{}"),
+            (
+                HookAgent::Antigravity,
+                HookEvent::PreToolUse,
+                r#"{"decision":"allow"}"#,
+            ),
+            (HookAgent::Kiro, HookEvent::PreToolUse, ""),
+        ] {
+            let response = encode(Some(agent), event, &Output::empty_for(event)).unwrap();
+            assert_eq!(
+                String::from_utf8(response.stdout).unwrap(),
+                expected,
+                "{agent:?}"
+            );
+            assert_eq!(response.exit_code, 0, "{agent:?}");
+        }
+        let canonical = encode(None, HookEvent::Stop, &Output::empty_for(HookEvent::Stop)).unwrap();
+        assert!(canonical.stdout.is_empty());
+    }
+
+    #[test]
+    fn a_rewrite_the_agent_cannot_apply_is_dropped_with_a_diagnostic() {
+        let output = Output::PreToolUse(PreToolUseOutput::with_updated_input(
+            json!({"command": "cargo test --locked"}),
+        ));
+        for agent in [HookAgent::Codex, HookAgent::Kiro] {
+            let response = encode(Some(agent), HookEvent::PreToolUse, &output).unwrap();
+            assert_eq!(response.exit_code, 0, "{agent:?}");
+            assert!(
+                !String::from_utf8_lossy(&response.stdout).contains("cargo test --locked"),
+                "{agent:?}"
+            );
+            let diagnostic = String::from_utf8(response.stderr).unwrap();
+            assert!(diagnostic.contains(agent.as_str()), "{diagnostic}");
+            assert!(diagnostic.contains("rewritten tool input"), "{diagnostic}");
+        }
+        for agent in [
+            HookAgent::Claude,
+            HookAgent::Copilot,
+            HookAgent::Antigravity,
+        ] {
+            let response = encode(Some(agent), HookEvent::PreToolUse, &output).unwrap();
+            assert!(response.stderr.is_empty(), "{agent:?}");
+            assert!(
+                String::from_utf8_lossy(&response.stdout).contains("cargo test --locked"),
+                "{agent:?}"
+            );
+        }
+    }
+
+    fn exit_code(args: &[&str], under_copilot: bool, payload: &str) -> u8 {
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = run_with(
+            FailingHook(Cell::new(0)),
+            args.iter().map(OsString::from),
+            under_copilot,
+            &mut payload.as_bytes(),
+            &mut stdout,
+            &mut stderr,
+        );
+        assert!(stdout.is_empty(), "{args:?}");
+        assert!(!stderr.is_empty(), "{args:?}");
+        exit
+    }
+
+    #[test]
+    fn a_failing_hook_does_not_deny_the_tool_call_on_copilot() {
+        let copilot = json!({"toolName": "bash", "toolArgs": "{\"command\":\"pwd\"}"}).to_string();
+        let claude = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "pwd"},
+        })
+        .to_string();
+        let copilot_args = ["--agent", "copilot", "--event", "pre-tool-use"];
+        assert_eq!(exit_code(&copilot_args, false, &copilot), 0);
+        assert_eq!(exit_code(&copilot_args, false, "not JSON"), 0);
+        assert_eq!(exit_code(&["--agent=claude"], false, &claude), 1);
+        assert_eq!(exit_code(&["--agent=claude"], true, &claude), 0);
+        assert_eq!(exit_code(&[], true, "not JSON"), 0);
+    }
+
+    #[test]
+    fn argument_errors_fail_open_under_copilot_in_either_order() {
+        for args in [
+            &["--agent", "copilot", "--event", "bogus"][..],
+            &["--event", "bogus", "--agent", "copilot"],
+            &["--event=bogus", "--agent=copilot"],
+        ] {
+            assert_eq!(exit_code(args, false, "{}"), 0, "{args:?}");
+        }
+        assert_eq!(
+            exit_code(&["--agent", "claude", "--event", "bogus"], false, "{}"),
+            1
+        );
+    }
+
+    struct WritesFromAnotherThread;
+
+    impl HookHandler for WritesFromAnotherThread {
+        async fn stop(&self, _: &crate::hook::StopInput) -> Result<crate::hook::StopOutput> {
+            tokio::task::spawn_blocking(|| std::io::stderr().write_all(b"")).await??;
+            Ok(crate::hook::StopOutput::default())
+        }
+    }
+
+    #[test]
+    fn a_handler_can_write_to_stderr_from_another_thread() {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let exit = run_on_stdio(
+                WritesFromAnotherThread,
+                std::iter::empty(),
+                false,
+                &mut br#"{"Stop":{}}"#.as_slice(),
+            );
+            let _ = done.send(exit);
+        });
+        assert_eq!(
+            finished.recv_timeout(std::time::Duration::from_secs(10)),
+            Ok(0)
+        );
     }
 
     #[test]
     fn duplicate_flags_and_non_hook_agents_are_rejected() {
         for args in [
             vec!["--agent=claude", "--agent=kiro"],
-            vec!["--event=stop", "--event=session-start"],
+            vec!["--agent=claude", "--event=stop", "--event=session-start"],
             vec!["--agent=goose"],
             vec!["--agent=opencode"],
         ] {

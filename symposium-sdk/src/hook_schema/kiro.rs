@@ -41,7 +41,7 @@ macro_rules! kiro_event {
                     let reason = output
                         .get("additionalContext")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("blocked by a plugin hook");
+                        .unwrap_or("blocked by a hook");
                     return HookResponse::blocked(reason);
                 }
                 HookResponse::success(self.serialize_output(output))

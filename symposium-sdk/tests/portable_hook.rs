@@ -138,17 +138,20 @@ fn fallback_recognizes_kiro_and_returns_plaintext() {
 }
 
 #[test]
-fn explicit_symposium_uses_the_canonical_protocol() {
-    let output = run_hook(
-        &["--agent=symposium"],
-        &json!({ "SessionStart": { "session_id": "session", "cwd": "/workspace" } }).to_string(),
-    );
-    assert_eq!(
-        successful_json(&output),
-        json!({ "SessionStart": {
-            "additionalContext": "Prefer small changes and run relevant tests."
-        } }),
-    );
+fn canonical_input_uses_the_canonical_protocol() {
+    for args in [vec![], vec!["--agent=symposium"]] {
+        let output = run_hook(
+            &args,
+            &json!({ "SessionStart": { "session_id": "session", "cwd": "/workspace" } })
+                .to_string(),
+        );
+        assert_eq!(
+            successful_json(&output),
+            json!({ "SessionStart": {
+                "additionalContext": "Prefer small changes and run relevant tests."
+            } }),
+        );
+    }
 }
 
 #[test]
@@ -190,7 +193,11 @@ fn claude_preserves_replacement_input_as_json() {
         json!({ "command": "cargo test --locked", "working_directory": "project" }),
     );
     let output = run_hook(&["--agent=codex"], &tool_input("PreToolUse", "cargo test"));
-    assert!(successful_json(&output)["hookSpecificOutput"]["updatedInput"].is_null());
+    assert!(output.status.success());
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(response["hookSpecificOutput"]["updatedInput"].is_null());
+    let diagnostic = String::from_utf8(output.stderr).unwrap();
+    assert!(diagnostic.contains("rewritten tool input"), "{diagnostic}");
 }
 
 #[test]
@@ -204,13 +211,13 @@ fn kiro_denial_uses_stderr_and_exit_status() {
 }
 
 #[test]
-fn kiro_rejects_input_replacement_instead_of_silently_dropping_it() {
+fn kiro_drops_input_replacement_with_a_diagnostic() {
     let output = run_hook(&["--agent=kiro"], &tool_input("preToolUse", "cargo test"));
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(0));
     assert!(output.stdout.is_empty());
     let diagnostic = String::from_utf8(output.stderr).unwrap();
     assert!(diagnostic.contains("kiro"), "{diagnostic}");
-    assert!(diagnostic.contains("input replacement"), "{diagnostic}");
+    assert!(diagnostic.contains("rewritten tool input"), "{diagnostic}");
 }
 
 #[test]
@@ -290,11 +297,9 @@ fn invalid_input_and_arguments_produce_only_diagnostics() {
 }
 
 #[test]
-fn an_unhandled_event_has_no_stdout() {
+fn an_unhandled_event_gets_the_agent_s_neutral_answer() {
     let output = run_hook(&[], r#"{"hook_event_name":"Stop"}"#);
-    assert!(output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(output.stderr.is_empty());
+    assert_eq!(successful_json(&output), json!({}));
 }
 
 #[test]
