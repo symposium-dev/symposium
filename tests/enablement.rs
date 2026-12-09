@@ -1541,6 +1541,56 @@ async fn approved_dependency_plugin_activates() {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_approval_does_not_activate_the_plugin_in_another_project() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            decide_crate_d(&mut ctx, true).await?;
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(
+                active_crate_d_facets(&mut ctx).await?,
+                ["skill", "mcp server", "hook", "subcommand"]
+            );
+
+            ctx.symposium(&["use", "--remove", "crate-d"]).await?;
+
+            let project = ctx.tempdir.join("project-b");
+            std::fs::create_dir_all(project.join("src"))?;
+            std::fs::write(
+                project.join("Cargo.toml"),
+                "[package]\nname = \"project-b\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ncrate-d = { path = \"../crate-d\" }\n",
+            )?;
+            std::fs::write(project.join("src/lib.rs"), "")?;
+            ctx.workspace_root = Some(project);
+            let config_dir = ctx.sym.config_dir().to_path_buf();
+            ctx.sym = symposium::config::Symposium::from_dir(&config_dir);
+            assert_eq!(
+                ctx.sym.config.auto_update,
+                symposium::config::AutoUpdate::Off
+            );
+            ctx.symposium(&["sync"]).await?;
+
+            assert_eq!(active_crate_d_facets(&mut ctx).await?, Vec::<&str>::new());
+            assert_eq!(crate_d_status(&ctx).await?, StatusState::Candidate);
+            assert_eq!(crate_d_is_offered(&mut ctx).await?, (true, true));
+
+            decide_crate_d(&mut ctx, true).await?;
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(
+                active_crate_d_facets(&mut ctx).await?,
+                ["skill", "mcp server", "hook", "subcommand"]
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// Non-interactively, pending candidates surface as `SessionStart` context
 /// rather than a prompt — and the agent is told not to act on them itself.
 #[tokio::test]
