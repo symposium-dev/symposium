@@ -2960,6 +2960,9 @@ async fn auto_sync_skips_when_cargo_lock_unchanged() {
             }];
             ctx.prompt_or_hook("test", &steps, symposium::hook_schema::HookAgent::Claude)
                 .await?;
+            // The first sync read no input time before resolving, so the next event syncs once more.
+            ctx.prompt_or_hook("test", &steps, symposium::hook_schema::HookAgent::Claude)
+                .await?;
 
             // The cargo PM named `Cargo.lock` as an input, and the sync recorded
             // its mtime (it exists once `cargo metadata` has run).
@@ -2974,7 +2977,7 @@ async fn auto_sync_skips_when_cargo_lock_unchanged() {
             let lock = last.root.join("Cargo.lock");
             assert!(
                 last.inputs.get(&lock).is_some_and(Option::is_some),
-                "workspace state should have recorded the lock's mtime after first sync: {state:?}"
+                "workspace state should have recorded the lock's mtime after the second sync: {state:?}"
             );
 
             // Record the skill directory's mtime to detect if sync runs again.
@@ -2986,7 +2989,7 @@ async fn auto_sync_skips_when_cargo_lock_unchanged() {
             // Small sleep to ensure mtime would differ if dir were rewritten.
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-            // Second hook call: should skip sync (Cargo.lock unchanged).
+            // Next hook call: should skip sync (Cargo.lock unchanged).
             ctx.prompt_or_hook("test", &steps, symposium::hook_schema::HookAgent::Claude)
                 .await?;
 
@@ -3035,14 +3038,18 @@ async fn auto_sync_reruns_when_cargo_lock_changes() {
 
             // Simulate a dependency change by faking a stale mtime in the
             // workspace state (avoids needing filesystem mtime granularity).
-            let mut stale_state = state.clone();
-            stale_state
-                .last_sync
-                .as_mut()
-                .unwrap()
-                .inputs
-                .insert(lock.clone(), Some(0));
-            stale_state.save(&ctx.sym, &workspace_root);
+            symposium::workspace_state::WorkspaceState::update(
+                &ctx.sym,
+                &workspace_root,
+                |state| {
+                    state
+                        .last_sync
+                        .as_mut()
+                        .unwrap()
+                        .inputs
+                        .insert(lock.clone(), Some(0));
+                },
+            );
 
             // Second hook call: should re-sync because Cargo.lock changed.
             ctx.prompt_or_hook("test", &steps, symposium::hook_schema::HookAgent::Claude)

@@ -154,6 +154,47 @@ async fn agents_that_read_context_after_a_tool_call_get_the_notice() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dependency_first_seen_by_an_event_without_context_is_noticed_on_the_next_one() {
+    let next_prompt = || HookStep::user_prompt("next");
+    for (agent, first, next) in [
+        (
+            HookAgent::Claude,
+            tool_call_starting as fn() -> HookStep,
+            tool_call_finished as fn() -> HookStep,
+        ),
+        (HookAgent::Codex, tool_call_starting, tool_call_finished),
+        (HookAgent::Copilot, tool_call_starting, tool_call_finished),
+        (HookAgent::Kiro, tool_call_starting, tool_call_finished),
+        (HookAgent::Claude, tool_call_starting, next_prompt),
+        (HookAgent::Antigravity, tool_call_finished, next_prompt),
+    ] {
+        with_fixture(
+            TestMode::SimulationOnly,
+            &["plugin-notice0"],
+            async |mut ctx| {
+                ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+                start_session(&ctx, agent).await;
+
+                add_dependency(ctx.workspace_root.as_ref().unwrap(), "crate-b");
+                let stdout = respond(&ctx, agent, first()).await;
+                assert!(!stdout.contains(NOTICE), "{agent:?}: {stdout}");
+                let stdout = respond(&ctx, agent, next()).await;
+                assert_notice(agent, &stdout);
+
+                let stdout = respond(&ctx, agent, next()).await;
+                assert!(
+                    !stdout.contains(NOTICE),
+                    "{agent:?} noticed twice: {stdout}"
+                );
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_plugin_a_mid_session_sync_installs_comes_with_how_to_load_it() {
     with_fixture(
         TestMode::SimulationOnly,

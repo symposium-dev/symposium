@@ -94,8 +94,11 @@ is asked about like any other, and the answers record the same thing. A
 The prompt only runs in a real terminal session. The automatic sync below —
 and anything else an agent triggers — never prompts. Instead, your agent is told
 so it can point you here: pending candidates are named when a session starts,
-each with the same audit answer (or none, when no list was read), and when your dependencies change mid-session the agent hears that there may be
-new ones. [`symposium status`](./symposium-status.md) lists them as
+each with the same audit answer (or none, when no list was read). One added
+during a session is named once, on the first `PostToolUse` or `UserPromptSubmit`
+event after the change that is not blocked and that your agent reads context
+from (never on `PreToolUse`): usually right after the tool call that added it,
+or with your next prompt. A new version is named again. [`symposium status`](./symposium-status.md) lists them as
 `candidate`.
 
 ## Automatic sync
