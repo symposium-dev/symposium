@@ -10,22 +10,37 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::Symposium;
 use crate::pm::{PackageId, WorkspaceInfo};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceState {
     /// `None` until the first successful sync.
     #[serde(default, rename = "last-sync")]
     pub last_sync: Option<LastSync>,
     #[serde(default)]
     pub surfaced: BTreeSet<PackageId>,
+    /// New for each created state, so a token from before a cache reset settles nothing after it.
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default, rename = "notice-generation")]
+    pub notice_generation: u64,
+    #[serde(default, rename = "notice-settled")]
+    pub notice_settled: u64,
     #[serde(default, rename = "pending-reloads")]
     pub pending_reloads: BTreeMap<String, PendingReloads>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OwedNotice {
+    epoch: u64,
+    generation: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +58,8 @@ impl PendingReloads {
 }
 
 /// What a sync found: the workspace and its dependencies, with each input's
-/// modification time then (`None` for a file that did not exist).
+/// modification time then (`None` for a file that did not exist, or whose time
+/// was not read before the sync resolved).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastSync {
     pub root: PathBuf,
@@ -54,21 +70,61 @@ pub struct LastSync {
 
 impl WorkspaceState {
     pub fn load(sym: &Symposium, dir: &Path) -> Self {
-        let path = state_file_path(sym, dir);
-        let Ok(contents) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        serde_json::from_str(&contents).unwrap_or_default()
+        read(&state_file_path(sym, dir))
     }
 
-    pub fn save(&self, sym: &Symposium, dir: &Path) {
+    /// Under a per-directory lock, so two hooks never overwrite each other's changes.
+    pub fn update<R>(sym: &Symposium, dir: &Path, change: impl FnOnce(&mut Self) -> R) -> R {
         let path = state_file_path(sym, dir);
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
+        let parent = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let _ = fs::create_dir_all(&parent);
+        let _lock = lock(&parent)
+            .inspect_err(|error| {
+                tracing::debug!(%error, dir = %parent.display(), "cannot lock the workspace state, changing it unlocked");
+            })
+            .ok();
+        let before = read(&path);
+        let mut state = before.clone();
+        if state.epoch == 0 {
+            state.epoch = new_epoch();
         }
-        if let Ok(contents) = serde_json::to_string_pretty(self) {
-            let _ = fs::write(path, contents);
+        let result = change(&mut state);
+        let changed = Self {
+            epoch: before.epoch,
+            ..state.clone()
+        } != before;
+        if changed {
+            write(&state, &path, &parent);
         }
+        result
+    }
+
+    pub fn owe_notice(&mut self) {
+        self.notice_generation += 1;
+    }
+
+    pub fn owed_notice(&self) -> Option<OwedNotice> {
+        (self.notice_generation > self.notice_settled).then_some(OwedNotice {
+            epoch: self.epoch,
+            generation: self.notice_generation,
+        })
+    }
+
+    pub fn settle_notice(&mut self, owed: OwedNotice) -> bool {
+        let settles = owed.epoch == self.epoch && owed.generation > self.notice_settled;
+        if settles {
+            self.notice_settled = owed.generation;
+        }
+        settles
+    }
+
+    /// Read before resolving, so an input changed while a sync resolves leaves the state stale.
+    pub fn sample_inputs(&self) -> BTreeMap<PathBuf, Option<u64>> {
+        self.last_sync
+            .iter()
+            .flat_map(|last| last.inputs.keys())
+            .map(|path| (path.clone(), crate::pm::file_mtime(path)))
+            .collect()
     }
 
     /// The workspace and dependencies the last sync found, if every input is
@@ -115,7 +171,12 @@ impl WorkspaceState {
     }
 
     /// Record a sync over `info` and `deps`.
-    pub fn record_sync(&mut self, info: &WorkspaceInfo, deps: &[PackageId]) {
+    pub fn record_sync(
+        &mut self,
+        info: &WorkspaceInfo,
+        deps: &[PackageId],
+        sampled: &BTreeMap<PathBuf, Option<u64>>,
+    ) {
         self.last_sync = Some(LastSync {
             root: info.root.clone(),
             members: info.members.clone(),
@@ -123,10 +184,46 @@ impl WorkspaceState {
             inputs: info
                 .inputs
                 .iter()
-                .map(|path| (path.clone(), crate::pm::file_mtime(path)))
+                .map(|path| (path.clone(), sampled.get(path).copied().flatten()))
                 .collect(),
         });
     }
+}
+
+fn read(path: &Path) -> WorkspaceState {
+    let Ok(contents) = fs::read_to_string(path) else {
+        return WorkspaceState::default();
+    };
+    serde_json::from_str(&contents).unwrap_or_default()
+}
+
+fn write(state: &WorkspaceState, path: &Path, dir: &Path) {
+    let Ok(contents) = serde_json::to_string_pretty(state) else {
+        return;
+    };
+    let Ok(mut temp) = tempfile::NamedTempFile::new_in(dir) else {
+        return;
+    };
+    if temp.write_all(contents.as_bytes()).is_ok() {
+        let _ = temp.persist(path);
+    }
+}
+
+fn lock(dir: &Path) -> std::io::Result<fs::File> {
+    let file = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join("state.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn new_epoch() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+    (nanos ^ (u64::from(std::process::id()) << 32)).max(1)
 }
 
 fn state_file_path(sym: &Symposium, workspace_root: &Path) -> PathBuf {
@@ -170,6 +267,37 @@ mod tests {
         }
     }
 
+    fn sampled(dir: &Path) -> BTreeMap<PathBuf, Option<u64>> {
+        let lock = dir.join("lock");
+        BTreeMap::from([(lock.clone(), file_mtime(&lock))])
+    }
+
+    #[test]
+    fn an_input_not_read_before_the_sync_resolved_reads_as_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("lock"), "").unwrap();
+
+        let mut state = WorkspaceState::default();
+        state.record_sync(&workspace_with_input(tmp.path()), &[], &BTreeMap::new());
+        assert_eq!(state.fresh(), None);
+        let sampled = state.sample_inputs();
+        state.record_sync(&workspace_with_input(tmp.path()), &[], &sampled);
+        assert!(state.fresh().is_some());
+    }
+
+    #[test]
+    fn a_change_without_the_lock_is_still_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        fs::create_dir_all(&dir).unwrap();
+        let path = state_file_path(&sym, &dir);
+        fs::create_dir_all(path.parent().unwrap().join("state.lock")).unwrap();
+
+        WorkspaceState::update(&sym, &dir, WorkspaceState::owe_notice);
+        assert_eq!(WorkspaceState::load(&sym, &dir).notice_generation, 1);
+    }
+
     #[test]
     fn roundtrip_save_load() {
         let tmp = tempfile::tempdir().unwrap();
@@ -178,12 +306,13 @@ mod tests {
         fs::create_dir_all(&workspace).unwrap();
         fs::write(workspace.join("lock"), "").unwrap();
 
-        let mut state = WorkspaceState::default();
-        state.record_sync(&workspace_with_input(&workspace), &[]);
-        state.save(&sym, &workspace);
+        let recorded = WorkspaceState::update(&sym, &workspace, |state| {
+            state.record_sync(&workspace_with_input(&workspace), &[], &sampled(&workspace));
+            state.last_sync.clone()
+        });
 
         let loaded = WorkspaceState::load(&sym, &workspace);
-        assert_eq!(loaded.last_sync, state.last_sync);
+        assert_eq!(loaded.last_sync, recorded);
         assert_eq!(
             loaded.fresh(),
             Some((workspace_with_input(&workspace), vec![]))
@@ -204,7 +333,7 @@ mod tests {
             inputs: vec![],
             ..workspace_with_input(tmp.path())
         };
-        state.record_sync(&workspace, &[]);
+        state.record_sync(&workspace, &[], &BTreeMap::new());
         assert_eq!(state.fresh(), None);
     }
 
@@ -214,7 +343,7 @@ mod tests {
         fs::write(tmp.path().join("lock"), "").unwrap();
 
         let mut state = WorkspaceState::default();
-        state.record_sync(&workspace_with_input(tmp.path()), &[]);
+        state.record_sync(&workspace_with_input(tmp.path()), &[], &sampled(tmp.path()));
         assert!(state.fresh().is_some());
 
         let last = state.last_sync.as_mut().unwrap();
@@ -228,17 +357,87 @@ mod tests {
         let lock = tmp.path().join("lock");
 
         let mut state = WorkspaceState::default();
-        state.record_sync(&workspace_with_input(tmp.path()), &[]);
+        state.record_sync(&workspace_with_input(tmp.path()), &[], &sampled(tmp.path()));
         assert!(state.fresh().is_some());
         fs::write(&lock, "").unwrap();
         assert_eq!(state.fresh(), None);
 
-        state.record_sync(&workspace_with_input(tmp.path()), &[]);
+        state.record_sync(&workspace_with_input(tmp.path()), &[], &sampled(tmp.path()));
         assert_eq!(
             state.last_sync.as_ref().unwrap().inputs[&lock],
             file_mtime(&lock)
         );
         fs::remove_file(&lock).unwrap();
         assert_eq!(state.fresh(), None);
+    }
+
+    #[test]
+    fn an_update_that_starts_during_another_is_not_lost() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("project");
+        fs::create_dir_all(&dir).unwrap();
+        let sym = || Symposium::from_dir(tmp.path());
+        let examined = WorkspaceState::update(&sym(), &dir, |state| {
+            state.owe_notice();
+            state.owed_notice().unwrap()
+        });
+
+        let (loaded_tx, loaded_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let (owed_tx, owed_rx) = std::sync::mpsc::channel();
+        let dir = dir.as_path();
+        let landed_early = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                WorkspaceState::update(&sym(), dir, |state| {
+                    loaded_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    state.settle_notice(examined)
+                })
+            });
+            loaded_rx.recv().unwrap();
+            scope.spawn(move || {
+                WorkspaceState::update(&sym(), dir, WorkspaceState::owe_notice);
+                owed_tx.send(()).unwrap();
+            });
+            let wait = std::time::Duration::from_millis(200);
+            let landed_early = owed_rx.recv_timeout(wait).is_ok();
+            go_tx.send(()).unwrap();
+            landed_early
+        });
+        assert!(
+            !landed_early,
+            "a newer change landed while the settlement was still open"
+        );
+
+        let state = WorkspaceState::load(&sym(), dir);
+        assert_eq!(state.notice_generation, 2);
+        assert_eq!(state.notice_settled, 1);
+        assert!(state.owed_notice().is_some());
+    }
+
+    #[test]
+    fn a_notice_owed_before_a_reset_does_not_settle_one_owed_after_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        fs::create_dir_all(&dir).unwrap();
+        let before_reset = WorkspaceState::update(&sym, &dir, |state| {
+            state.owe_notice();
+            state.owed_notice().unwrap()
+        });
+
+        fs::remove_dir_all(sym.cache_dir()).unwrap();
+        let after_reset = WorkspaceState::update(&sym, &dir, |state| {
+            state.owe_notice();
+            state.owed_notice().unwrap()
+        });
+        assert!(!WorkspaceState::update(&sym, &dir, |state| state.settle_notice(before_reset)));
+        assert_eq!(
+            WorkspaceState::load(&sym, &dir).owed_notice(),
+            Some(after_reset)
+        );
+
+        assert!(WorkspaceState::update(&sym, &dir, |state| state.settle_notice(after_reset)));
+        assert_eq!(WorkspaceState::load(&sym, &dir).owed_notice(), None);
     }
 }

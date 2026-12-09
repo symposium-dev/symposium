@@ -17,7 +17,7 @@ use crate::installation::{
 };
 use crate::plugins::{HookFormat, Installation};
 use crate::pm::{PackageId, Workspace};
-use crate::workspace_state::PendingReloads;
+use crate::workspace_state::{OwedNotice, PendingReloads, WorkspaceState};
 use crate::{
     config::Symposium,
     hook_schema::{AgentHookInput, symposium},
@@ -354,8 +354,7 @@ async fn execute_hook_inner(
         // Auto-sync: install applicable skills into agent dirs (non-fatal).
         // SessionStart refreshes source caches and syncs unconditionally.
         let session_start = event == HookEvent::SessionStart;
-        let (notify_about_possible_new_plugins, synced) =
-            run_auto_sync(sym, &deps, session_start).await;
+        let (owed_notice, synced) = run_auto_sync(sym, &deps, session_start).await;
 
         // SessionStart (once per session) also refreshes every hook's already-
         // cached source, so later events dispatch fresh binaries without per-
@@ -366,14 +365,8 @@ async fn execute_hook_inner(
 
         // Builtin dispatch → symposium output → host agent output as Value
         let (reload_notice, reloads) = take_reload_notice(sym, &deps, agent, synced, session_start);
-        let (builtin_sym_output, named) = dispatch_builtin(
-            sym,
-            &sym_input,
-            &deps,
-            notify_about_possible_new_plugins,
-            reload_notice,
-        )
-        .await;
+        let (builtin_sym_output, named, settles) =
+            dispatch_builtin(sym, &sym_input, &deps, owed_notice, reload_notice).await;
         let builtin_agent_output = handler.translate_output(&builtin_sym_output);
         let prior_output = builtin_agent_output.to_hook_output();
 
@@ -397,7 +390,7 @@ async fn execute_hook_inner(
                     &response,
                     builtin_sym_output.additional_context(),
                 ) {
-                    remember_surfaced(sym, &deps, &named);
+                    remember_surfaced(sym, &deps, &named, settles);
                     forget_reloads(sym, &deps, agent, &reloads);
                 }
                 response
@@ -545,34 +538,35 @@ fn write_hook_trace(agent: HookAgent, event: HookEvent, input: &str, response: &
 /// the freshness gate, so upstream skill changes land even when the
 /// workspace's dependencies are unchanged.
 ///
-/// Returns whether it re-synced mid-session because an input changed, and
-/// what the sync installed or updated for each agent, if it ran.
+/// Returns the dependency notice still owed, if any, and what the sync
+/// installed or updated for each agent, if it ran.
 async fn run_auto_sync(
     sym: &Symposium,
     deps: &Arc<Workspace>,
     session_start: bool,
-) -> (bool, Option<crate::sync::Synced>) {
+) -> (Option<OwedNotice>, Option<crate::sync::Synced>) {
     if !sym.config.auto_sync {
         tracing::debug!("auto-sync disabled, skipping");
-        return (false, None);
+        return (None, None);
     }
     let Some(start) = deps.start().map(Path::to_path_buf) else {
-        return (false, None);
+        return (None, None);
     };
 
-    let mut state = crate::workspace_state::WorkspaceState::load(sym, &start);
+    let state = WorkspaceState::load(sym, &start);
     if !session_start && let Some((workspace, dep_ids)) = state.fresh() {
         tracing::debug!("auto-sync skipped: no package manager input changed since last sync");
         deps.reuse(workspace, dep_ids);
-        return (false, None);
+        return (state.owed_notice(), None);
     }
     let inputs_changed = state
         .last_sync
         .as_ref()
         .is_some_and(|last| !last.inputs.is_empty());
+    let sampled = state.sample_inputs();
     if deps.info().await.is_none() {
         tracing::debug!("auto-sync skipped: not in a workspace");
-        return (false, None);
+        return (None, None);
     }
 
     let update = if session_start {
@@ -586,15 +580,22 @@ async fn run_auto_sync(
         Ok(synced) => synced,
         Err(e) => {
             tracing::warn!(error = %e, "auto-sync during hook failed (continuing)");
-            return (false, None);
+            return (None, None);
         }
     };
 
-    if let Some(workspace) = deps.info().await {
-        state.record_sync(workspace, deps.dep_ids().await);
-        state.save(sym, &start);
-    }
-    (!session_start && inputs_changed, Some(synced))
+    let Some(workspace) = deps.info().await else {
+        return (None, Some(synced));
+    };
+    let dep_ids = deps.dep_ids().await;
+    let owed = WorkspaceState::update(sym, &start, |state| {
+        if !session_start && inputs_changed {
+            state.owe_notice();
+        }
+        state.record_sync(workspace, dep_ids, &sampled);
+        state.owed_notice()
+    });
+    (owed.filter(|_| !session_start), Some(synced))
 }
 
 fn take_reload_notice(
@@ -610,41 +611,38 @@ fn take_reload_notice(
     ) else {
         return (None, PendingReloads::default());
     };
-    let mut state = crate::workspace_state::WorkspaceState::load(sym, start);
-    let before = state.pending_reloads.clone();
-    if session_start {
-        state.pending_reloads.remove(agent.as_str());
-    }
-    if let Some(synced) = synced {
-        for (changed_for, names) in synced.plugin_changes {
-            if plugin_load_now(changed_for).is_some() {
-                let pending = state
-                    .pending_reloads
-                    .entry(changed_for.config_name().into());
-                pending.or_default().plugins.extend(names);
+    let mut told = WorkspaceState::update(sym, start, |state| {
+        if session_start {
+            state.pending_reloads.remove(agent.as_str());
+        }
+        if let Some(synced) = synced {
+            for (changed_for, names) in synced.plugin_changes {
+                if plugin_load_now(changed_for).is_some() {
+                    let pending = state
+                        .pending_reloads
+                        .entry(changed_for.config_name().into());
+                    pending.or_default().plugins.extend(names);
+                }
+            }
+            for (changed_for, names) in synced.skill_changes {
+                let its_session_start = session_start && changed_for == own;
+                if skill_load_now(changed_for, its_session_start).is_some() {
+                    let pending = state
+                        .pending_reloads
+                        .entry(changed_for.config_name().into());
+                    pending.or_default().skills.extend(names);
+                }
             }
         }
-        for (changed_for, names) in synced.skill_changes {
-            let its_session_start = session_start && changed_for == own;
-            if skill_load_now(changed_for, its_session_start).is_some() {
-                let pending = state
-                    .pending_reloads
-                    .entry(changed_for.config_name().into());
-                pending.or_default().skills.extend(names);
-            }
-        }
-    }
-    state
-        .pending_reloads
-        .retain(|_, pending| !pending.is_empty());
-    if state.pending_reloads != before {
-        state.save(sym, start);
-    }
-
-    let mut told = state
-        .pending_reloads
-        .remove(agent.as_str())
-        .unwrap_or_default();
+        state
+            .pending_reloads
+            .retain(|_, pending| !pending.is_empty());
+        state
+            .pending_reloads
+            .get(agent.as_str())
+            .cloned()
+            .unwrap_or_default()
+    });
     let plugins = plugin_load_now(own)
         .and_then(|load_now| not_loaded_notice("plugins", &told.plugins, load_now));
     let skills = skill_load_now(own, session_start)
@@ -663,10 +661,9 @@ fn forget_reloads(sym: &Symposium, deps: &Arc<Workspace>, agent: HookAgent, told
     let Some(start) = deps.start().filter(|_| !told.is_empty()) else {
         return;
     };
-    let mut state = crate::workspace_state::WorkspaceState::load(sym, start);
-    if state.forget_reloads(agent.as_str(), told) {
-        state.save(sym, start);
-    }
+    WorkspaceState::update(sym, start, |state| {
+        state.forget_reloads(agent.as_str(), told);
+    });
 }
 
 fn plugin_load_now(agent: crate::agents::Agent) -> Option<&'static str> {
@@ -799,20 +796,21 @@ pub async fn dispatch_builtin(
     sym: &Symposium,
     input: &symposium::InputEvent,
     deps: &Arc<Workspace>,
-    notify_about_possible_new_plugins: bool,
+    owed_notice: Option<OwedNotice>,
     reload_notice: Option<String>,
-) -> (symposium::OutputEvent, Vec<PackageId>) {
+) -> (symposium::OutputEvent, Vec<PackageId>, Option<OwedNotice>) {
     match input {
         symposium::InputEvent::PreToolUse(_) => (
             symposium::OutputEvent::empty_for(HookEvent::PreToolUse),
             Vec::new(),
+            None,
         ),
         symposium::InputEvent::PostToolUse(_) => {
             mid_session_sync_notices(
                 sym,
                 deps,
                 HookEvent::PostToolUse,
-                notify_about_possible_new_plugins,
+                owed_notice,
                 reload_notice,
             )
             .await
@@ -822,17 +820,19 @@ pub async fn dispatch_builtin(
                 sym,
                 deps,
                 HookEvent::UserPromptSubmit,
-                notify_about_possible_new_plugins,
+                owed_notice,
                 reload_notice,
             )
             .await
         }
         symposium::InputEvent::SessionStart(session) => {
-            handle_session_start(sym, session, deps, reload_notice).await
+            let (output, named) = handle_session_start(sym, session, deps, reload_notice).await;
+            (output, named, None)
         }
         _ => (
             symposium::OutputEvent::empty_for(HookEvent::PreToolUse),
             Vec::new(),
+            None,
         ),
     }
 }
@@ -959,14 +959,21 @@ async fn mid_session_sync_notices(
     sym: &Symposium,
     deps: &Arc<Workspace>,
     event: HookEvent,
-    notify_about_possible_new_plugins: bool,
+    owed_notice: Option<OwedNotice>,
     reload_notice: Option<String>,
-) -> (symposium::OutputEvent, Vec<PackageId>) {
-    let new = if notify_about_possible_new_plugins {
-        let pending = crate::discovery::pending_candidates(sym, deps).await;
-        unsurfaced(sym, deps, &pending)
-    } else {
-        Vec::new()
+) -> (symposium::OutputEvent, Vec<PackageId>, Option<OwedNotice>) {
+    let (new, settles) = match owed_notice {
+        Some(owed) => {
+            let (pending, complete) = crate::discovery::pending_offers(sym, deps).await;
+            let complete = complete && deps.failed().is_empty();
+            let new = unsurfaced(sym, deps, &pending);
+            if new.is_empty() && complete {
+                settle_notice(sym, deps, owed);
+            }
+            let settles = (complete && !new.is_empty()).then_some(owed);
+            (new, settles)
+        }
+        None => (Vec::new(), None),
     };
     let named = new.iter().map(|c| c.id.clone()).collect();
     let fragments: Vec<String> = [pending_notice(&new), reload_notice]
@@ -974,11 +981,12 @@ async fn mid_session_sync_notices(
         .flatten()
         .collect();
     if fragments.is_empty() {
-        (symposium::OutputEvent::empty_for(event), named)
+        (symposium::OutputEvent::empty_for(event), named, settles)
     } else {
         (
             symposium::OutputEvent::with_context(event, fragments.join("\n\n")),
             named,
+            settles,
         )
     }
 }
@@ -992,7 +1000,7 @@ fn unsurfaced(
         return pending.to_vec();
     };
     let ids: Vec<PackageId> = pending.iter().map(|c| c.id.clone()).collect();
-    let new = crate::workspace_state::WorkspaceState::load(sym, start).surface(&ids);
+    let new = WorkspaceState::load(sym, start).surface(&ids);
     pending
         .iter()
         .filter(|c| new.contains(&c.id))
@@ -1000,14 +1008,28 @@ fn unsurfaced(
         .collect()
 }
 
-fn remember_surfaced(sym: &Symposium, deps: &Arc<Workspace>, named: &[PackageId]) {
+fn remember_surfaced(
+    sym: &Symposium,
+    deps: &Arc<Workspace>,
+    named: &[PackageId],
+    settles: Option<OwedNotice>,
+) {
     let Some(start) = deps.start().filter(|_| !named.is_empty()) else {
         return;
     };
-    let mut state = crate::workspace_state::WorkspaceState::load(sym, start);
-    if !state.surface(named).is_empty() {
-        state.save(sym, start);
-    }
+    WorkspaceState::update(sym, start, |state| {
+        state.surface(named);
+        if let Some(owed) = settles {
+            state.settle_notice(owed);
+        }
+    });
+}
+
+fn settle_notice(sym: &Symposium, deps: &Arc<Workspace>, owed: OwedNotice) {
+    let Some(start) = deps.start() else {
+        return;
+    };
+    WorkspaceState::update(sym, start, |state| state.settle_notice(owed));
 }
 
 pub enum PluginHookOutput {
@@ -1561,7 +1583,7 @@ mod tests {
             None,
             None,
         ));
-        let (output, _) = dispatch_builtin(&sym, &input, &deps, false, None).await;
+        let (output, _, _) = dispatch_builtin(&sym, &input, &deps, None, None).await;
         assert!(output.additional_context().is_none());
     }
 
@@ -1577,7 +1599,7 @@ mod tests {
             Some("test-session".to_string()),
             Some("/tmp".to_string()),
         ));
-        let (output, _) = dispatch_builtin(&sym, &input, &deps, false, None).await;
+        let (output, _, _) = dispatch_builtin(&sym, &input, &deps, None, None).await;
         assert!(output.additional_context().is_none());
     }
 
@@ -1591,7 +1613,7 @@ mod tests {
             Some("test-session".to_string()),
             Some("/tmp".to_string()),
         ));
-        let (output, _) = dispatch_builtin(&sym, &input, &deps, false, None).await;
+        let (output, _, _) = dispatch_builtin(&sym, &input, &deps, None, None).await;
         assert!(output.additional_context().is_none());
     }
 
@@ -1908,5 +1930,279 @@ mod tests {
             1,
             "crate-gated hook should fire when the crate is present"
         );
+    }
+
+    fn notice_state(sym: &Symposium, dir: &Path) -> WorkspaceState {
+        WorkspaceState::load(sym, dir)
+    }
+
+    fn owe_notice(sym: &Symposium, dir: &Path) -> OwedNotice {
+        WorkspaceState::update(sym, dir, |state| {
+            state.owe_notice();
+            state.owed_notice().unwrap()
+        })
+    }
+
+    #[test]
+    fn settling_an_examined_notice_leaves_a_later_change_owed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let deps = Arc::new(Workspace::new(
+            Some(dir.clone()),
+            crate::pm::PmRegistry::new(Vec::new()),
+        ));
+        let crate_b = PackageId::new(crate::pm::CARGO_PM, "crate-b", "0.1.0");
+
+        let examined = owe_notice(&sym, &dir);
+        let later = owe_notice(&sym, &dir);
+        remember_surfaced(&sym, &deps, &[crate_b], Some(examined));
+        assert_eq!(notice_state(&sym, &dir).owed_notice(), Some(later));
+        settle_notice(&sym, &deps, examined);
+        assert_eq!(notice_state(&sym, &dir).owed_notice(), Some(later));
+
+        settle_notice(&sym, &deps, later);
+        assert_eq!(notice_state(&sym, &dir).owed_notice(), None);
+    }
+
+    enum Listing {
+        Fails,
+        Partial(Vec<&'static str>),
+        Complete(Vec<&'static str>),
+    }
+
+    struct FakeCargo {
+        root: PathBuf,
+        listing: Listing,
+        inputs: Vec<PathBuf>,
+        edited_while_resolving: Option<PathBuf>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::pm::PackageManager for FakeCargo {
+        fn name(&self) -> &str {
+            crate::pm::CARGO_PM
+        }
+
+        async fn project_info(&self) -> anyhow::Result<crate::pm::ProjectInfo> {
+            Ok(crate::pm::ProjectInfo {
+                root: Some(self.root.clone()),
+                inputs: self.inputs.clone(),
+                ..Default::default()
+            })
+        }
+
+        async fn list_deps(&self) -> anyhow::Result<Vec<PackageId>> {
+            if let Some(input) = &self.edited_while_resolving {
+                touch_later(input, 20);
+            }
+            Ok(Vec::new())
+        }
+
+        async fn active_plugins(
+            &self,
+            _deps: &[PackageId],
+        ) -> anyhow::Result<crate::pm::PluginListing> {
+            let plugins = |names: &[&str]| {
+                names
+                    .iter()
+                    .map(|name| crate::pm::UnvalidatedPlugin {
+                        id: PackageId::new(crate::pm::CARGO_PM, *name, "0.1.0"),
+                        root: self.root.join(name),
+                        manifest: Default::default(),
+                        label_root: None,
+                        agent_plugin: false,
+                    })
+                    .collect()
+            };
+            match &self.listing {
+                Listing::Fails => anyhow::bail!("the package manager is unavailable"),
+                Listing::Partial(names) => Ok(crate::pm::PluginListing {
+                    plugins: plugins(names),
+                    errors: vec!["a plugin could not be read".to_string()],
+                }),
+                Listing::Complete(names) => Ok(crate::pm::PluginListing::complete(plugins(names))),
+            }
+        }
+
+        async fn load_plugin(
+            &self,
+            _id: &PackageId,
+            _update: crate::UpdateLevel,
+        ) -> anyhow::Result<Vec<crate::pm::UnvalidatedPlugin>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn fake_workspace(root: &Path, listing: Listing) -> Arc<Workspace> {
+        let pm = FakeCargo {
+            root: root.to_path_buf(),
+            listing,
+            inputs: Vec::new(),
+            edited_while_resolving: None,
+        };
+        workspace_over(root, pm)
+    }
+
+    fn workspace_over(root: &Path, pm: FakeCargo) -> Arc<Workspace> {
+        Arc::new(Workspace::new(
+            Some(root.to_path_buf()),
+            crate::pm::PmRegistry::new(vec![crate::pm::PmInstance::new(
+                crate::pm::CARGO_PM,
+                false,
+                crate::pm::PluginKind::Package,
+                Box::new(pm),
+            )]),
+        ))
+    }
+
+    fn touch_later(path: &Path, secs: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn crate_with_a_skill(root: &Path, name: &str) {
+        let skill = root.join(name).join("skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Guidance for {name}\n---\n"),
+        )
+        .unwrap();
+    }
+
+    fn names(named: &[PackageId]) -> Vec<&str> {
+        named.iter().map(|id| id.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_check_a_package_manager_failed_leaves_the_notice_owed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let owed = owe_notice(&sym, &dir);
+
+        let failed = fake_workspace(&dir, Listing::Fails);
+        let (output, named, settles) =
+            mid_session_sync_notices(&sym, &failed, HookEvent::PostToolUse, Some(owed), None).await;
+        assert!(output.additional_context().is_none());
+        assert!(named.is_empty() && settles.is_none());
+        assert_eq!(notice_state(&sym, &dir).owed_notice(), Some(owed));
+
+        let recovered = fake_workspace(&dir, Listing::Complete(Vec::new()));
+        mid_session_sync_notices(&sym, &recovered, HookEvent::PostToolUse, Some(owed), None).await;
+        assert_eq!(notice_state(&sym, &dir).owed_notice(), None);
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_listing_leaves_the_notice_owed_until_a_complete_one() {
+        for (partial, then) in [
+            (vec![], vec!["crate-b", "crate-x"]),
+            (vec!["crate-b"], vec!["crate-x"]),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let sym = Symposium::from_dir(tmp.path());
+            let dir = tmp.path().join("project");
+            crate_with_a_skill(&dir, "crate-b");
+            crate_with_a_skill(&dir, "crate-x");
+            let owed = owe_notice(&sym, &dir);
+
+            let incomplete = fake_workspace(&dir, Listing::Partial(partial.clone()));
+            let (_, named, settles) = mid_session_sync_notices(
+                &sym,
+                &incomplete,
+                HookEvent::PostToolUse,
+                Some(owed),
+                None,
+            )
+            .await;
+            assert_eq!(names(&named), partial);
+            assert_eq!(settles, None);
+            remember_surfaced(&sym, &incomplete, &named, settles);
+            assert_eq!(notice_state(&sym, &dir).owed_notice(), Some(owed));
+
+            let complete = fake_workspace(&dir, Listing::Complete(vec!["crate-b", "crate-x"]));
+            let (_, named, settles) =
+                mid_session_sync_notices(&sym, &complete, HookEvent::PostToolUse, Some(owed), None)
+                    .await;
+            assert_eq!(names(&named), then);
+            assert_eq!(settles, Some(owed));
+            remember_surfaced(&sym, &complete, &named, settles);
+            assert_eq!(notice_state(&sym, &dir).owed_notice(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_change_made_while_a_sync_resolves_leaves_the_state_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("Cargo.lock");
+        std::fs::write(&lock, "").unwrap();
+        let recorded = crate::pm::WorkspaceInfo {
+            root: dir.clone(),
+            members: Vec::new(),
+            inputs: vec![lock.clone()],
+        };
+        WorkspaceState::update(&sym, &dir, |state| {
+            state.record_sync(&recorded, &[], &Default::default())
+        });
+        touch_later(&lock, 10);
+
+        let deps = workspace_over(
+            &dir,
+            FakeCargo {
+                root: dir.clone(),
+                listing: Listing::Complete(Vec::new()),
+                inputs: vec![lock.clone()],
+                edited_while_resolving: Some(lock.clone()),
+            },
+        );
+        let (owed, synced) = run_auto_sync(&sym, &deps, false).await;
+        assert!(synced.is_some() && owed.is_some());
+        assert!(
+            notice_state(&sym, &dir).fresh().is_none(),
+            "a sync recorded the input as it was after an edit it never resolved"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_sync_syncs_once_more_and_then_stays_fresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("Cargo.lock");
+        std::fs::write(&lock, "").unwrap();
+        let pm = |edited_while_resolving| FakeCargo {
+            root: dir.clone(),
+            listing: Listing::Complete(Vec::new()),
+            inputs: vec![lock.clone()],
+            edited_while_resolving,
+        };
+
+        let first = workspace_over(&dir, pm(Some(lock.clone())));
+        let (owed, synced) = run_auto_sync(&sym, &first, false).await;
+        assert!(synced.is_some() && owed.is_none());
+        assert!(
+            notice_state(&sym, &dir).fresh().is_none(),
+            "a first sync recorded an input time it read after resolving"
+        );
+
+        let next = workspace_over(&dir, pm(None));
+        let (owed, synced) = run_auto_sync(&sym, &next, false).await;
+        assert!(synced.is_some());
+        assert!(notice_state(&sym, &dir).fresh().is_some());
+        let (output, named, _) =
+            mid_session_sync_notices(&sym, &next, HookEvent::PostToolUse, owed, None).await;
+        assert!(output.additional_context().is_none() && named.is_empty());
+        assert_eq!(notice_state(&sym, &dir).owed_notice(), None);
     }
 }
