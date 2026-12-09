@@ -205,3 +205,51 @@ fn read_jsonl(path: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
         })
         .collect()
 }
+
+const TIDE_READING: &str = "tide gauge at harbour: high water 07:42, 3.8 metres";
+
+#[tokio::test]
+async fn agent_runs_the_helper_a_used_package_ships() {
+    with_fixture(
+        TestMode::AgentOnly,
+        &["helper-tool0"],
+        async |mut ctx| {
+            if !ctx.starts_claude_session_per_prompt() {
+                eprintln!("[test] skipped: needs a new Claude Code session per prompt (claude-sdk)");
+                return Ok(());
+            }
+            ctx.symposium(&["use", "tide-gauge"]).await?;
+
+            let result = ctx
+                .prompt("Read the tide gauge with the tools symposium provides for this project, and quote exactly what it prints.")
+                .await?;
+            eprintln!("[test] hooks: {:#?}", result.hooks);
+            eprintln!("[test] response: {:?}", result.response);
+
+            assert!(
+                result.has_context_containing("Run `symposium --help`"),
+                "the session was not told about the helper"
+            );
+            let ran = result.hooks.iter().any(|hook| {
+                hook.event == HookEvent::PostToolUse
+                    && hook.input["tool_name"] == "Bash"
+                    && hook.input["tool_input"]["command"]
+                        .as_str()
+                        .is_some_and(|command| {
+                            command.contains("symposium tide-gauge")
+                                && !command.contains("tide-gauge.sh")
+                        })
+                    && hook.input["tool_response"].to_string().contains(TIDE_READING)
+            });
+            assert!(
+                ran,
+                "the agent did not run `symposium tide-gauge`; running it is the model's choice, so read the hooks above and rerun"
+            );
+            let response = result.response.expect("agent should have a response");
+            assert!(response.contains(TIDE_READING), "{response}");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
