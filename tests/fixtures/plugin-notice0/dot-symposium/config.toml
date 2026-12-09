@@ -1,4 +1,5 @@
 hook-scope = "project"
+auto-update = "off"
 
 [defaults]
 symposium-recommendations = false
