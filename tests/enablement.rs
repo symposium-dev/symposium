@@ -1541,6 +1541,49 @@ async fn approved_dependency_plugin_activates() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn sync_without_a_terminal_names_the_dependency_plugins_awaiting_consent() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let hint = "dependency plugins awaiting the user's consent: `crate-d` (1 skill group, \
+                        1 hook, 1 MCP server, 1 subcommand). They stay off until the user runs \
+                        `symposium sync` in a terminal, which asks about each one, or \
+                        `symposium use <name>`.";
+
+            let reported = with_report(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            let messages: Vec<&str> = reported
+                .iter()
+                .filter_map(|event| event["message"].as_str())
+                .collect();
+            assert!(messages.contains(&hint), "{messages:#?}");
+            assert!(ctx.sym.config.plugins.auto_enable.is_empty());
+            assert!(ctx.sym.config.plugins.disable.is_empty());
+
+            decide_crate_d(&mut ctx, true).await?;
+            let reported = with_report(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert!(
+                !reported.iter().any(|event| event["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("dependency plugins awaiting"))),
+                "{reported:#?}"
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// Non-interactively, pending candidates surface as `SessionStart` context
 /// rather than a prompt — and the agent is told not to act on them itself.
 #[tokio::test]

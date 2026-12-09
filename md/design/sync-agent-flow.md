@@ -4,7 +4,7 @@ Scans workspace dependencies, installs applicable skills into agent directories,
 
 ## Flow
 
-0. **Consent prompt** (interactive `symposium sync` only): ask about each dependency plugin awaiting consent and record the answers in `[plugins]` before resolution runs, so an approval installs in this same sync. Gated on `Output::is_interactive()`: the hook-triggered auto-sync calls `sync::sync` directly and never reaches this step. See [dependency discovery](./module-structure.md#discoveryrs--dependency-discovery-and-enablement).
+0. **Consent prompt** (interactive `symposium sync` only): ask about each dependency plugin awaiting consent and record the answers in `[plugins]` before resolution runs, so an approval installs in this same sync. Gated on `Output::is_interactive()`: the hook-triggered auto-sync calls `sync::sync` directly and never reaches this step. A `symposium sync` that cannot ask reports the pending candidates after syncing instead (`discovery::report_pending_candidates`). See [dependency discovery](./module-structure.md#discoveryrs--dependency-discovery-and-enablement).
 
 1. **Find the workspace**: ask each package manager for the project it finds from the starting directory (for a hook, the payload's `cwd`; for `symposium sync`, the current directory): its root, members and inputs, through `project_info`. Outside any project there is nothing to sync; package managers that disagree about the root are an error. For cargo this is the Cargo workspace, from `cargo metadata`.
 

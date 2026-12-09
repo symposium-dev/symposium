@@ -19,7 +19,8 @@
 //! records the answers. The prompt is inert unless its [`Output`] is
 //! interactive, so hook dispatch — and anything else an agent triggers —
 //! can never block on stdin; those contexts get [`pending_candidates`] as a
-//! `SessionStart` hint instead.
+//! `SessionStart` hint instead, and a `symposium sync` without a terminal
+//! names them with [`report_pending_candidates`].
 //!
 //! Enablement matters because a dependency is deliberately *not* a trust
 //! root: depending on a crate means compiling its code, not letting its
@@ -411,15 +412,48 @@ pub async fn prompt_for_consent(
     apply_consent(sym, deps.pms(), &approved, &declined).await
 }
 
+/// What a `symposium sync` that cannot ask says instead: one report line
+/// naming each offer awaiting consent, with what it provides and what the
+/// audits say, and how to decide. Records nothing.
+pub async fn report_pending_candidates(sym: &Symposium, deps: &Arc<Workspace>) {
+    let candidates = pending_candidates(sym, deps).await;
+    if candidates.is_empty() {
+        return;
+    }
+    let offers: Vec<String> = candidates.iter().map(offer_summary).collect();
+    tracing::info!(
+        report = %ReportEvent::Info {
+            message: format!(
+                "dependency plugins awaiting the user's consent: {}. They stay off until the \
+                 user runs `symposium sync` in a terminal, which asks about each one, or \
+                 `symposium use <name>`.",
+                offers.join(", ")
+            ),
+        },
+    );
+}
+
+fn offer_summary(candidate: &DiscoveredPlugin) -> String {
+    let what = provides(candidate);
+    match &candidate.audit {
+        Some(audit) => format!("`{}` ({what}; {audit})", candidate.name()),
+        None => format!("`{}` ({what})", candidate.name()),
+    }
+}
+
+fn provides(candidate: &DiscoveredPlugin) -> &str {
+    candidate
+        .description
+        .as_deref()
+        .unwrap_or("agent extensions")
+}
+
 /// The question the consent prompt asks about one candidate: what it
 /// provides and what the audits say about it, in the words `status` uses. A
 /// candidate is never revoked, so it always has a verdict; like a `status`
 /// line, the question would simply leave it out otherwise.
 fn consent_question(candidate: &DiscoveredPlugin) -> String {
-    let what = candidate
-        .description
-        .as_deref()
-        .unwrap_or("agent extensions");
+    let what = provides(candidate);
     let audit = candidate
         .audit
         .as_ref()
