@@ -33,6 +33,8 @@ pub struct WorkspaceState {
     pub notice_generation: u64,
     #[serde(default, rename = "notice-settled")]
     pub notice_settled: u64,
+    #[serde(default, rename = "notice-deferred")]
+    pub notice_deferred: u64,
     #[serde(default, rename = "pending-reloads")]
     pub pending_reloads: BTreeMap<String, PendingReloads>,
 }
@@ -110,6 +112,20 @@ impl WorkspaceState {
         })
     }
 
+    /// An event with unchanged inputs skips a notice an incomplete check set
+    /// aside, so a failing package manager is asked again at the next sync
+    /// rather than on every event.
+    pub fn notice_to_check(&self) -> Option<OwedNotice> {
+        self.owed_notice()
+            .filter(|owed| owed.generation > self.notice_deferred)
+    }
+
+    pub fn defer_notice(&mut self, owed: OwedNotice) {
+        if owed.epoch == self.epoch {
+            self.notice_deferred = self.notice_deferred.max(owed.generation);
+        }
+    }
+
     pub fn settle_notice(&mut self, owed: OwedNotice) -> bool {
         let settles = owed.epoch == self.epoch && owed.generation > self.notice_settled;
         if settles {
@@ -177,6 +193,7 @@ impl WorkspaceState {
         deps: &[PackageId],
         sampled: &BTreeMap<PathBuf, Option<u64>>,
     ) {
+        self.notice_deferred = 0;
         self.last_sync = Some(LastSync {
             root: info.root.clone(),
             members: info.members.clone(),
@@ -413,6 +430,28 @@ mod tests {
         assert_eq!(state.notice_generation, 2);
         assert_eq!(state.notice_settled, 1);
         assert!(state.owed_notice().is_some());
+    }
+
+    #[test]
+    fn a_deferred_notice_waits_for_the_next_sync_or_a_newer_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = WorkspaceState {
+            epoch: 1,
+            ..Default::default()
+        };
+        state.owe_notice();
+        let deferred = state.owed_notice().unwrap();
+        state.defer_notice(deferred);
+        assert_eq!(state.notice_to_check(), None);
+        assert_eq!(state.owed_notice(), Some(deferred));
+
+        state.record_sync(&workspace_with_input(tmp.path()), &[], &BTreeMap::new());
+        assert_eq!(state.notice_to_check(), Some(deferred));
+
+        state.defer_notice(deferred);
+        state.owe_notice();
+        let newer = state.notice_to_check().unwrap();
+        assert_ne!(newer, deferred);
     }
 
     #[test]

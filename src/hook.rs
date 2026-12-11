@@ -538,8 +538,9 @@ fn write_hook_trace(agent: HookAgent, event: HookEvent, input: &str, response: &
 /// the freshness gate, so upstream skill changes land even when the
 /// workspace's dependencies are unchanged.
 ///
-/// Returns the dependency notice still owed, if any, and what the sync
-/// installed or updated for each agent, if it ran.
+/// Returns the dependency notice still owed, if any and not set aside by an
+/// incomplete check, and what the sync installed or updated for each agent,
+/// if it ran.
 async fn run_auto_sync(
     sym: &Symposium,
     deps: &Arc<Workspace>,
@@ -557,7 +558,7 @@ async fn run_auto_sync(
     if !session_start && let Some((workspace, dep_ids)) = state.fresh() {
         tracing::debug!("auto-sync skipped: no package manager input changed since last sync");
         deps.reuse(workspace, dep_ids);
-        return (state.owed_notice(), None);
+        return (state.notice_to_check(), None);
     }
     let inputs_changed = state
         .last_sync
@@ -967,8 +968,12 @@ async fn mid_session_sync_notices(
             let (pending, complete) = crate::discovery::pending_offers(sym, deps).await;
             let complete = complete && deps.failed().is_empty();
             let new = unsurfaced(sym, deps, &pending);
-            if new.is_empty() && complete {
-                settle_notice(sym, deps, owed);
+            if new.is_empty() {
+                if complete {
+                    settle_notice(sym, deps, owed);
+                } else {
+                    defer_notice(sym, deps, owed);
+                }
             }
             let settles = (complete && !new.is_empty()).then_some(owed);
             (new, settles)
@@ -1030,6 +1035,13 @@ fn settle_notice(sym: &Symposium, deps: &Arc<Workspace>, owed: OwedNotice) {
         return;
     };
     WorkspaceState::update(sym, start, |state| state.settle_notice(owed));
+}
+
+fn defer_notice(sym: &Symposium, deps: &Arc<Workspace>, owed: OwedNotice) {
+    let Some(start) = deps.start() else {
+        return;
+    };
+    WorkspaceState::update(sym, start, |state| state.defer_notice(owed));
 }
 
 pub enum PluginHookOutput {
@@ -1968,6 +1980,7 @@ mod tests {
 
     enum Listing {
         Fails,
+        DepsFail,
         Partial(Vec<&'static str>),
         Complete(Vec<&'static str>),
     }
@@ -1997,6 +2010,9 @@ mod tests {
             if let Some(input) = &self.edited_while_resolving {
                 touch_later(input, 20);
             }
+            if matches!(self.listing, Listing::DepsFail) {
+                anyhow::bail!("the dependencies could not be listed");
+            }
             Ok(Vec::new())
         }
 
@@ -2022,6 +2038,7 @@ mod tests {
                     plugins: plugins(names),
                     errors: vec!["a plugin could not be read".to_string()],
                 }),
+                Listing::DepsFail => Ok(crate::pm::PluginListing::complete(Vec::new())),
                 Listing::Complete(names) => Ok(crate::pm::PluginListing::complete(plugins(names))),
             }
         }
@@ -2082,22 +2099,105 @@ mod tests {
 
     #[tokio::test]
     async fn a_check_a_package_manager_failed_leaves_the_notice_owed() {
+        for failing in [Listing::Fails, Listing::DepsFail] {
+            let tmp = tempfile::tempdir().unwrap();
+            let sym = Symposium::from_dir(tmp.path());
+            let dir = tmp.path().join("project");
+            std::fs::create_dir_all(&dir).unwrap();
+            let owed = owe_notice(&sym, &dir);
+
+            let failed = fake_workspace(&dir, failing);
+            let (output, named, settles) =
+                mid_session_sync_notices(&sym, &failed, HookEvent::PostToolUse, Some(owed), None)
+                    .await;
+            assert!(output.additional_context().is_none());
+            assert!(named.is_empty() && settles.is_none());
+            assert_eq!(notice_state(&sym, &dir).owed_notice(), Some(owed));
+
+            let recovered = fake_workspace(&dir, Listing::Complete(Vec::new()));
+            mid_session_sync_notices(&sym, &recovered, HookEvent::PostToolUse, Some(owed), None)
+                .await;
+            assert_eq!(notice_state(&sym, &dir).owed_notice(), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_check_names_what_it_found_until_it_is_received() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let dir = tmp.path().join("project");
+        crate_with_a_skill(&dir, "crate-b");
+        let owed = owe_notice(&sym, &dir);
+        let incomplete = fake_workspace(&dir, Listing::Partial(vec!["crate-b"]));
+
+        let (_, named, _) =
+            mid_session_sync_notices(&sym, &incomplete, HookEvent::PostToolUse, Some(owed), None)
+                .await;
+        assert_eq!(names(&named), ["crate-b"]);
+        assert_eq!(
+            notice_state(&sym, &dir).notice_to_check(),
+            Some(owed),
+            "set aside before the agent received what it named"
+        );
+
+        let (_, named, settles) =
+            mid_session_sync_notices(&sym, &incomplete, HookEvent::PostToolUse, Some(owed), None)
+                .await;
+        assert_eq!(names(&named), ["crate-b"]);
+        remember_surfaced(&sym, &incomplete, &named, settles);
+
+        let (_, named, _) =
+            mid_session_sync_notices(&sym, &incomplete, HookEvent::PostToolUse, Some(owed), None)
+                .await;
+        assert!(named.is_empty());
+        let state = notice_state(&sym, &dir);
+        assert_eq!(state.notice_to_check(), None);
+        assert_eq!(state.owed_notice(), Some(owed));
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_check_is_not_repeated_until_the_next_sync() {
         let tmp = tempfile::tempdir().unwrap();
         let sym = Symposium::from_dir(tmp.path());
         let dir = tmp.path().join("project");
         std::fs::create_dir_all(&dir).unwrap();
-        let owed = owe_notice(&sym, &dir);
+        let lock = dir.join("Cargo.lock");
+        std::fs::write(&lock, "").unwrap();
+        let recorded = crate::pm::WorkspaceInfo {
+            root: dir.clone(),
+            members: Vec::new(),
+            inputs: vec![lock.clone()],
+        };
+        let sampled =
+            std::collections::BTreeMap::from([(lock.clone(), crate::pm::file_mtime(&lock))]);
+        WorkspaceState::update(&sym, &dir, |state| {
+            state.record_sync(&recorded, &[], &sampled)
+        });
+        owe_notice(&sym, &dir);
+        let event = || {
+            workspace_over(
+                &dir,
+                FakeCargo {
+                    root: dir.clone(),
+                    listing: Listing::Partial(Vec::new()),
+                    inputs: vec![lock.clone()],
+                    edited_while_resolving: None,
+                },
+            )
+        };
 
-        let failed = fake_workspace(&dir, Listing::Fails);
-        let (output, named, settles) =
-            mid_session_sync_notices(&sym, &failed, HookEvent::PostToolUse, Some(owed), None).await;
-        assert!(output.additional_context().is_none());
-        assert!(named.is_empty() && settles.is_none());
-        assert_eq!(notice_state(&sym, &dir).owed_notice(), Some(owed));
+        let first = event();
+        let (owed, synced) = run_auto_sync(&sym, &first, false).await;
+        assert!(owed.is_some() && synced.is_none());
+        mid_session_sync_notices(&sym, &first, HookEvent::PostToolUse, owed, None).await;
 
-        let recovered = fake_workspace(&dir, Listing::Complete(Vec::new()));
-        mid_session_sync_notices(&sym, &recovered, HookEvent::PostToolUse, Some(owed), None).await;
-        assert_eq!(notice_state(&sym, &dir).owed_notice(), None);
+        let (owed, synced) = run_auto_sync(&sym, &event(), false).await;
+        assert!(owed.is_none() && synced.is_none());
+        assert!(notice_state(&sym, &dir).owed_notice().is_some());
+
+        touch_later(&lock, 10);
+        let (owed, synced) = run_auto_sync(&sym, &event(), false).await;
+        assert!(owed.is_some() && synced.is_some());
     }
 
     #[tokio::test]
