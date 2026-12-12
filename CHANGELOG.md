@@ -7,6 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/symposium-dev/symposium/compare/symposium-v0.7.0...symposium-v0.8.0) - 2026-12-12
+
+### Added
+
+- add telemetry hook recording facade
+- stage complete telemetry recording changes
+- add lock-bound telemetry maintenance
+- persist telemetry maintenance scheduling
+- persist telemetry recordings before publication
+
+### Fixed
+
+- *(testlib)* keep ACP session settings in the agent process
+- *(predicate)* honor zero-time watches in both cache layers
+- *(hooks)* keep a reload notice until the agent receives it
+- *(hooks)* tell Copilot to reload skills a hook sync copies
+- *(use)* let use --remove undo a consent prompt answer
+- *(hooks)* tell Codex how to load skills a mid-session sync copies
+- *(git)* keep distinct source identities in separate cache entries
+- *(install)* preserve cached versions until their replacement succeeds
+
+### Other
+
+- Merge pull request #539 from gmemuriuki/fix/530-predicate-zero-ttl
+- *(subcommands)* show an agent running a helper a used package ships
+- *(subcommands)* run a helper a used package ships from a new session
+- Merge pull request #528 from gmemuriuki/test/acp-session-environment-leak
+- *(predicate)* reproduce reuse after a zero-time watch
+- Merge pull request #534 from fnzko/codex-midsession-skill-notice
+- *(hooks)* describe pending reload notices and when Codex is told
+- make empty metric snapshots loader-owned
+- consolidate telemetry replacement temporaries
+- prepare private telemetry state before writes
+- isolate telemetry recording writes
+- *(eval)* recognize native skill installs and owned bundles
+- *(eval)* bind skill loads to trusted delivery identities
+- *(config)* isolate log-directory environment in a subprocess
+- *(install)* create the binary in the Git timeout fixture
+- *(eval)* preflight and run one evaluation batch
+- *(eval)* give srt a short runtime directory
+- *(eval)* retain trial results safely
+
 ## [0.7.0](https://github.com/symposium-dev/symposium/compare/symposium-v0.6.0...symposium-v0.7.0) - 2026-11-18
 
 ### Added
