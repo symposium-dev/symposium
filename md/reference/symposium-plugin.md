@@ -16,7 +16,7 @@ symposium plugin <SUBCOMMAND>
 symposium plugin sync [PROVIDER]
 ```
 
-Fetch or update git-based plugin sources. If a provider name is given, syncs only that provider (ignoring `auto-update` settings). If omitted, syncs all providers that have `auto-update = true`. The [audits list](./audits.md#where-audits-come-from), when it is on, is synced with them, or alone as `symposium-audits`.
+Fetch or update git-based plugin sources. If a provider name is given, syncs only that provider (ignoring `auto-update` settings), and warns when no git source has that name. If omitted, syncs all providers that have `auto-update = true`. The [audits list](./audits.md#where-audits-come-from), when it is on, is synced with them, or alone as `symposium-audits`. A source that cannot be fetched is reported with the error, after the others are synced, and the command exits with a non-zero status. With `--json`, each source is reported as a `registry_synced` or `registry_sync_failed` event.
 
 ### `symposium plugin list`
 
@@ -58,6 +58,8 @@ Validate plugins without installing anything. Useful when authoring plugins. Eac
 - A plugin or skill directory, or an [Agent Plugins package](./agent-plugins.md) directory or its `plugin.json`, validated as that one entry.
 - A [plugin source](./plugin-source.md) directory, such as a checkout of the recommendations repository: every entry in it.
 - Any other `.toml` file, validated as a registry plugin manifest.
+
+Each skill is listed once, even when several skill groups reach it (a crate whose `Symposium.toml` declares `source.path = "skills"` on top of the default `skills/` group), since it is installed once. A `source.git` group is not fetched: it is listed with a warning that its skills are not checked.
 
 | Flag | Description |
 |------|-------------|
@@ -132,7 +134,7 @@ After syncing, `try` asks each configured agent what it loaded, using the agent'
 | Goose | `goose skills list` |
 | OpenCode | `opencode debug skill` |
 
-Claude Code, Antigravity CLI and Kiro have no such command: start a new session in the project and run `/skills`. An agent whose command is not on `PATH` is skipped.
+Claude Code, Antigravity CLI and Kiro have no such command: start a new session in the project and run `/skills`. An agent whose command is not on `PATH` is skipped. Either way `try` says which agents it did not check, and why, under `-q` too. With `--json`, an agent's listing is an `agent_listed` event carrying `agent` and the `skills` it lists, and an agent it did not check is an `agent_not_checked` event carrying `agent` and the `reason`.
 
 `--remove` discards the trial: it removes the link and the enablement `try` added, and syncs, which removes everything installed for the plugin for you and in the current workspace, its MCP servers included, or only what was installed for you when it runs outside a workspace. Other workspaces are cleaned on their next sync. A directory in `~/.symposium/plugins/` that `try` did not link is left alone.
 

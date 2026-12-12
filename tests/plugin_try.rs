@@ -763,7 +763,21 @@ async fn report_events(ctx: &mut TestContext, args: &[&str]) -> Vec<serde_json::
 fn messages(events: &[serde_json::Value]) -> Vec<String> {
     events
         .iter()
-        .filter_map(|event| event["message"].as_str().map(str::to_string))
+        .filter_map(|event| match event["kind"].as_str() {
+            Some("agent_listed") => Some(format!(
+                "{} lists {}",
+                event["agent"].as_str()?,
+                serde_json::from_value::<Vec<String>>(event["skills"].clone())
+                    .ok()?
+                    .join(", ")
+            )),
+            Some("agent_not_checked") => Some(format!(
+                "{} not checked: {}",
+                event["agent"].as_str()?,
+                event["reason"].as_str()?
+            )),
+            _ => event["message"].as_str().map(str::to_string),
+        })
         .collect()
 }
 
@@ -788,7 +802,7 @@ async fn try_reports_what_each_agent_lists() {
         for expected in [
             "Codex CLI lists kit-guidance",
             "GitHub Copilot does not list kit-guidance (checked with `copilot skill list --json`)",
-            "Claude Code has no listing command; start a new session here and run `/skills`",
+            "Claude Code not checked: no listing command; start a new session here and run `/skills`",
         ] {
             assert!(
                 messages.iter().any(|m| m == expected),
@@ -810,13 +824,15 @@ async fn try_skips_agents_that_are_not_installed() {
             init(&mut ctx).await?;
             let kit = plugin_path(&ctx, "dormant-kit");
 
-            let messages = report_messages(&mut ctx, &["plugin", "try", &kit]).await;
+            let events = report_events(&mut ctx, &["plugin", "try", &kit]).await;
 
             assert!(
-                messages
+                events
                     .iter()
-                    .any(|m| m == "Codex CLI: `codex` is not on PATH, not checked"),
-                "{messages:#?}"
+                    .any(|event| event["kind"] == "agent_not_checked"
+                        && event["agent"] == "Codex CLI"
+                        && event["reason"] == "`codex` is not on PATH"),
+                "{events:#?}"
             );
             Ok(())
         },

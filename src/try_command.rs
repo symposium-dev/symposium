@@ -221,17 +221,16 @@ async fn report_loaded(sym: &Symposium, cwd: &Path, plugin: &Plugin, installed: 
         };
         let agent_name = agent.display_name();
         let Some((program, args)) = listing(agent) else {
-            info(format!(
-                "{agent_name} has no listing command; start a new session here and run `/skills`"
-            ));
+            not_checked(
+                agent_name,
+                "no listing command; start a new session here and run `/skills`".into(),
+            );
             continue;
         };
         let command = format!("{program} {}", args.join(" "));
         match run_listing(sym, cwd, program, args).await {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                info(format!(
-                    "{agent_name}: `{program}` is not on PATH, not checked"
-                ));
+                not_checked(agent_name, format!("`{program}` is not on PATH"));
             }
             Err(e) => warn(format!("{agent_name}: `{command}` failed: {e}")),
             Ok(output) if !output.status.success() => {
@@ -248,7 +247,10 @@ async fn report_loaded(sym: &Symposium, cwd: &Path, plugin: &Plugin, installed: 
                     .map(String::as_str)
                     .collect();
                 if missing.is_empty() {
-                    info(format!("{agent_name} lists {}", skills.join(", ")));
+                    tracing::info!(report = %ReportEvent::AgentListed {
+                        agent: agent_name.to_string(),
+                        skills: skills.clone(),
+                    });
                 } else {
                     warn(format!(
                         "{agent_name} does not list {} (checked with `{command}`)",
@@ -262,6 +264,13 @@ async fn report_loaded(sym: &Symposium, cwd: &Path, plugin: &Plugin, installed: 
 
 fn info(message: String) {
     tracing::info!(report = %ReportEvent::Info { message });
+}
+
+fn not_checked(agent: &str, reason: String) {
+    tracing::info!(report = %ReportEvent::AgentNotChecked {
+        agent: agent.to_string(),
+        reason,
+    });
 }
 
 fn warn(message: String) {
