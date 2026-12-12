@@ -1439,13 +1439,22 @@ fn record_active(
         },
     );
     warn_undispatched_crate_features(&plugin);
-    for edge in &plugin.manifest.chained {
-        ctx.set_workspace_member(plugin.workspace_member);
-        if edge.predicates.evaluate(ctx) {
-            worklist.push(crate::pm::CargoPm::id_for(&edge.name, None));
-        }
-    }
+    worklist.extend(chained_references(&plugin, ctx));
     active.push(plugin);
+}
+
+pub(crate) fn chained_references(
+    plugin: &Plugin,
+    ctx: &mut crate::predicate::PredicateContext<'_>,
+) -> Vec<crate::pm::PackageId> {
+    ctx.set_workspace_member(plugin.workspace_member);
+    plugin
+        .manifest
+        .chained
+        .iter()
+        .filter(|edge| edge.predicates.evaluate(ctx))
+        .map(|edge| crate::pm::CargoPm::id_for(&edge.name, None))
+        .collect()
 }
 
 /// Warn when a crate-embedded plugin declares custom predicates. Its skills,

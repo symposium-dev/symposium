@@ -49,6 +49,7 @@ use crate::config::Symposium;
 use crate::output::Output;
 use crate::plugins::Plugin;
 use crate::pm::{PackageId, PmRegistry};
+use crate::predicate::PredicateContext;
 use crate::report::ReportEvent;
 
 /// Why a discovered offer is (or is not) enabled.
@@ -148,6 +149,7 @@ pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin])
             .into_iter()
             .map(|(_, id)| id)
             .collect();
+    let chained = chained_by_trust_roots(sym, ws, registry, &workspace_root).await;
 
     let mut discovery = Discovery::default();
     // Untrusted instances are ecosystem transports: their `active_plugins`
@@ -170,7 +172,11 @@ pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin])
                 Answer::Revoked(revocation) => (Some(revocation), None),
                 Answer::Verdict(verdict) => (None, audits.is_read().then_some(verdict)),
             };
-            let enablement = decide(sym, pms, revocation, &used, &plugin.canonical).await;
+            let Some(enablement) =
+                decide(sym, pms, revocation, &used, &chained, &plugin.canonical).await
+            else {
+                continue;
+            };
             let discovered = DiscoveredPlugin {
                 registry: inst.name.clone(),
                 format: plugin.format(),
@@ -190,6 +196,31 @@ pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin])
         }
     }
     discovery
+}
+
+async fn chained_by_trust_roots(
+    sym: &Symposium,
+    ws: &Workspace,
+    registry: &[Plugin],
+    workspace_root: &Path,
+) -> HashSet<PackageId> {
+    let pms = ws.pms();
+    let woken = used_plugins(sym, pms, registry, workspace_root).await;
+    let mut ctx = PredicateContext::new(ws.dep_ids().await)
+        .with_used(&woken)
+        .with_cwd(ws.start());
+    let mut chained = HashSet::new();
+    for plugin in registry {
+        if !plugin.applies(&mut ctx) {
+            continue;
+        }
+        for id in crate::plugins::chained_references(plugin, &mut ctx) {
+            if let Ok(identity) = pms.identity(&id).await {
+                chained.insert(identity);
+            }
+        }
+    }
+    chained
 }
 
 /// The packages whose plugins the user has enabled, to load at sync time.
@@ -457,19 +488,14 @@ fn count_phrase(n: usize, singular: &str, plural: &str) -> Option<String> {
     (n > 0).then(|| format!("{n} {}", if n == 1 { singular } else { plural }))
 }
 
-/// Classify one offer against the `[plugins]` config and the `revocation`
-/// the audits list holds for it, if any. Precedence, first match wins:
-/// `disable` (the last word), then a revocation (outranks every grant, so a
-/// revoked release stays out whatever consented to it), then `use`, then the
-/// standing `auto-enable`; anything else is a candidate. An audit is not a
-/// grant: an audited offer nobody consented to is a candidate like any other.
 async fn decide(
     sym: &Symposium,
     pms: &PmRegistry,
     revocation: Option<Revocation>,
     used: &HashSet<PackageId>,
+    chained: &HashSet<PackageId>,
     id: &PackageId,
-) -> Enablement {
+) -> Option<Enablement> {
     let plugins = &sym.config.plugins;
     // `disable` is tested first because it is the last word: every other
     // entry says a plugin *may* run, and this is the only one that says it
@@ -477,18 +503,20 @@ async fn decide(
     // disabled plugin as `Used` here would report it active while it stays
     // off.
     let Ok(identity) = pms.identity(id).await else {
-        return Enablement::Declined;
+        return Some(Enablement::Declined);
     };
     if plugins.is_disabled(pms, id).await {
-        Enablement::Declined
+        Some(Enablement::Declined)
     } else if let Some(revocation) = revocation {
-        Enablement::Revoked(revocation)
+        Some(Enablement::Revoked(revocation))
     } else if used.contains(&identity) {
-        Enablement::Used
+        Some(Enablement::Used)
     } else if plugins.is_auto_enabled(pms, id).await {
-        Enablement::AutoEnabled
+        Some(Enablement::AutoEnabled)
+    } else if chained.contains(&identity) {
+        None
     } else {
-        Enablement::Candidate
+        Some(Enablement::Candidate)
     }
 }
 
@@ -770,6 +798,63 @@ mod tests {
         let found = discover(&sym, &ws, &registry.plugins).await;
         assert!(found.active.is_empty());
         assert_eq!(found.candidates.len(), 1);
+    }
+
+    async fn discover_with_registry_entry(config: &str, entry: &str) -> Discovery {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = workspace(tmp.path());
+        let sym = sym_with(
+            tmp.path(),
+            &format!("{config}\n[[registry]]\nname = \"reg\"\npath = \"reg\"\n"),
+        );
+        let dir = tmp.path().join("config/reg/widget-recs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Symposium.toml"), entry).unwrap();
+        let registry = crate::plugins::load_registry(&sym).await;
+        discover(&sym, &ws, &registry.plugins).await
+    }
+
+    #[tokio::test]
+    async fn a_dependency_a_registry_plugin_chains_is_not_a_candidate() {
+        let chains = indoc! {r#"
+            name = "widget-recs"
+            depends-on = ["widget-lib"]
+
+            [[plugins]]
+            source.cargo = "widget_lib"
+        "#};
+        assert_eq!(
+            discover_with_registry_entry("", chains).await,
+            Discovery::default()
+        );
+
+        let found =
+            discover_with_registry_entry("[plugins]\ndisable = [\"widget-lib\"]", chains).await;
+        let declined: Vec<&str> = found.declined.iter().map(|c| c.name()).collect();
+        assert_eq!(declined, vec!["widget-lib"]);
+        assert!(found.candidates.is_empty());
+
+        for unchained in [
+            indoc! {r#"
+                name = "widget-recs"
+                depends-on = ["widget-lib"]
+
+                [[plugins]]
+                predicates = ["depends-on(widget-lib>=2)"]
+                source.cargo = "widget-lib"
+            "#},
+            indoc! {r#"
+                name = "widget-recs"
+                depends-on = ["tokio"]
+
+                [[plugins]]
+                source.cargo = "widget-lib"
+            "#},
+        ] {
+            let found = discover_with_registry_entry("", unchained).await;
+            let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
+            assert_eq!(names, vec!["widget-lib"], "{unchained}");
+        }
     }
 
     /// A `use` entry recorded for another workspace does not enable anything
