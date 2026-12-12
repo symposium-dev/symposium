@@ -1,0 +1,8 @@
+name = "rescan-off"
+depends-on = ["*"]
+
+[[hooks]]
+name = "claude-session"
+event = "SessionStart"
+format = "claude"
+command = { script = "scripts/session.sh" }

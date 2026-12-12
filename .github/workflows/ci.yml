@@ -42,6 +42,11 @@ jobs:
       - name: Check
         run: cargo check --workspace --all-targets
 
+      # Workspace feature unification can enable a dependency feature the SDK
+      # needs but does not declare; checking it alone catches that.
+      - name: Check the SDK on its own
+        run: cargo check -p symposium-sdk --all-targets
+
   fmt:
     name: Check formatting
     needs: check

@@ -168,6 +168,8 @@ Each agent receives the decision in the form it honors:
 
 Tool input is the agent's own: write `updatedInput` in the shape that agent's tool takes.
 
+A handler built on the SDK's `hook_main` answers each agent the same way when the agent runs it directly, without Symposium; see [Run it without Symposium](../crate-authors/writing-a-hook-handler.md#run-it-without-symposium).
+
 ### `PostToolUse` output
 
 ```json

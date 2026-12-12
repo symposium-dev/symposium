@@ -41,7 +41,7 @@ macro_rules! kiro_event {
                     let reason = output
                         .get("additionalContext")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("blocked by a plugin hook");
+                        .unwrap_or("blocked by a hook");
                     return HookResponse::blocked(reason);
                 }
                 HookResponse::success(self.serialize_output(output))
@@ -95,7 +95,7 @@ macro_rules! kiro_output_impl {
                         "Kiro cannot rewrite a tool call; ignoring the hook's updated input"
                     );
                 }
-                let denied = matches!(o.decision, symposium_sdk::hook::Decision::Deny);
+                let denied = matches!(o.decision, crate::hook::Decision::Deny);
                 Self {
                     additional_context: o.additional_context.clone(),
                     decision: denied.then(|| "deny".to_string()),
@@ -104,8 +104,8 @@ macro_rules! kiro_output_impl {
             }
             fn to_symposium(&self) -> symposium::OutputEvent {
                 let decision = match self.decision.as_deref() {
-                    Some("deny") => symposium_sdk::hook::Decision::Deny,
-                    _ => symposium_sdk::hook::Decision::Allow,
+                    Some("deny") => crate::hook::Decision::Deny,
+                    _ => crate::hook::Decision::Allow,
                 };
                 symposium::OutputEvent::PreToolUse(symposium::PreToolUseOutput::new(
                     decision,

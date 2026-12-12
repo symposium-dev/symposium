@@ -42,7 +42,6 @@ impl Agent for Antigravity {
                 Some(erase_agent_hook_event(AntigravitySessionStartEvent))
             }
             super::HookEvent::Stop => Some(erase_agent_hook_event(AntigravityStopEvent)),
-            _ => None,
         }
     }
 }
@@ -101,7 +100,7 @@ fn merge_inject_steps(acc: &mut Value, mut next: Value) {
     let next_steps = next
         .as_object_mut()
         .and_then(|next| next.shift_remove("injectSteps"));
-    crate::hook::merge(acc, next);
+    super::merge(acc, next);
     let Some(Value::Array(next_steps)) = next_steps else {
         return;
     };
@@ -114,7 +113,7 @@ fn merge_inject_steps(acc: &mut Value, mut next: Value) {
         .cloned()
         .collect();
     steps.extend(next_steps);
-    crate::hook::merge(acc, serde_json::json!({ "injectSteps": steps }));
+    super::merge(acc, serde_json::json!({ "injectSteps": steps }));
 }
 
 pub struct AntigravityStopEvent;
@@ -278,7 +277,7 @@ impl AgentHookOutput for AntigravityPreToolUseOutput {
         let symposium::OutputEvent::PreToolUse(o) = event else {
             return Self::default();
         };
-        let denied = matches!(o.decision, symposium_sdk::hook::Decision::Deny);
+        let denied = matches!(o.decision, crate::hook::Decision::Deny);
         Self {
             decision: denied.then(|| "deny".into()),
             reason: o.additional_context.clone().filter(|_| denied),
@@ -287,8 +286,8 @@ impl AgentHookOutput for AntigravityPreToolUseOutput {
     }
     fn to_symposium(&self) -> symposium::OutputEvent {
         let decision = match self.decision.as_deref() {
-            Some("deny" | "deny_unless_prior_grant") => symposium_sdk::hook::Decision::Deny,
-            _ => symposium_sdk::hook::Decision::Allow,
+            Some("deny" | "deny_unless_prior_grant") => crate::hook::Decision::Deny,
+            _ => crate::hook::Decision::Allow,
         };
         symposium::OutputEvent::PreToolUse(symposium::PreToolUseOutput::new(
             decision,
@@ -650,7 +649,7 @@ mod tests {
             };
             assert_eq!(
                 o.decision,
-                symposium_sdk::hook::Decision::Deny,
+                crate::hook::Decision::Deny,
                 "{}",
                 String::from_utf8_lossy(stdout)
             );

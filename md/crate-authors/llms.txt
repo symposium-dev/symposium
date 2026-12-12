@@ -170,7 +170,7 @@ cargo add symposium-sdk anyhow
 ```rust
 // src/main.rs
 use std::process::ExitCode;
-use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, run};
+use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, hook_main};
 
 const SHELL_TOOLS: &[&str] = &["Bash", "bash", "run_command", "execute_bash"];
 
@@ -192,18 +192,21 @@ impl HookHandler for WidgetHooks {
 }
 
 fn main() -> ExitCode {
-    run(WidgetHooks)
+    hook_main(WidgetHooks)
 }
 ```
 
 - Override only the events you need: `pre_tool_use`, `post_tool_use`, `user_prompt_submit`, `session_start`, `stop`.
 - `PreToolUseOutput::context(text)` adds text to the agent's context, `PreToolUseOutput::deny(reason)` blocks the call, and `PreToolUseOutput::with_updated_input(value)` replaces the tool input. The other events return `context(text)` or `default()`. Agents differ in what they do with the output: Antigravity shows `PreToolUse` output only when the call is denied and nothing from `PostToolUse`, and no agent treats context returned on `Stop` as plain context (see the hook events reference).
-- Unit-test the binary by piping canonical JSON into it:
+- `hook_main` answers Symposium's canonical JSON, and also runs the same binary directly under an agent, without Symposium: register `widgetlib-hooks --agent claude` (or `--agent codex`, `--agent kiro`) in that agent's own hook file; Copilot's camelCase events and Antigravity also need `--event <event>` (`pre-tool-use`, `post-tool-use`, `user-prompt-submit`, `session-start`, `stop`), one entry per event. Without `--agent` it reads canonical JSON or an input that names its own event (Claude Code, Codex, Kiro). Codex and Kiro cannot apply `with_updated_input`; the call runs unchanged and the binary says so on stderr. A failing hook exits 1, or 0 when Copilot runs it, since Copilot denies the tool call on any non-zero exit.
+- Unit-test the binary by piping canonical JSON, or an agent's own JSON with the options you register, into it:
 
 ```bash
 cargo build
 echo '{"PreToolUse":{"tool_name":"Bash","tool_input":{"command":"cargo publish"},"session_id":null,"cwd":"/tmp"}}' \
   | ./target/debug/widgetlib-hooks
+echo '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cargo publish"},"cwd":"/tmp"}' \
+  | ./target/debug/widgetlib-hooks --agent claude
 ```
 
 Publish the hook crate before the crate whose plugin uses it: users' agents install it from crates.io.

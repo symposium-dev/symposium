@@ -1,6 +1,6 @@
 # Hooks
 
-Symposium's hook system is guided by the project [tenets](./tenets.md): symposium is always the intermediary, it never dirties the user's repo, and portability is the default.
+Symposium's plugin hook system is guided by the project [tenets](./tenets.md): symposium dispatches every plugin hook through its own registered handler, it never dirties the user's repo, and portability is the default. A hook binary built with the SDK can also run directly under an agent; see [standalone portable hooks](#standalone-portable-hooks).
 
 ## Hook formats
 
@@ -55,6 +55,20 @@ A hook that exits on its own is done: background jobs it leaves running are not 
 On Antigravity, a native `PreToolUse` object with no `decision` (or an empty one) is read as the denial Antigravity takes it to be, and injected steps other than context (`userMessage`, `toolCall`) accumulate across hooks.
 
 A hook that exits 2 blocks, and the block reaches each agent in the form it acts on. Antigravity reads nothing from an exit code, so it receives a denial on `PreToolUse` and, on `Stop`, `decision: "continue"` with the hook's stderr as the reason; Claude Code and Codex continue a turn on exit 2 itself.
+
+## Standalone portable hooks
+
+`symposium_sdk::hook::hook_main(handler)` runs a `HookHandler` directly under an agent, with no Symposium in between, and also as a `format = "symposium"` plugin hook. The agent adapters Symposium dispatches through live in the SDK (`symposium_sdk::hook_schema`, which Symposium re-exports), so both paths translate with the same code and answer each agent the same way.
+
+- `--agent=<agent>` selects that agent's format, and an input it does not accept is an error, never read as another agent's. `--event` supplies the event for an agent whose input does not name it (Copilot, Antigravity) and is accepted only with `--agent`: guessing from an event alone would read a Copilot or Antigravity input as Claude Code's, which accepts any payload once an event name is added.
+- Without `--agent`, canonical input (an object whose only key is an event tag, a shape no agent sends) is read as such, so the binary needs no option as a plugin hook. Otherwise only an input carrying `hook_event_name` is guessed: Claude Code, then Codex, then Kiro, each checking its own casing of the event name, with Codex first when the input carries a `turn_id`. Claude Code and Codex share an input shape but answer a rewrite differently (Claude Code asks the user, Codex cannot apply it), so `turn_id`, which only Codex sends, decides; their other answers are identical.
+- Only decoding is retried: the handler runs once, and its output goes through the selected adapter's `respond`, so Kiro's exit 2, Antigravity's explicit allow and each agent's rewrite rule are the dispatcher's own. A native agent always gets that answer, the neutral one when the handler returns nothing or the event is not dispatched (a later Antigravity `PreInvocation`), as `execute_hook_inner` sends it; canonical output keeps `run`'s rule of writing nothing. A rewrite the agent cannot apply is dropped, as in dispatch, and reported on stderr, since a standalone binary has no log.
+- An error (an input or arguments that cannot be read, a handler `Err`) goes to stderr with exit 1, which Claude Code, Codex and Kiro report without blocking. When Copilot runs the binary it exits 0 instead, because Copilot denies the tool call on any non-zero exit. That is under `--agent copilot`, wherever it appears among the arguments, and whenever `COPILOT_CLI` is set, as Copilot does for the hooks it reads from `.claude/settings.json`. A plugin hook's exit 1 is likewise only a warning in dispatch, so a failing handler blocks no agent in either mode; a panic still exits non-zero.
+- `hook_main` leaves the standard handles unlocked while the handler runs, so a handler that writes to them from another thread (a `spawn_blocking` task logging to stderr) cannot deadlock against it.
+
+Symposium-only policy stays out of the shared adapters: the request that Claude Code rescan its skills on `SessionStart` is added by the dispatcher (`request_skill_rescan` in `src/hook.rs`), after the plugin hooks so none can drop it, and a standalone hook does not send it.
+
+`hook_main` neither installs nor registers anything: the user installs the binary and registers it in the agent's hook file, as [Writing a hook handler](../crate-authors/writing-a-hook-handler.md#run-it-without-symposium) describes.
 
 ## Alternatives considered
 

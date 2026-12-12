@@ -8,7 +8,7 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use symposium_sdk::hook::{HookHandler, SessionStartInput, SessionStartOutput, run};
+use symposium_sdk::hook::{HookHandler, SessionStartInput, SessionStartOutput, hook_main};
 
 struct InjectContext;
 
@@ -28,5 +28,5 @@ impl HookHandler for InjectContext {
 }
 
 fn main() -> ExitCode {
-    run(InjectContext)
+    hook_main(InjectContext)
 }

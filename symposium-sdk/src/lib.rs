@@ -6,9 +6,15 @@
 //!
 //! # Hooks
 //!
+//! [`hook::hook_main`] runs a handler both as a Symposium plugin hook and
+//! directly from an agent's own hook configuration: it reads Symposium's
+//! canonical events or the agent's native input (`--agent` / `--event`, or
+//! guessed from an input that names its event) and answers in the same format.
+//! [`hook::run`] reads canonical events only.
+//!
 //! ```no_run
 //! use std::process::ExitCode;
-//! use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, run};
+//! use symposium_sdk::hook::{HookHandler, PreToolUseInput, PreToolUseOutput, hook_main};
 //!
 //! struct MyHook;
 //!
@@ -22,7 +28,7 @@
 //! }
 //!
 //! fn main() -> ExitCode {
-//!     run(MyHook)
+//!     hook_main(MyHook)
 //! }
 //! ```
 //!
@@ -50,6 +56,7 @@ pub mod dir_walk;
 pub mod env;
 pub mod fs;
 pub mod hook;
+pub mod hook_schema;
 pub mod manifest;
 pub mod pm;
 pub mod predicate;
