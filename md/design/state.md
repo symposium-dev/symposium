@@ -17,7 +17,7 @@ file = "/Users/me/.claude.json"
 name = "demo"
 ```
 
-`file` is the path `Agent::mcp_config_path` returned when the entry was written. Removing MCP servers goes through this ledger only: an entry comes out of the file it was written to, and leaves the ledger once that succeeds (a failure keeps it, so the next run retries).
+`file` is the path `Agent::mcp_config_path` returned when the entry was written. Removing MCP servers goes through this ledger only: an entry comes out of the file it was written to, and leaves the ledger once that succeeds (a failure is named in a warning and keeps it: a later sync retries an entry that is still stale, such as one left at the other hook scope or for an agent no longer configured, but not one withdrawn by `use --remove` or `plugin try --remove`, since the next sync no longer knows its name was withdrawn; the warning names that server and file for the user to remove).
 
 The ledger exists because a server name is not proof of ownership. A user, or their team in a committed project file, may have their own server named like a plugin's, in an agent Symposium does not manage. Removing by name deleted those. Nothing can be marked inside the agent files instead: several agents reject unknown keys, and JSON has no comments.
 
