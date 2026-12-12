@@ -31,3 +31,28 @@ async fn creating_a_nested_workspace_invalidates_the_hook_workspace_cache() {
         Ok(())
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_dependency_added_to_the_manifest_is_discovered_before_the_lockfile_changes() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            let root = ctx.workspace_root.clone().unwrap();
+            let manifest = std::fs::read_to_string(root.join("Cargo.toml"))?;
+            let dependency = "crate-d = { path = \"crate-d\" }\n";
+            std::fs::write(root.join("Cargo.toml"), manifest.replace(dependency, ""))?;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.symposium(&["sync"]).await?;
+
+            std::fs::write(root.join("Cargo.toml"), &manifest)?;
+            let pending =
+                symposium::discovery::pending_candidates(&ctx.sym, &ctx.sym.workspace(&root)).await;
+            let names: Vec<&str> = pending.iter().map(|c| c.name()).collect();
+            assert_eq!(names, ["crate-d"]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}

@@ -297,12 +297,16 @@ pub async fn run(
 
         Commands::Sync => {
             let deps = sym.workspace(cwd);
-            // The consent prompt belongs to a human running `symposium
-            // sync`; it is inert unless `out` is interactive, and the
-            // hook-triggered auto-sync path calls `sync::sync` directly and
-            // never reaches here at all.
-            discovery::prompt_for_consent(sym, &deps, out).await?;
+            // The hook-triggered auto-sync calls `sync::sync` directly and
+            // never reaches here.
+            let interactive = out.is_interactive();
+            if interactive {
+                discovery::prompt_for_consent(sym, &deps, out).await?;
+            }
             sync::sync(sym, &deps, update).await?;
+            if !interactive {
+                discovery::report_pending_candidates(sym, &deps).await;
+            }
             Ok(())
         }
 

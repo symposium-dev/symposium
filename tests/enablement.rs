@@ -1541,6 +1541,145 @@ async fn approved_dependency_plugin_activates() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn sync_without_a_terminal_names_the_dependency_plugins_awaiting_consent() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let hint = "dependency plugins awaiting the user's consent: `crate-d` (1 skill group, \
+                        1 hook, 1 MCP server, 1 subcommand). They stay off until the user runs \
+                        `symposium sync` in a terminal, which asks about each one, or \
+                        `symposium use <name>`.";
+
+            let reported = with_report(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            let messages: Vec<&str> = reported
+                .iter()
+                .filter_map(|event| event["message"].as_str())
+                .collect();
+            assert!(messages.contains(&hint), "{messages:#?}");
+            assert!(ctx.sym.config.plugins.auto_enable.is_empty());
+            assert!(ctx.sym.config.plugins.disable.is_empty());
+
+            decide_crate_d(&mut ctx, true).await?;
+            let reported = with_report(async || {
+                ctx.symposium(&["sync"]).await.unwrap();
+            })
+            .await;
+            assert!(
+                !reported.iter().any(|event| event["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("dependency plugins awaiting"))),
+                "{reported:#?}"
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_sync_in_a_terminal_asks_about_a_dependency_added_by_hand() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let workspace_root = ctx.workspace_root.clone().unwrap();
+            let manifest_path = workspace_root.join("Cargo.toml");
+            let manifest = std::fs::read_to_string(&manifest_path)?;
+            std::fs::write(
+                &manifest_path,
+                manifest.replace("crate-d = { path = \"crate-d\" }\n", ""),
+            )?;
+            ctx.symposium(&["sync"]).await?;
+            std::fs::write(&manifest_path, &manifest)?;
+
+            let skill = workspace_root.join(".claude/skills/crate-d/skills/d-guidance/SKILL.md");
+            let mcp_servers = workspace_root.join(".mcp.json");
+            let piped = symposium_sync(&ctx).output()?;
+            let printed = String::from_utf8_lossy(&piped.stdout);
+            let errors = String::from_utf8_lossy(&piped.stderr);
+            assert!(piped.status.success(), "{printed}{errors}");
+            assert!(
+                printed.contains("dependency plugins awaiting the user's consent: `crate-d`"),
+                "{printed}{errors}"
+            );
+            let config = read_config(&ctx);
+            assert!(!config.contains("auto-enable"), "{config}");
+            assert!(!config.contains("disable"), "{config}");
+            assert!(!skill.exists());
+            let mcp = std::fs::read_to_string(&mcp_servers).unwrap_or_default();
+            assert!(!mcp.contains("d-server"), "{mcp}");
+
+            let mut terminal = terminal::Terminal::spawn(symposium_sync(&ctx));
+            terminal.wait_for("don't ask again");
+            let menu = terminal.screen();
+            assert!(
+                menu.contains(
+                    "Dependency `crate-d` provides 1 skill group, 1 hook, 1 MCP server, \
+                     1 subcommand. Enable it?:"
+                ),
+                "{menu}"
+            );
+            assert!(menu.contains("> Ask me later"), "{menu}");
+            assert!(menu.contains("  Enable"), "{menu}");
+            terminal.press("j\r");
+            let transcript = terminal.finish();
+            assert!(transcript.contains("> Enable"), "{transcript}");
+            assert!(transcript.contains("Enable it?: Enable"), "{transcript}");
+            assert!(
+                transcript.contains("enabled dependency plugins: crate-d"),
+                "{transcript}"
+            );
+
+            ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+            assert_eq!(ctx.sym.config.plugins.auto_enable, ["crate-d"]);
+            assert!(ctx.sym.config.plugins.disable.is_empty());
+            assert!(skill.is_file());
+            let mcp = std::fs::read_to_string(&mcp_servers)?;
+            assert!(mcp.contains("d-server"), "{mcp}");
+            assert_eq!(crate_d_status(&ctx).await?, StatusState::Active);
+            let deps = ctx.sym.workspace(&workspace_root);
+            assert!(pending_names(&ctx.sym, &deps).await.is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+fn symposium_sync(ctx: &TestContext) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_symposium"));
+    command
+        .arg("sync")
+        .current_dir(ctx.workspace_root.as_ref().unwrap())
+        .env("HOME", ctx.sym.home_dir())
+        .env("SYMPOSIUM_HOME", ctx.sym.config_dir());
+    for var in [
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "COPILOT_HOME",
+        "GOOSE_PATH_ROOT",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "SYMPOSIUM_CARGO",
+    ] {
+        command.env_remove(var);
+    }
+    command
+}
+
 /// Non-interactively, pending candidates surface as `SessionStart` context
 /// rather than a prompt — and the agent is told not to act on them itself.
 #[tokio::test]
@@ -1742,4 +1881,137 @@ async fn choosing_registry_plugin_does_not_enable_same_named_dependency() {
             "enabling the registry plugin also installed the unconsented dependency: {installed:?}");
         Ok(())
     }).await.unwrap();
+}
+
+#[cfg(unix)]
+mod terminal {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, JoinHandle};
+    use std::time::{Duration, Instant};
+
+    pub struct Terminal {
+        child: Child,
+        keyboard: std::fs::File,
+        screen: Arc<Mutex<Vec<u8>>>,
+        reader: JoinHandle<()>,
+        deadline: Instant,
+    }
+
+    impl Terminal {
+        pub fn spawn(mut command: Command) -> Terminal {
+            let (mut master, mut slave) = (0, 0);
+            let mut size = libc::winsize {
+                ws_row: 50,
+                ws_col: 500,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let opened = unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut size,
+                )
+            };
+            assert_eq!(opened, 0, "openpty: {}", std::io::Error::last_os_error());
+            let (master, slave) =
+                unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+            for fd in [&master, &slave] {
+                let set = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+                assert_eq!(set, 0, "fcntl: {}", std::io::Error::last_os_error());
+            }
+            command
+                .stdin(Stdio::from(slave.try_clone().unwrap()))
+                .stdout(Stdio::from(slave.try_clone().unwrap()))
+                .stderr(Stdio::from(slave));
+            let child = command.spawn().unwrap();
+            drop(command);
+
+            let keyboard = std::fs::File::from(master.try_clone().unwrap());
+            let mut display = std::fs::File::from(master);
+            let screen = Arc::new(Mutex::new(Vec::new()));
+            let shown = screen.clone();
+            let reader = thread::spawn(move || {
+                let mut buf = [0; 4096];
+                loop {
+                    match display.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => shown.lock().unwrap().extend_from_slice(&buf[..n]),
+                        Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                        Err(e) => {
+                            if e.raw_os_error() != Some(libc::EIO) {
+                                let failure = format!("\n[reading the terminal failed: {e}]");
+                                shown.lock().unwrap().extend_from_slice(failure.as_bytes());
+                            }
+                            break;
+                        }
+                    }
+                }
+            });
+            Terminal {
+                child,
+                keyboard,
+                screen,
+                reader,
+                deadline: Instant::now() + Duration::from_secs(60),
+            }
+        }
+
+        pub fn screen(&self) -> String {
+            String::from_utf8_lossy(&self.screen.lock().unwrap()).into_owned()
+        }
+
+        pub fn wait_for(&mut self, text: &str) {
+            self.poll(text, |t| t.screen().contains(text) || t.exited());
+            if !self.screen().contains(text) {
+                self.poll("the terminal to close", |t| t.reader.is_finished());
+                assert!(
+                    self.screen().contains(text),
+                    "exited without showing {text:?}:\n{}",
+                    self.screen()
+                );
+            }
+        }
+
+        pub fn press(&mut self, keys: &str) {
+            self.keyboard.write_all(keys.as_bytes()).unwrap();
+        }
+
+        pub fn finish(mut self) -> String {
+            self.poll("exit", Self::exited);
+            self.poll("the terminal to close", |t| t.reader.is_finished());
+            let status = self.child.wait().unwrap();
+            assert!(status.success(), "exited with {status}:\n{}", self.screen());
+            self.screen()
+        }
+
+        fn exited(&mut self) -> bool {
+            self.child.try_wait().unwrap().is_some()
+        }
+
+        fn poll(&mut self, what: &str, mut ready: impl FnMut(&mut Self) -> bool) {
+            while !ready(self) {
+                assert!(
+                    Instant::now() < self.deadline,
+                    "timed out waiting for {what}:\n{}",
+                    self.screen()
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    impl Drop for Terminal {
+        fn drop(&mut self) {
+            if !matches!(self.child.try_wait(), Ok(Some(_))) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
 }

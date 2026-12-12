@@ -93,3 +93,10 @@ with_fixture(TestMode::SimulationOnly, &["plugins0"], async |mut ctx| {
     Ok(())
 }).await.unwrap();
 ```
+
+### Interactive prompts
+
+`ctx.symposium` captures output, so it never reaches a prompt that needs a terminal (`Output::is_interactive`). To test one, run the binary under a pseudo-terminal, as the `terminal` module in `tests/enablement.rs` does. The binary reads its configuration from disk, not from `ctx.sym`, so isolate it the way `symposium_sync` in the same file does:
+
+- Point `HOME` at `ctx.sym.home_dir()` and `SYMPOSIUM_HOME` at `ctx.sym.config_dir()`, and remove `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `GOOSE_PATH_ROOT`, the `XDG_*` directories and `SYMPOSIUM_CARGO`: a sync updates every agent's user-level files, configured or not.
+- Make sure the config on disk says `auto-update = "off"` (set it on `ctx.sym.config` before `init`, which saves it) and turns the builtin registries off, as fixture configs do, or the binary checks crates.io and fetches registries on startup.
