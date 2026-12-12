@@ -415,6 +415,7 @@ async fn resolve_custom_predicate_entries(
     sym: &Symposium,
     registry: &plugins::PluginRegistry,
     update: UpdateLevel,
+    install_missing: bool,
 ) -> std::collections::HashMap<String, crate::predicate::ResolvedPredicateEntry> {
     use crate::predicate::ResolvedPredicateEntry;
 
@@ -431,7 +432,7 @@ async fn resolve_custom_predicate_entries(
             continue;
         };
 
-        let acquired =
+        let acquired = if install_missing {
             match crate::installation::acquire_installation(sym, install, None, None, update, None)
                 .await
             {
@@ -444,7 +445,20 @@ async fn resolve_custom_predicate_entries(
                     );
                     continue;
                 }
-            };
+            }
+        } else {
+            match crate::installation::present_installation(sym, install, None, None) {
+                Some(a) => a,
+                None => {
+                    tracing::info!(
+                        predicate = name,
+                        installation = &install.name,
+                        "custom predicate tool is not installed; `symposium sync` installs it"
+                    );
+                    continue;
+                }
+            }
+        };
 
         let runnable =
             match crate::installation::resolve_runnable(acquired, &format!("predicate `{name}`")) {
@@ -483,11 +497,29 @@ pub async fn sync(sym: &Symposium, ws: &Arc<Workspace>, update: UpdateLevel) -> 
     sync_disabling(sym, ws, update, &BTreeSet::new()).await
 }
 
+pub async fn auto_sync(
+    sym: &Symposium,
+    ws: &Arc<Workspace>,
+    update: UpdateLevel,
+) -> Result<Synced> {
+    sync_installing(sym, ws, update, &BTreeSet::new(), false).await
+}
+
 pub(crate) async fn sync_disabling(
     sym: &Symposium,
     ws: &Arc<Workspace>,
     update: UpdateLevel,
     withdrawn_mcp_servers: &BTreeSet<String>,
+) -> Result<Synced> {
+    sync_installing(sym, ws, update, withdrawn_mcp_servers, true).await
+}
+
+async fn sync_installing(
+    sym: &Symposium,
+    ws: &Arc<Workspace>,
+    update: UpdateLevel,
+    withdrawn_mcp_servers: &BTreeSet<String>,
+    install_predicate_tools: bool,
 ) -> Result<Synced> {
     ensure_config_readable(sym)?;
     let out = &Output::quiet();
@@ -515,7 +547,8 @@ pub(crate) async fn sync_disabling(
     );
 
     // Resolve custom predicate installations.
-    let custom_entries = resolve_custom_predicate_entries(sym, &registry, update).await;
+    let custom_entries =
+        resolve_custom_predicate_entries(sym, &registry, update, install_predicate_tools).await;
 
     // Resolve the workspace once and build the predicate context shared by
     // skill resolution and MCP-server filtering. Attach the on-disk cache so
@@ -974,7 +1007,7 @@ pub(crate) async fn sync_user_plugins(
     let registry = plugins::load_registry(sym).await;
     let pms = ws.pms();
     let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, here).await;
-    let custom_entries = resolve_custom_predicate_entries(sym, &registry, update).await;
+    let custom_entries = resolve_custom_predicate_entries(sym, &registry, update, true).await;
     let mut ctx =
         crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
             .with_used(&used)
