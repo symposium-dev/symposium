@@ -20,13 +20,13 @@ impl PackageManager for PublishedCrate {
         CARGO_PM
     }
 
-    fn canonical_name(&self, name: &str) -> String {
-        symposium_pm_cargo::sources::normalize_crate_name(name)
+    async fn canonical_name(&self, name: &str) -> Result<String> {
+        Ok(symposium_pm_cargo::sources::normalize_crate_name(name))
     }
 
     async fn search(&self, query: &str) -> Result<Vec<PluginInfo>> {
         Ok(
-            (self.canonical_name(query) == self.canonical_name(self.name))
+            (self.canonical_name(query).await? == self.canonical_name(self.name).await?)
                 .then(|| PluginInfo::from_id(PackageId::new(CARGO_PM, self.name, "1.2.3")))
                 .into_iter()
                 .collect(),
@@ -37,7 +37,8 @@ impl PackageManager for PublishedCrate {
         let known = match update {
             UpdateLevel::None => {
                 self.cached.load(Ordering::SeqCst)
-                    && self.canonical_name(&id.name) == self.canonical_name(self.name)
+                    && self.canonical_name(&id.name).await?
+                        == self.canonical_name(self.name).await?
             }
             _ => id.name == self.name,
         };
@@ -99,7 +100,7 @@ async fn a_revoked_crate_outside_the_workspace_is_refused_by_any_spelling() {
     .unwrap();
 
     for typed in ["widget_lib", "widget-lib"] {
-        let err = use_in(&mut sym, &workspace, typed, true, UpdateLevel::None)
+        let err = use_in(&mut sym, &workspace, typed, None, true, UpdateLevel::None)
             .await
             .expect_err("a revoked crate cannot be enabled");
 
@@ -113,24 +114,24 @@ async fn use_records_the_name_a_crate_is_published_as() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut sym, workspace) = outside_a_workspace(tmp.path());
 
-    use_in(&mut sym, &workspace, "widget_lib", true, UpdateLevel::None)
-        .await
-        .unwrap();
+    use_in(
+        &mut sym,
+        &workspace,
+        "widget_lib",
+        None,
+        true,
+        UpdateLevel::None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         sym.config.plugins.used,
-        [UseEntry::Global("widget-lib".to_string())]
+        [UseEntry::global(PluginRef::new("cargo", "widget-lib"))]
     );
-    let enabled = crate::discovery::enabled_dependencies(
-        &sym,
-        workspace.pms(),
-        &[],
-        &[],
-        tmp.path(),
-        UpdateLevel::None,
-    )
-    .await;
-    assert_eq!(enabled, [PackageId::any_version(CARGO_PM, "widget-lib")]);
+    let names = Names::new(&[], &[], workspace.pms());
+    let used = crate::discovery::used(&sym, tmp.path(), &names).await;
+    assert_eq!(used.plugins, [PluginRef::new("cargo", "widget-lib")]);
 }
 
 struct CachedCrates(PathBuf);
@@ -200,9 +201,16 @@ async fn a_revoked_crate_loses_its_mcp_servers_outside_a_workspace() {
     let registered =
         || std::fs::read_to_string(tmp.path().join(".claude.json")).unwrap_or_default();
 
-    use_in(&mut sym, &workspace, "revoked-kit", true, UpdateLevel::None)
-        .await
-        .unwrap();
+    use_in(
+        &mut sym,
+        &workspace,
+        "revoked-kit",
+        None,
+        true,
+        UpdateLevel::None,
+    )
+    .await
+    .unwrap();
     assert!(
         registered().contains("revoked-kit-server"),
         "{}",
@@ -215,9 +223,16 @@ async fn a_revoked_crate_loses_its_mcp_servers_outside_a_workspace() {
         "format = 1\n[[revoked]]\nversions = \"*\"\nreason = \"remote-exec\"\n",
     )
     .unwrap();
-    use_in(&mut sym, &workspace, "other-kit", true, UpdateLevel::None)
-        .await
-        .unwrap();
+    use_in(
+        &mut sym,
+        &workspace,
+        "other-kit",
+        None,
+        true,
+        UpdateLevel::None,
+    )
+    .await
+    .unwrap();
 
     let registered = registered();
     assert!(registered.contains("other-kit-server"), "{registered}");

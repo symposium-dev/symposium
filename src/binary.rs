@@ -75,7 +75,8 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
             name,
             global,
             remove,
-        }) => tracing::info!(%name, global, remove, "symposium use"),
+            pm,
+        }) => tracing::info!(%name, global, remove, ?pm, "symposium use"),
         Some(Commands::Status) => tracing::info!("symposium status"),
         Some(Commands::Plugin { command }) => {
             tracing::info!(subcommand = ?command, "symposium plugin");

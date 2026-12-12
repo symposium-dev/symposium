@@ -60,6 +60,8 @@ pub struct McpRegistration {
     pub agent: String,
     pub file: PathBuf,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<crate::pm::PackageId>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,13 +179,23 @@ pub fn mcp_registrations(config_dir: &Path) -> Vec<McpRegistration> {
 
 pub fn record_mcp_registrations(config_dir: &Path, registrations: Vec<McpRegistration>) {
     let mut state = load(config_dir).unwrap_or_default();
-    let before = state.mcp_servers.len();
+    let mut changed = false;
     for registration in registrations {
-        if !state.mcp_servers.contains(&registration) {
+        if let Some(previous) = state.mcp_servers.iter_mut().find(|previous| {
+            previous.agent == registration.agent
+                && previous.file == registration.file
+                && previous.name == registration.name
+        }) {
+            if *previous != registration {
+                *previous = registration;
+                changed = true;
+            }
+        } else {
             state.mcp_servers.push(registration);
+            changed = true;
         }
     }
-    if state.mcp_servers.len() != before {
+    if changed {
         save(config_dir, &state);
     }
 }
@@ -271,6 +283,7 @@ mod tests {
             agent: "claude".into(),
             file: dir.path().join("mcp.json"),
             name: "test".into(),
+            owner: None,
         };
         let mut state = super::load(dir.path()).unwrap();
         state.mcp_servers.push(registration.clone());
@@ -372,11 +385,13 @@ mod tests {
                 agent: "claude".to_string(),
                 file: PathBuf::from("/home/me/.claude.json"),
                 name: "demo".to_string(),
+                owner: None,
             },
             McpRegistration {
                 agent: "codex".to_string(),
                 file: PathBuf::from("/home/me/.codex/config.toml"),
                 name: "other".to_string(),
+                owner: None,
             },
         ];
         let state = State {
