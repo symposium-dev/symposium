@@ -26,7 +26,7 @@ Symposium registers one handler per event with each agent, under the agent's own
 | Goose | not delivered | not delivered | not delivered | not delivered | not delivered |
 | OpenCode | not delivered | not delivered | not delivered | not delivered | not delivered |
 
-Goose and OpenCode have no shell hooks, so no plugin hook ever runs there; they receive skills and MCP servers only. A hook for an event an agent does not deliver simply never fires on that agent. Agents also differ in what they do with a hook's output; for example, Antigravity shows a `PreToolUse` hook's output only when the hook blocks the call. Each agent's page under [Supported agents](./supported-agents.md) has the details.
+Symposium registers no hooks for Goose or OpenCode, so no plugin hook ever runs there; they receive skills and MCP servers only. A hook for an event an agent does not deliver simply never fires on that agent. Agents also differ in what they do with a hook's output; for example, Antigravity shows a `PreToolUse` hook's output only when the hook blocks the call. Each agent's page under [Supported agents](./supported-agents.md) has the details.
 
 ## Input schemas
 

@@ -54,7 +54,7 @@ Always call `.validate()` before passing widgets to the runtime.
 
 Run `validate` first, then try the plugin in a project.
 
-Prerequisite: the CLI from the `symposium` crate (`cargo binstall symposium` or `cargo install symposium`), set up for the user's agent with `symposium init --add-agent <agent>` (`claude`, `codex`, `copilot`, `kiro`, `antigravity`, `opencode`, or `goose`; repeat the flag for several). With no agent configured, `symposium use` installs nothing. Without `--add-agent`, `init` asks interactively, which needs a terminal. `init` writes the user's Symposium configuration and their agents' hook settings, so ask the user before running it.
+Prerequisite: the CLI from the `symposium` crate (`cargo binstall symposium` or `cargo install symposium`), set up for the user's agent with `symposium init --add-agent <agent>` (`claude`, `codex`, `copilot`, `kiro`, `antigravity`, `opencode`, or `goose`; repeat the flag for several). With no agent configured, `symposium use` installs nothing. Without `--add-agent`, `init` asks which agents to set up; with no terminal to ask on (an agent's shell tool usually has none), a first run sets up every agent installed on the machine, or fails when it finds none. `init` writes the user's Symposium configuration and their agents' hook settings, so ask the user before running it.
 
 In a scratch project that depends on the crate by path:
 
@@ -65,12 +65,12 @@ symposium use widgetlib
 symposium status
 ```
 
-`symposium status` should list `widgetlib` with `[plugins] use` as the reason, and its skills appear in each configured agent's skills directory in the project (`.claude/skills/` for Claude Code, `.kiro/skills/` for Kiro, `.agents/skills/` for the others), next to any skills other plugins install. A path dependency reads the source tree, so check what you will publish separately with `cargo package --list --allow-dirty` in the crate. When you have finished testing, including anything from parts 3 and 4, remove the test enablement with `symposium use widgetlib --remove`.
+`symposium use` prints each skill or plugin directory it installs, and `symposium status` should list `widgetlib` with `[plugins] use` as the reason. In the project, Kiro gets the skills in `.kiro/skills/`, OpenCode in `.opencode/skills/`, and Codex, Copilot, Antigravity and Goose in `.agents/skills/`. Claude Code gets one plugin directory in `.claude/skills/`, the one `symposium use` printed, and invokes its skills as `/<plugin>:<skill>`; it loads project plugins only when started at the workspace root, in a folder the user trusts. A path dependency reads the source tree, so check what you will publish separately with `cargo package --list --allow-dirty` in the crate. When you have finished testing, including anything from parts 3 and 4, remove the test enablement with `symposium use widgetlib --remove`.
 
 ### 1.4 Common failure modes
 
-- Errors are not printed, even with `--verbose`: a mistake in the crate's `Symposium.toml`, `[package.metadata.symposium]`, or `SKILL.md` files skips the broken file, or the whole plugin, and the error goes to the newest log in `~/.symposium/logs/`. Read it whenever a skill, hook, MCP server, or subcommand is missing, or run `symposium plugin validate .` in the crate, which prints those errors (1.3).
-- Every frontmatter value must be a string: lists, maps (including the agentskills.io `metadata` map), numbers, booleans, and empty values are rejected, so quote values such as `version: "1.0"`. Double-quote a value that starts with anything other than a letter or digit (a backtick, `*`, `[`, a quote; for example `depends-on: "*"`) or that contains `: ` or ` #`. Unquoted, YAML rejects most of these, and treats everything after ` #` as a comment, silently shortening the value.
+- A mistake in the crate's `Symposium.toml` or `[package.metadata.symposium]` is not printed, even with `--verbose`: the broken part, or the whole plugin, is skipped and the error goes to the newest log in `~/.symposium/logs/`. A `SKILL.md` that fails to load is skipped with a warning naming the file. Read the log whenever a skill, hook, MCP server, or subcommand is missing, or run `symposium plugin validate .` in the crate, which prints those errors (1.3).
+- `name`, `description`, `depends-on` and `predicates` must be strings: lists, maps, numbers, booleans, and empty values are rejected. Double-quote a value that starts with anything other than a letter or digit (a backtick, `*`, `[`, a quote; for example `depends-on: "*"`) or that contains `: ` or ` #`. Unquoted, YAML rejects most of these, and treats everything after ` #` as a comment, silently shortening the value. Other fields, such as `license` or the agentskills.io `metadata` map, take any YAML value and are installed unchanged, except `crates`, which is rejected: use `depends-on`.
 - Installed skills are copies: after changing the crate, run `symposium sync` again (a skill synced less than 5 seconds earlier is not copied again).
 - A file that `cargo package --list` does not show is not published, even though the path dependency found it; if `Cargo.toml` has an `include` list, add `skills/` (and `Symposium.toml`) to it.
 - A manifest must be named exactly `Symposium.toml`. On a case-sensitive filesystem (the usual case on Linux), another spelling such as `SYMPOSIUM.toml` is not read, so a misspelled file can work on macOS and still be skipped for users on Linux.
@@ -155,10 +155,11 @@ matcher = "^(Bash|bash|run_command|execute_bash)$"
 command = "widgetlib-hooks"
 ```
 
-- Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `Stop`. Symposium delivers `Stop` only on Claude Code and Antigravity, and Goose and OpenCode run no shell hooks at all (they still get skills and MCP servers).
+- Events: `PreToolUse`, `PostToolUse`, `UserPromptSubmit`, `SessionStart`, `Stop`. Symposium delivers `Stop` only on Claude Code, Codex and Antigravity, and registers no hooks for Goose or OpenCode, so plugin hooks never run there (they still get skills and MCP servers).
 - `matcher` is an unanchored regex over the tool name, so anchor it with `^...$`. Agents name tools differently: the shell is `Bash` in Claude Code and Codex, `bash` in Copilot, `run_command` in Antigravity (its input uses `CommandLine` instead of `command`), and `execute_bash` in Kiro. Tool names reach the handler exactly as the agent sent them, and tool inputs keep the agent's own argument names.
 - A hook has no `depends-on` field; gate it with `predicates = ["depends-on(serde)"]`.
 - The handler reads one JSON event on stdin and writes its answer to stdout in Symposium's canonical format, which Symposium converts to and from each agent's format. Setting `format = "claude"` (or another agent) instead makes the hook fire only on that agent, with that agent's native JSON.
+- A hook may run for 5 seconds, and all plugin hooks of one event for 8 seconds together; a hook still running then is killed, with the commands it started, and its output is ignored: it does not block the call.
 
 Writing the handler in Rust with the SDK (a separate crate keeps the SDK out of your library's dependencies):
 
@@ -197,7 +198,7 @@ fn main() -> ExitCode {
 ```
 
 - Override only the events you need: `pre_tool_use`, `post_tool_use`, `user_prompt_submit`, `session_start`, `stop`.
-- `PreToolUseOutput::context(text)` adds text to the agent's context, `PreToolUseOutput::deny(reason)` blocks the call, and `PreToolUseOutput::with_updated_input(value)` replaces the tool input. The other events return `context(text)` or `default()`. Agents differ in what they do with the output: Antigravity shows `PreToolUse` output only when the call is denied and nothing from `PostToolUse`, and no agent treats context returned on `Stop` as plain context (see the hook events reference).
+- `PreToolUseOutput::context(text)` adds text to the agent's context, `PreToolUseOutput::deny(reason)` blocks the call, and `PreToolUseOutput::with_updated_input(value)` asks to replace the tool input: Copilot and Antigravity apply it, Claude Code has the user confirm the rewritten call (and blocks it in a headless run), and Codex and Kiro run the original call. The other events return `context(text)` or `default()`. Agents differ in what they do with the output: Antigravity shows `PreToolUse` output only when the call is denied and nothing from `PostToolUse`, and no agent treats context returned on `Stop` as plain context (see the hook events reference).
 - Unit-test the binary by piping canonical JSON into it:
 
 ```bash
@@ -222,7 +223,7 @@ env = []
 
 - `command` is written into each agent's MCP configuration as is: an absolute path, or a program on the user's `PATH`. Symposium does not install MCP servers (they don't use `[[installations]]`), so tell users how to install yours, for example in your README.
 - `args` and `env` are required, even when empty. `env` entries are `{ name = "...", value = "..." }`.
-- A remote server sets `type = "http"` (or `"sse"`), `url`, and `headers = []` instead of `command`, `args`, and `env`.
+- A remote server sets `type = "http"` (or `"sse"`), `url`, and `headers = []` instead of `command`, `args`, and `env`. Codex CLI and Goose skip an `sse` server (they have no SSE transport), and Codex CLI does not pass `headers`.
 - Servers are registered at the scope set by the user's `hook-scope` setting: the user-level configuration by default, or the project with `hook-scope = "project"` (agents without a project-level MCP file always use the user level).
 
 Reference: https://symposium.dev/reference/plugin-definition.html#mcp_servers
