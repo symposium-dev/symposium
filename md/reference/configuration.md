@@ -163,7 +163,7 @@ Trust follows whoever supplies the *content*, not the package the content is abo
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `auto-enable` | array of strings | `[]` | Dependency names whose embedded plugins load without being asked about. `"*"` pre-consents to every dependency. |
-| `use` | array | `[]` | Plugins enabled deliberately. Each entry is either a plain name (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or `{ name = "...", workspace = "/path" }` (enabled only while working in that workspace root). |
+| `use` | array | `[]` | Plugins enabled deliberately. Each entry is either a plain name (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or scoped to one workspace: `{ name = "...", repository = "/path/.git", path = "sub/dir" }` in a git repository (enabled in the workspace at `path` of every worktree of the repository whose shared git directory is `repository`; `path` is left out for the checkout root), or `{ name = "...", workspace = "/path" }` outside one (enabled while working in that workspace root, and in the same workspace of its other worktrees once it is in a git repository). |
 | `disable` | array of strings | `[]` | Names that must never be enabled. Takes precedence over `auto-enable`, including over `"*"`. A crate that is both disabled and [revoked](./audits.md#revocations) counts as declined. |
 
 Each name is matched by the package manager its package comes from: a crate name the way cargo matches it, hyphen/underscore-insensitively (`widget-lib` and `widget_lib` are the same entry), and a registry plugin's name exactly. A `use` name that names both a registry plugin and a crate (a dependency or one on crates.io) means the registry plugin only, so it does not also consent to that crate's embedded plugin, and a `use` name no package manager has enables nothing.
@@ -172,7 +172,7 @@ Each name is matched by the package manager its package comes from: a crate name
 [plugins]
 auto-enable = ["widget-lib"]
 disable = ["noisy-crate"]
-use = ["standalone-plugin", { name = "team-tools", workspace = "/home/me/work/service" }]
+use = ["standalone-plugin", { name = "team-tools", repository = "/home/me/work/service/.git" }]
 ```
 
 `use` is what wakes a dormant plugin, and it also enables a plugin whether or not any dependency references it. `auto-enable` is narrower: it is consent for what a dependency you already have carries with it.

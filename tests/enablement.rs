@@ -139,7 +139,7 @@ async fn use_records_workspace_entry_and_installs() {
             let config = read_config(&ctx);
             assert!(config.contains("crate-a"), "entry recorded: {config}");
             assert!(
-                config.contains("workspace"),
+                config.contains("workspace") || config.contains("repository"),
                 "entry is workspace-scoped: {config}"
             );
 
@@ -151,6 +151,96 @@ async fn use_records_workspace_entry_and_installs() {
                 read_config(&ctx),
                 "another spelling must not duplicate"
             );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn git(dir: &Path, args: &[&str]) -> anyhow::Result<()> {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
+        .output()?;
+    anyhow::ensure!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn use_applies_in_every_worktree_of_the_repository() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            let main = ctx.workspace_root.clone().unwrap();
+            let siblings = tempfile::tempdir()?;
+            let task = siblings.path().join("task");
+            let old = siblings.path().join("old");
+            std::fs::write(main.join(".gitignore"), "dot-symposium/\nCargo.lock\n")?;
+            git(&main, &["init", "--quiet", "--initial-branch=main"])?;
+            git(&main, &["add", "."])?;
+            git(&main, &["commit", "--quiet", "-m", "initial"])?;
+            for (branch, dir) in [("task", &task), ("old", &old)] {
+                let dir = dir.to_str().unwrap();
+                git(&main, &["worktree", "add", "--quiet", "-b", branch, dir])?;
+            }
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+
+            ctx.sym.config.plugins.used.push(UseEntry::Workspace {
+                name: "crate-a".into(),
+                workspace: old.clone(),
+            });
+            ctx.sym.save_config()?;
+            ctx.workspace_root = Some(task.clone());
+            ctx.symposium(&["use", "crate-a"]).await?;
+            let config = read_config(&ctx);
+            assert!(config.contains("repository"), "{config}");
+            assert!(!config.contains(old.to_str().unwrap()), "{config}");
+
+            git(
+                &main,
+                &["worktree", "remove", "--force", old.to_str().unwrap()],
+            )?;
+            ctx.workspace_root = Some(main.clone());
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&main.join(".agents/skills"), "a-guidance");
+
+            ctx.workspace_root = Some(task.clone());
+            ctx.symposium(&["use", "--remove", "crate-a"]).await?;
+            assert!(find_installed_skills(&task.join(".agents/skills"), "a-guidance").is_empty());
+            ctx.workspace_root = Some(main.clone());
+            ctx.symposium(&["sync"]).await?;
+            assert!(find_installed_skills(&main.join(".agents/skills"), "a-guidance").is_empty());
+
+            ctx.workspace_root = Some(task.clone());
+            ctx.symposium(&["use", "crate-a"]).await?;
+            git(
+                &main,
+                &["worktree", "remove", "--force", task.to_str().unwrap()],
+            )?;
+            ctx.workspace_root = Some(main.clone());
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&main.join(".agents/skills"), "a-guidance");
             Ok(())
         },
     )
