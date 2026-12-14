@@ -580,6 +580,8 @@ headers = []
 | `depends-on` | string or array | no | Which crates this server applies to. ANDed with the plugin's gate. |
 | `predicates` | array of strings | no | Predicates that must all hold for the server to register. See [Predicates](./predicates.md). |
 
+Codex CLI's configuration has no field for headers, so they are not registered there, and a server that needs them may fail to authenticate; `symposium sync` says so.
+
 ### SSE
 
 ```toml
@@ -599,6 +601,8 @@ headers = []
 | `depends-on` | string or array | no | Which crates this server applies to. ANDed with the plugin's gate. |
 | `predicates` | array of strings | no | Predicates that must all hold for the server to register. See [Predicates](./predicates.md). |
 
+Codex CLI and Goose have no SSE transport, so an SSE server is not registered for them; `symposium sync` says so.
+
 ### How registration works
 
 During `symposium sync`, each MCP server entry is written into each configured agent's config file in the format that agent expects. Registration is idempotent: existing entries with correct values are left untouched, stale entries are updated in place.
@@ -608,7 +612,7 @@ When a user runs `symposium sync` (or the hook triggers it automatically), Sympo
 1. Collects `[[mcp_servers]]` entries from all enabled plugins.
 2. Writes each server into the agent's MCP configuration file.
 
-All supported agents have MCP server configuration. Symposium handles the format differences — you declare the server once and it works across agents.
+All supported agents have MCP server configuration. Symposium handles the format differences: you declare the server once, and each agent gets it in its own format, apart from the limits under [HTTP](#http) and [SSE](#sse).
 
 | Agent | Config location (project scope) | Key |
 |-------|----------------|-----|
