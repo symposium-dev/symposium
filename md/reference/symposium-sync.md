@@ -91,6 +91,16 @@ An audit is information for your decision, not a decision: an audited plugin
 is asked about like any other, and the answers record the same thing. A
 [revoked](./audits.md#revocations) plugin is never asked about.
 
+Without a terminal (piped output, CI, or an agent's shell tool), `symposium
+sync` asks nothing and records nothing. After syncing it names the candidates
+still awaiting consent, each with what it provides and its audit answer, and
+how you decide. It speaks of "the user" so an agent that ran it leaves the
+decision to you:
+
+```text
+dependency plugins awaiting the user's consent: `widget-lib` (1 skill group, 1 hook; not audited). They stay off until the user runs `symposium sync` in a terminal, which asks about each one, or `symposium use <name>`.
+```
+
 The prompt only runs in a real terminal session. The automatic sync below —
 and anything else an agent triggers — never prompts. Instead, your agent is told
 so it can point you here: pending candidates are named when a session starts,
