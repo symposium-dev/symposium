@@ -37,7 +37,7 @@
 //! [`Workspace::dep_ids`]: crate::pm::Workspace::dep_ids
 //! [`PackageManager::active_plugins`]: crate::pm::PackageManager::active_plugins
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use crate::pm::Workspace;
@@ -48,7 +48,7 @@ use symposium_install::UpdateLevel;
 use crate::audits::{Answer, AuditIndex, Revocation, Verdict};
 use crate::config::Symposium;
 use crate::output::Output;
-use crate::plugins::Plugin;
+use crate::plugins::{Plugin, PluginRegistry};
 use crate::pm::{PackageId, PmRegistry};
 use crate::predicate::PredicateContext;
 use crate::report::ReportEvent;
@@ -67,12 +67,13 @@ pub enum Enablement {
     Revoked(Revocation),
     /// Nobody has decided yet — this is what a consent prompt would ask about.
     Candidate,
+    Chained(String),
 }
 
 impl Enablement {
     /// Does this decision let the plugin run?
     pub fn is_enabled(&self) -> bool {
-        matches!(self, Self::Used | Self::AutoEnabled)
+        matches!(self, Self::Used | Self::AutoEnabled | Self::Chained(_))
     }
 }
 
@@ -137,20 +138,29 @@ impl Discovery {
 /// cache-only — for a workspace dependency, into the source `cargo metadata`
 /// already extracted (no probe, no network) — so every dependency-embedded
 /// plugin is discoverable, registry crates included.
-pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin]) -> Discovery {
+pub async fn discover(
+    sym: &Symposium,
+    ws: &Arc<Workspace>,
+    registry: &PluginRegistry,
+) -> Discovery {
     let Some(workspace_root) = ws.root().await.map(Path::to_path_buf) else {
         return Discovery::default();
     };
     let pms = ws.pms();
     let audits = AuditIndex::configured(sym);
     let dep_ids = ws.dep_ids().await;
-    let used: HashSet<PackageId> =
-        resolve_used(sym, pms, registry, &workspace_root, UpdateLevel::None)
-            .await
-            .into_iter()
-            .map(|(_, id)| id)
-            .collect();
-    let chained = chained_by_trust_roots(sym, ws, registry, &workspace_root).await;
+    let used: HashSet<PackageId> = resolve_used(
+        sym,
+        pms,
+        &registry.plugins,
+        &workspace_root,
+        UpdateLevel::None,
+    )
+    .await
+    .into_iter()
+    .map(|(_, id)| id)
+    .collect();
+    let chained = chained_dependencies(sym, ws, registry, &workspace_root).await;
 
     let mut discovery = Discovery::default();
     // Untrusted instances are ecosystem transports: their `active_plugins`
@@ -173,11 +183,7 @@ pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin])
                 Answer::Revoked(revocation) => (Some(revocation), None),
                 Answer::Verdict(verdict) => (None, audits.is_read().then_some(verdict)),
             };
-            let Some(enablement) =
-                decide(sym, pms, revocation, &used, &chained, &plugin.canonical).await
-            else {
-                continue;
-            };
+            let enablement = decide(sym, pms, revocation, &used, &chained, &plugin.canonical).await;
             let discovered = DiscoveredPlugin {
                 registry: inst.name.clone(),
                 format: plugin.format(),
@@ -188,7 +194,7 @@ pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin])
                 audit,
             };
             match discovered.enablement {
-                Enablement::Used => discovery.active.push(discovered),
+                Enablement::Used | Enablement::Chained(_) => discovery.active.push(discovered),
                 Enablement::AutoEnabled => discovery.auto_enabled.push(discovered),
                 Enablement::Declined => discovery.declined.push(discovered),
                 Enablement::Revoked(_) => discovery.revoked.push(discovered),
@@ -199,25 +205,46 @@ pub async fn discover(sym: &Symposium, ws: &Arc<Workspace>, registry: &[Plugin])
     discovery
 }
 
-async fn chained_by_trust_roots(
+async fn chained_dependencies(
     sym: &Symposium,
     ws: &Workspace,
-    registry: &[Plugin],
+    registry: &PluginRegistry,
     workspace_root: &Path,
-) -> HashSet<PackageId> {
+) -> HashMap<PackageId, String> {
     let pms = ws.pms();
-    let woken = used_plugins(sym, pms, registry, workspace_root).await;
-    let mut ctx = PredicateContext::new(ws.dep_ids().await)
+    let woken = used_plugins(sym, pms, &registry.plugins, workspace_root).await;
+    let custom =
+        crate::sync::resolve_custom_predicate_entries(sym, registry, UpdateLevel::None).await;
+    let cache =
+        crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), workspace_root);
+    let mut ctx = PredicateContext::with_custom_predicates(ws.dep_ids().await, custom)
         .with_used(&woken)
-        .with_cwd(ws.start());
-    let mut chained = HashSet::new();
-    for plugin in registry {
-        if !plugin.applies(&mut ctx) {
-            continue;
+        .with_cwd(ws.start())
+        .with_disk_cache(&cache);
+    let active = crate::plugins::active_plugins(
+        sym,
+        registry,
+        pms,
+        Some(workspace_root),
+        &mut ctx,
+        UpdateLevel::None,
+    )
+    .await;
+    let mut loaded = HashSet::new();
+    for plugin in &active {
+        if let Ok(identity) = pms.identity(&plugin.canonical).await {
+            loaded.insert(identity);
         }
+    }
+    let mut chained = HashMap::new();
+    for plugin in &active {
         for id in crate::plugins::chained_references(plugin, &mut ctx) {
-            if let Ok(identity) = pms.identity(&id).await {
-                chained.insert(identity);
+            if let Ok(identity) = pms.identity(&id).await
+                && loaded.contains(&identity)
+            {
+                chained
+                    .entry(identity)
+                    .or_insert_with(|| plugin.manifest.name.clone());
             }
         }
     }
@@ -334,7 +361,7 @@ pub async fn used_plugins(
 pub async fn discover_for(sym: &Symposium, ws: &Arc<Workspace>) -> Discovery {
     let workspace = ws.info().await.cloned();
     let registry = crate::plugins::load_registry_with_workspace(sym, workspace.as_ref()).await;
-    discover(sym, ws, &registry.plugins).await
+    discover(sym, ws, &registry).await
 }
 
 /// The discovered offers still awaiting consent, one per name, sorted by
@@ -527,9 +554,9 @@ async fn decide(
     pms: &PmRegistry,
     revocation: Option<Revocation>,
     used: &HashSet<PackageId>,
-    chained: &HashSet<PackageId>,
+    chained: &HashMap<PackageId, String>,
     id: &PackageId,
-) -> Option<Enablement> {
+) -> Enablement {
     let plugins = &sym.config.plugins;
     // `disable` is tested first because it is the last word: every other
     // entry says a plugin *may* run, and this is the only one that says it
@@ -537,20 +564,20 @@ async fn decide(
     // disabled plugin as `Used` here would report it active while it stays
     // off.
     let Ok(identity) = pms.identity(id).await else {
-        return Some(Enablement::Declined);
+        return Enablement::Declined;
     };
     if plugins.is_disabled(pms, id).await {
-        Some(Enablement::Declined)
+        Enablement::Declined
     } else if let Some(revocation) = revocation {
-        Some(Enablement::Revoked(revocation))
+        Enablement::Revoked(revocation)
     } else if used.contains(&identity) {
-        Some(Enablement::Used)
+        Enablement::Used
     } else if plugins.is_auto_enabled(pms, id).await {
-        Some(Enablement::AutoEnabled)
-    } else if chained.contains(&identity) {
-        None
+        Enablement::AutoEnabled
+    } else if let Some(by) = chained.get(&identity) {
+        Enablement::Chained(by.clone())
     } else {
-        Some(Enablement::Candidate)
+        Enablement::Candidate
     }
 }
 
@@ -606,7 +633,7 @@ mod tests {
         let ws = workspace(tmp.path());
         let sym = sym_with(tmp.path(), "");
 
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         assert!(found.active.is_empty());
         assert!(found.auto_enabled.is_empty());
         let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
@@ -626,7 +653,7 @@ mod tests {
             "#},
         );
 
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         assert!(found.candidates.is_empty());
         let names: Vec<&str> = found.auto_enabled.iter().map(|c| c.name()).collect();
         assert_eq!(names, vec!["widget-lib"]);
@@ -671,7 +698,12 @@ mod tests {
             "[plugins]\nuse = [\"widget-lib\"]",
             "[plugins]\nauto-enable = [\"widget-lib\"]",
         ] {
-            let found = discover(&sym_with_audits(tmp.path(), config, revoke), &ws, &[]).await;
+            let found = discover(
+                &sym_with_audits(tmp.path(), config, revoke),
+                &ws,
+                &PluginRegistry::default(),
+            )
+            .await;
             assert!(found.candidates.is_empty(), "{config}");
             assert_eq!(found.enabled().count(), 0, "{config}");
             assert_eq!(found.revoked.len(), 1, "{config}");
@@ -685,7 +717,7 @@ mod tests {
             "[plugins]\nuse = [\"widget-lib\"]\ndisable = [\"widget-lib\"]",
             revoke,
         );
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         assert!(found.revoked.is_empty());
         assert_eq!(found.declined.len(), 1);
         // Declined, and still revoked: no verdict to show in its place.
@@ -704,7 +736,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let ws = workspace(tmp.path());
         let sym = sym_with_audits(tmp.path(), "", &widget_audited(tmp.path()));
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
         assert_eq!(names, vec!["widget-lib"]);
         assert_eq!(found.candidates[0].audit, Some(Verdict::Audited));
@@ -792,7 +824,7 @@ mod tests {
                 use = ["widget-lib"]
             "#},
         );
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         assert_eq!(found.active.len(), 1);
         assert_eq!(found.active[0].enablement, Enablement::Used);
 
@@ -804,7 +836,7 @@ mod tests {
                 disable = ["widget-lib"]
             "#},
         );
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         assert!(found.auto_enabled.is_empty());
         assert_eq!(found.declined.len(), 1);
     }
@@ -829,14 +861,21 @@ mod tests {
         std::fs::write(entry.join("Symposium.toml"), "name = \"widget-lib\"\n").unwrap();
         let registry = crate::plugins::load_registry(&sym).await;
 
-        let found = discover(&sym, &ws, &registry.plugins).await;
+        let found = discover(&sym, &ws, &registry).await;
         assert!(found.active.is_empty());
         assert_eq!(found.candidates.len(), 1);
     }
 
-    async fn discover_with_registry_entry(config: &str, entry: &str) -> Discovery {
+    async fn discover_with_registry_entry(
+        config: &str,
+        entry: &str,
+        serde_manifest: Option<&str>,
+    ) -> Discovery {
         let tmp = tempfile::tempdir().unwrap();
         let ws = workspace(tmp.path());
+        if let Some(manifest) = serde_manifest {
+            std::fs::write(tmp.path().join("serde-src/Symposium.toml"), manifest).unwrap();
+        }
         let sym = sym_with(
             tmp.path(),
             &format!("{config}\n[[registry]]\nname = \"reg\"\npath = \"reg\"\n"),
@@ -844,12 +883,23 @@ mod tests {
         let dir = tmp.path().join("config/reg/widget-recs");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Symposium.toml"), entry).unwrap();
+        std::fs::write(dir.join("ready.sh"), "exit 0\n").unwrap();
         let registry = crate::plugins::load_registry(&sym).await;
-        discover(&sym, &ws, &registry.plugins).await
+        discover(&sym, &ws, &registry).await
+    }
+
+    fn chained(found: &Discovery) -> Vec<(&str, &Enablement)> {
+        let mut active: Vec<_> = found
+            .active
+            .iter()
+            .map(|c| (c.name(), &c.enablement))
+            .collect();
+        active.sort_by_key(|(name, _)| *name);
+        active
     }
 
     #[tokio::test]
-    async fn a_dependency_a_registry_plugin_chains_is_not_a_candidate() {
+    async fn a_dependency_a_registry_plugin_chains_is_active_through_it() {
         let chains = indoc! {r#"
             name = "widget-recs"
             depends-on = ["widget-lib"]
@@ -857,13 +907,16 @@ mod tests {
             [[plugins]]
             source.cargo = "widget_lib"
         "#};
+        let found = discover_with_registry_entry("", chains, None).await;
         assert_eq!(
-            discover_with_registry_entry("", chains).await,
-            Discovery::default()
+            chained(&found),
+            vec![("widget-lib", &Enablement::Chained("widget-recs".into()))]
         );
+        assert!(found.candidates.is_empty());
 
         let found =
-            discover_with_registry_entry("[plugins]\ndisable = [\"widget-lib\"]", chains).await;
+            discover_with_registry_entry("[plugins]\ndisable = [\"widget-lib\"]", chains, None)
+                .await;
         let declined: Vec<&str> = found.declined.iter().map(|c| c.name()).collect();
         assert_eq!(declined, vec!["widget-lib"]);
         assert!(found.candidates.is_empty());
@@ -885,10 +938,72 @@ mod tests {
                 source.cargo = "widget-lib"
             "#},
         ] {
-            let found = discover_with_registry_entry("", unchained).await;
+            let found = discover_with_registry_entry("", unchained, None).await;
             let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
             assert_eq!(names, vec!["widget-lib"], "{unchained}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_chain_gated_on_a_custom_predicate_is_followed_as_sync_follows_it() {
+        let gated_on = |predicate: &str| {
+            format!(
+                r#"
+                name = "widget-recs"
+                depends-on = ["widget-lib"]
+
+                [[installations]]
+                name = "ready-check"
+                script = "ready.sh"
+
+                [[predicate]]
+                name = "ready"
+                command = "ready-check"
+
+                [[plugins]]
+                predicates = ["{predicate}"]
+                source.cargo = "widget-lib"
+                "#
+            )
+        };
+
+        let found = discover_with_registry_entry("", &gated_on("ready()"), None).await;
+        assert_eq!(
+            chained(&found),
+            vec![("widget-lib", &Enablement::Chained("widget-recs".into()))]
+        );
+        assert!(found.candidates.is_empty());
+
+        let found = discover_with_registry_entry("", &gated_on("not(ready())"), None).await;
+        let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
+        assert_eq!(names, vec!["widget-lib"]);
+    }
+
+    #[tokio::test]
+    async fn a_dependency_chained_through_another_crate_is_active_through_it() {
+        let found = discover_with_registry_entry(
+            "",
+            indoc! {r#"
+                name = "widget-recs"
+                depends-on = ["widget-lib"]
+
+                [[plugins]]
+                source.cargo = "serde"
+            "#},
+            Some(indoc! {r#"
+                [[plugins]]
+                source.cargo = "widget-lib"
+            "#}),
+        )
+        .await;
+        assert_eq!(
+            chained(&found),
+            vec![
+                ("serde", &Enablement::Chained("widget-recs".into())),
+                ("widget-lib", &Enablement::Chained("serde".into())),
+            ]
+        );
+        assert!(found.candidates.is_empty());
     }
 
     /// A `use` entry recorded for another workspace does not enable anything
@@ -905,7 +1020,7 @@ mod tests {
             "#},
         );
 
-        let found = discover(&sym, &ws, &[]).await;
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
         assert!(found.active.is_empty());
         assert_eq!(found.candidates.len(), 1);
     }

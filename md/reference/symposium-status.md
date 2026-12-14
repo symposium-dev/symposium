@@ -21,7 +21,7 @@ Each line is in one of five states:
 
 | State | Meaning |
 |-------|---------|
-| `active` | Enabled and its predicates hold here. The root names the trust root: workspace membership, a configured registry, `[plugins] auto-enable`, or a `[plugins] use` entry. |
+| `active` | Enabled and its predicates hold here. The root names the trust root: workspace membership, a configured registry, `[plugins] auto-enable`, or a `[plugins] use` entry. A dependency that another active plugin loads through its `[[plugins]]` chain is active through that plugin (``chained by `dial9` ``), and is never a candidate. |
 | `dormant` | Loaded but contributing nothing: a registry plugin awaiting [`symposium use`](./symposium-use.md), one whose predicates don't currently hold, a dependency named by `use` that offers no plugin, or a `use` entry naming no registry plugin, dependency or cached crate (a [`symposium sync`](./symposium-sync.md) downloads a crate that is not cached yet). |
 | `candidate` | Discovered in a dependency and awaiting consent. These are exactly what an interactive [`symposium sync`](./symposium-sync.md) asks about. |
 | `declined` | Recorded in `[plugins] disable` — the record of pruned plugins and declined discoveries. |

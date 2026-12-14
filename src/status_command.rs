@@ -134,7 +134,7 @@ pub async fn workspace_status(
 
     // Dependency-embedded plugins, with the decision the config made about
     // each. This is the same view the consent prompt works from.
-    let discovery = crate::discovery::discover(sym, workspace, &registry.plugins).await;
+    let discovery = crate::discovery::discover(sym, workspace, &registry).await;
     for found in discovery
         .active
         .iter()
@@ -300,6 +300,7 @@ fn entry_for(found: &DiscoveredPlugin) -> StatusEntry {
     let (state, root) = match &found.enablement {
         Enablement::Used => (StatusState::Active, "`[plugins] use`".to_string()),
         Enablement::AutoEnabled => (StatusState::Active, "`[plugins] auto-enable`".to_string()),
+        Enablement::Chained(by) => (StatusState::Active, format!("chained by `{by}`")),
         Enablement::Declined => (
             StatusState::Declined,
             "declined (`[plugins] disable`)".to_string(),

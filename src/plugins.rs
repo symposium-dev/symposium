@@ -783,7 +783,7 @@ impl CustomPredicateRegistry {
 
 /// Loaded plugin registry: plugins from TOML manifests plus bare `SKILL.md`
 /// entries synthesized into default plugins.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct PluginRegistry {
     /// Plugins loaded from `.toml` manifest files, and bare-`SKILL.md`
     /// entries loaded as default plugins (one `source.path = "."` group).
