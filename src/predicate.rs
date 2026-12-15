@@ -71,7 +71,7 @@ impl PredicateEval for PredicateSet {
 /// The workspace dependency list is passed explicitly; the OS environment
 /// (`shell`, `path_exists`, `env`) is read ambiently at evaluation time. Custom
 /// (plugin-defined) predicates are resolved entries whose results are cached
-/// for the lifetime of the context.
+/// for the lifetime of the context unless they emit `WatchTime(0)`.
 #[derive(Debug)]
 pub struct PredicateContext<'a> {
     pub deps: &'a [PackageId],
@@ -209,11 +209,12 @@ impl<'a> PredicateContext<'a> {
 
         let result = run_custom_predicate(&self.custom_entries, name, arg);
         let passed = result.passed;
+        let set = WatchSet::from_events(&result.events);
+        let cacheable = !matches!(set.cache_ttl, CacheTtl::Never);
 
         if let Some(cache_arc) = self.disk_cache.as_mut() {
             let cache = Arc::make_mut(cache_arc);
-            let set = WatchSet::from_events(&result.events);
-            if !matches!(set.cache_ttl, CacheTtl::Never) {
+            if cacheable {
                 cache.put(disk_key, CacheEntry::from_result(passed, &set));
             } else {
                 // Explicit no-cache: drop any stale entry we might have had.
@@ -221,7 +222,9 @@ impl<'a> PredicateContext<'a> {
             }
         }
 
-        self.custom_cache.insert(mem_key, result);
+        if cacheable {
+            self.custom_cache.insert(mem_key, result);
+        }
         passed
     }
 }
@@ -314,12 +317,10 @@ fn path_exists(arg: &str, cwd: Option<&Path>) -> bool {
 /// boolean gate: it passes iff the command exits 0.
 ///
 /// `events` holds every well-formed [`CustomPredicateEvent`] the predicate
-/// emitted on stdout. Wiring these into cache invalidation is deferred to a
-/// follow-up PR; today the events are captured for observability only.
+/// emitted on stdout, including the watch events controlling cache reuse.
 #[derive(Debug, Clone)]
 pub struct CustomPredicateResult {
     pub passed: bool,
-    #[allow(dead_code)] // consumed by the cache in a follow-up PR
     pub events: Vec<CustomPredicateEvent>,
 }
 
@@ -1044,6 +1045,50 @@ mod tests {
     }
 
     // --- Disk cache integration tests ---
+
+    #[test]
+    fn zero_time_watch_is_not_reused_in_memory() {
+        use std::io::Write;
+        // Regression for #530: zero TTL disables both cache layers, even
+        // when the same context evaluates a predicate more than once.
+        let counter = tempfile::NamedTempFile::new().unwrap();
+        let script = tempfile::Builder::new().suffix(".sh").tempfile().unwrap();
+        writeln!(
+            script.as_file(),
+            "echo ran >> \"{}\"\nprintf '{{\"watchTime\":0}}\\n'",
+            sh_path(counter.path())
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("predicates.json");
+        let pred = Predicate::Custom {
+            name: "uncached".into(),
+            arg: "".into(),
+        };
+        // Exercise contexts with and without persistent caching enabled.
+        for disk_enabled in [false, true] {
+            std::fs::write(counter.path(), "").unwrap();
+            let mut ctx = PredicateContext::with_custom_predicates(
+                &[],
+                entries_for("uncached", script.path()),
+            );
+            if disk_enabled {
+                ctx = ctx.with_disk_cache(&cache_path);
+            }
+            assert!(pred.evaluate(&mut ctx));
+            assert!(pred.evaluate(&mut ctx));
+            assert_eq!(
+                std::fs::read_to_string(counter.path())
+                    .unwrap()
+                    .lines()
+                    .count(),
+                2,
+                "zero TTL was reused within the context (disk enabled: {disk_enabled})"
+            );
+            ctx.persist_disk_cache(&cache_path).unwrap();
+            assert!(PredicateCache::load(&cache_path).entries.is_empty());
+        }
+    }
 
     fn ctx_with_disk_cache<'a>(
         deps: &'a [PackageId],

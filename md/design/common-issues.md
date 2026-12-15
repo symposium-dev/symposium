@@ -1,5 +1,9 @@
 # Common issues
 
+## Cache names must preserve source identity
+
+Replacing path separators with ordinary filename characters loses information: `a/b` and `a--b` both became `a--b` in the Git cache. Joining source fields with delimiters can also confuse ref and subpath boundaries, and case-insensitive Windows filenames cannot represent case-sensitive Git paths directly. Git cache names therefore hash the complete length-prefixed identity into lowercase hexadecimal; do not restore the old ambiguous names as a fallback for cache misses.
+
 ## Known hook implementation gaps
 
 The following issues were identified by auditing our hook implementations against the agent reference docs (`md/design/agent-details/`). They don't cause crashes (the fallback path handles events without agent-specific handlers) but mean some features are incomplete.
@@ -13,7 +17,7 @@ A deny or rewrite that the translation drops fails open: the tool runs, and sinc
 
 ### Copilot also runs Claude Code's hooks
 
-Copilot CLI reads `.claude/settings.json` as well as its own hook files. In a project where both agents are configured, every Copilot event runs `symposium hook` twice: as `copilot` from `.github/hooks/symposium.json`, and as `claude` from Claude's settings. Plugin hooks with side effects run twice, and whatever symposium tells the agent once (such as a notice) is taken by whichever invocation runs first.
+Copilot CLI reads `.claude/settings.json` as well as its own hook files. In a project where both agents are configured, every Copilot event runs `symposium hook` twice: as `copilot` from `.github/hooks/symposium.json`, and as `claude` from Claude's settings. Plugin hooks with side effects run twice, and whatever symposium tells the agent once (such as a notice) is taken by whichever invocation runs first. A notice written for one agent can then go to the other: when the `claude` invocation runs the sync that copies skills into `.agents/skills/`, the `copilot` invocation finds nothing left to copy. So a reload notice is not built from the sync the invocation ran: every sync records what it installed for each agent in the per-directory state, and each agent's hook names what is pending for it until a response carrying the notice reaches it.
 
 ## Hook output event types
 
@@ -189,6 +193,10 @@ A directory Symposium installed carries a `.symposium` marker file, and the tree
 ## An unchanged config file is not written
 
 MCP registration runs on every sync, sync runs at every session start, and the agent rewrites the same file, so a registration with nothing to change must not write. Two things hid one that wrote every time. The check compared text: a Codex entry parsed from the file carries the blank line above its header, so it never rendered like a freshly built one, and Goose's section was compared with its indentation stripped against a snippet that kept it. Compare parsed values instead (`toml_entry_values`, `yaml_values`), which also leaves alone an entry the agent or the user laid out differently. And the tests compared the file's content before and after, which a rewrite with the same bytes passes: assert on the modification time, as `assert_second_registration_writes_nothing` does.
+
+## Environment isolation in tests
+
+Tests needing different environment variables should configure a subprocess with `Command::env` and `env_remove`, rather than mutating the parallel test process with `std::env::set_var` or `remove_var`. On Unix, native libraries can read the environment outside Rust's synchronization, so serializing only the tests that write it does not establish safety. The log-directory test re-executes only its own case with the environment set before startup and checks a completion marker so an empty test filter cannot silently pass.
 
 ## Windows portability (tests)
 

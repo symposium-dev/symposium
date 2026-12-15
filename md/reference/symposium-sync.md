@@ -69,6 +69,10 @@ agent context, so these stay off until you say otherwise. Three answers:
 Only explicit answers are recorded, so hitting Enter through the prompt never
 permanently declines anything. Escape leaves the remaining questions undecided.
 
+To change an answer later, [`symposium use <crate> --remove`](./symposium-use.md#--remove)
+drops it, and unless another entry still covers the crate, the next
+interactive sync asks again.
+
 Each question also says what the [audits list](./audits.md) says about the
 plugin: audited by the `symposium-audits` list, or not audited. When the list
 audits the crate but this release's payload cannot be checked against an
@@ -86,6 +90,16 @@ Dependency `widget-lib` provides 1 skill group, 1 hook. Enable it?   # no list r
 An audit is information for your decision, not a decision: an audited plugin
 is asked about like any other, and the answers record the same thing. A
 [revoked](./audits.md#revocations) plugin is never asked about.
+
+Without a terminal (piped output, CI, or an agent's shell tool), `symposium
+sync` asks nothing and records nothing. After syncing it names the candidates
+still awaiting consent, each with what it provides and its audit answer, and
+how you decide. It speaks of "the user" so an agent that ran it leaves the
+decision to you:
+
+```text
+dependency plugins awaiting the user's consent: `widget-lib` (1 skill group, 1 hook; not audited). They stay off until the user runs `symposium sync` in a terminal, which asks about each one, or `symposium use <name>`.
+```
 
 The prompt only runs in a real terminal session. The automatic sync below —
 and anything else an agent triggers — never prompts. Instead, your agent is told

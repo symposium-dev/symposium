@@ -23,10 +23,11 @@ Symposium registers one handler per event with each agent, under the agent's own
 | Codex CLI (`codex`) | `PreToolUse` | `PostToolUse` | `UserPromptSubmit` | `SessionStart` | `Stop` |
 | GitHub Copilot (`copilot`) | `preToolUse` | `postToolUse` | `userPromptSubmitted` | `sessionStart` | not delivered |
 | Kiro (`kiro`) | `preToolUse` | `postToolUse` | `userPromptSubmit` | `agentSpawn` | not delivered |
+| Pi (`pi`) | `tool_call` | `tool_result` | `input` | `session_start` | `agent_end` |
 | Goose | not delivered | not delivered | not delivered | not delivered | not delivered |
 | OpenCode | not delivered | not delivered | not delivered | not delivered | not delivered |
 
-Goose and OpenCode have no shell hooks, so no plugin hook ever runs there; they receive skills and MCP servers only. A hook for an event an agent does not deliver simply never fires on that agent. Agents also differ in what they do with a hook's output; for example, Antigravity shows a `PreToolUse` hook's output only when the hook blocks the call. Each agent's page under [Supported agents](./supported-agents.md) has the details.
+Symposium registers no hooks for Goose or OpenCode, so no plugin hook ever runs there; they receive skills and MCP servers only. A hook for an event an agent does not deliver simply never fires on that agent. Agents also differ in what they do with a hook's output; for example, Antigravity shows a `PreToolUse` hook's output only when the hook blocks the call. Each agent's page under [Supported agents](./supported-agents.md) has the details.
 
 ## Input schemas
 
@@ -164,6 +165,7 @@ Each agent receives the decision in the form it honors:
 | Codex CLI | `permissionDecision: "deny"` | Not applied. Codex rewrites only with `"allow"` and has no `"ask"`; the original call runs and a warning is logged. |
 | GitHub Copilot | `permissionDecision: "deny"` | Sent as `modifiedArgs`. |
 | Kiro | Exit 2, reason on stderr (Kiro reads no decision from stdout) | Not applied; the original call runs and a warning is logged. |
+| Pi | `block: true` with the reason | The extension replaces the tool input before execution. |
 | Antigravity | `decision: "deny"` | Sent as `overwrite`. |
 
 Tool input is the agent's own: write `updatedInput` in the shape that agent's tool takes.
@@ -222,7 +224,7 @@ Tool input is the agent's own: write `updatedInput` in the shape that agent's to
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `additionalContext` | string or null | Text for the agent when the turn ends. Only Antigravity, Claude Code and Codex run `Stop` hooks, and none treats this as plain context: Claude Code and Codex ignore it, while Antigravity takes it as a reason to keep going and starts another turn. |
+| `additionalContext` | string or null | Text for the agent when the turn ends. Pi queues it for the next turn without starting one. Claude Code and Codex ignore it. Antigravity takes it as a reason to keep going and starts another turn. |
 
 To keep the agent going on all three, exit 2 with the reason on stderr (see [exit codes](#exit-codes)).
 

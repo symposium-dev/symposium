@@ -24,6 +24,22 @@ pub struct WorkspaceState {
     pub last_sync: Option<LastSync>,
     #[serde(default)]
     pub surfaced: BTreeSet<PackageId>,
+    #[serde(default, rename = "pending-reloads")]
+    pub pending_reloads: BTreeMap<String, PendingReloads>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingReloads {
+    #[serde(default)]
+    pub plugins: BTreeSet<String>,
+    #[serde(default)]
+    pub skills: BTreeSet<String>,
+}
+
+impl PendingReloads {
+    pub fn is_empty(&self) -> bool {
+        self.plugins.is_empty() && self.skills.is_empty()
+    }
 }
 
 /// What a sync found: the workspace and its dependencies, with each input's
@@ -82,6 +98,20 @@ impl WorkspaceState {
             .filter(|id| self.surfaced.insert((*id).clone()))
             .cloned()
             .collect()
+    }
+
+    pub fn forget_reloads(&mut self, agent: &str, told: &PendingReloads) -> bool {
+        let Some(pending) = self.pending_reloads.get_mut(agent) else {
+            return false;
+        };
+        let before = pending.clone();
+        pending.plugins.retain(|name| !told.plugins.contains(name));
+        pending.skills.retain(|name| !told.skills.contains(name));
+        let changed = *pending != before;
+        if pending.is_empty() {
+            self.pending_reloads.remove(agent);
+        }
+        changed
     }
 
     /// Record a sync over `info` and `deps`.

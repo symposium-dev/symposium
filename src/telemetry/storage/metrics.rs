@@ -10,10 +10,10 @@
 //! even when canonical sorting moves their position. A total wire-label key,
 //! ending in `event_id`, removes arrival order from the metric file.
 //!
-//! These crate-internal publication primitives temporarily rely on callers to
-//! select policy before writing. The transaction layer will carry selected
-//! event and metric bytes inside `PersistedRecording`, making publication
-//! require proof that their private state was replaced successfully.
+//! These storage-private publication primitives temporarily rely on their
+//! caller to select policy before writing. The recording transaction will
+//! become their sole caller and will replace private state before attempting
+//! either public write.
 
 use std::{
     collections::BTreeMap,
@@ -21,6 +21,7 @@ use std::{
     fmt,
     fs::File,
     io::{self, Read as _},
+    path::Path,
 };
 
 use crate::telemetry::schema::{
@@ -28,7 +29,7 @@ use crate::telemetry::schema::{
 };
 
 use super::{
-    LockedStorage,
+    LockedStorage, RecordingWrites,
     atomic::{self, AtomicReplaceError},
     limits::{
         DAILY_STORAGE_ALLOWANCE_BYTES, EventFileUsage, inspect_event_file,
@@ -70,11 +71,18 @@ impl fmt::Debug for MetricSnapshot {
 impl MetricSnapshot {
     /// Create an empty snapshot owned by `day`.
     #[must_use]
-    pub(in crate::telemetry) const fn empty(day: UtcDay) -> Self {
+    const fn empty(day: UtcDay) -> Self {
         Self {
             day,
             rows: Vec::new(),
         }
+    }
+
+    /// Create an empty snapshot for tests outside this storage module.
+    #[cfg(test)]
+    #[must_use]
+    pub(in crate::telemetry) const fn empty_for_test(day: UtcDay) -> Self {
+        Self::empty(day)
     }
 
     /// Index rows that constrain admission or can recover a private entry.
@@ -379,11 +387,119 @@ impl From<io::Error> for LoadMetricSnapshotError {
     }
 }
 
+/// Bounded, content-free reason an aggregate snapshot was unavailable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::telemetry) enum MetricSnapshotUnavailable {
+    Io(io::ErrorKind),
+    TooLarge {
+        maximum: usize,
+    },
+    UnterminatedFinalLine {
+        line: usize,
+    },
+    MalformedLine {
+        line: usize,
+    },
+    UnknownSchema {
+        line: usize,
+    },
+    InvalidRow {
+        line: usize,
+    },
+    UnexpectedRow {
+        line: usize,
+        reason: UnexpectedMetricRow,
+    },
+    DuplicateEventId {
+        first_line: usize,
+        duplicate_line: usize,
+    },
+}
+
+impl fmt::Display for MetricSnapshotUnavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(kind) => {
+                write!(
+                    formatter,
+                    "failed to read aggregate metric snapshot: {kind:?}"
+                )
+            }
+            Self::TooLarge { maximum } => write!(
+                formatter,
+                "aggregate metric snapshot exceeds the {maximum}-byte safety limit"
+            ),
+            Self::UnterminatedFinalLine { line } => {
+                write!(
+                    formatter,
+                    "aggregate metric snapshot line {line} is unterminated"
+                )
+            }
+            Self::MalformedLine { line } => {
+                write!(
+                    formatter,
+                    "aggregate metric snapshot line {line} is malformed"
+                )
+            }
+            Self::UnknownSchema { line } => write!(
+                formatter,
+                "aggregate metric snapshot line {line} has an unknown schema"
+            ),
+            Self::InvalidRow { line } => write!(
+                formatter,
+                "aggregate metric snapshot line {line} violates its known schema"
+            ),
+            Self::UnexpectedRow { line, reason } => match reason {
+                UnexpectedMetricRow::LowVolume => write!(
+                    formatter,
+                    "aggregate metric snapshot line {line} is a low-volume row"
+                ),
+                UnexpectedMetricRow::DayMismatch => write!(
+                    formatter,
+                    "aggregate metric snapshot line {line} belongs to another day"
+                ),
+            },
+            Self::DuplicateEventId {
+                first_line,
+                duplicate_line,
+            } => write!(
+                formatter,
+                "aggregate metric snapshot lines {first_line} and {duplicate_line} repeat one event id"
+            ),
+        }
+    }
+}
+
+impl From<LoadMetricSnapshotError> for MetricSnapshotUnavailable {
+    fn from(error: LoadMetricSnapshotError) -> Self {
+        match error {
+            LoadMetricSnapshotError::Io(error) => Self::Io(error.kind()),
+            LoadMetricSnapshotError::TooLarge { maximum } => Self::TooLarge { maximum },
+            LoadMetricSnapshotError::UnterminatedFinalLine { line } => {
+                Self::UnterminatedFinalLine { line }
+            }
+            LoadMetricSnapshotError::MalformedLine { line } => Self::MalformedLine { line },
+            LoadMetricSnapshotError::UnknownSchema { line } => Self::UnknownSchema { line },
+            LoadMetricSnapshotError::InvalidRow { line } => Self::InvalidRow { line },
+            LoadMetricSnapshotError::UnexpectedRow { line, reason } => {
+                Self::UnexpectedRow { line, reason }
+            }
+            LoadMetricSnapshotError::DuplicateEventId {
+                first_line,
+                duplicate_line,
+            } => Self::DuplicateEventId {
+                first_line,
+                duplicate_line,
+            },
+        }
+    }
+}
+
 /// Selected action for the aggregate metric file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[must_use]
 pub(in crate::telemetry) enum MetricWrite {
-    Replace(PreparedMetricSnapshot),
+    Replace,
     Suppressed(MetricSuppression),
 }
 
@@ -399,6 +515,12 @@ pub(in crate::telemetry) enum MetricSuppression {
 #[derive(Debug)]
 pub(in crate::telemetry) struct ReplaceMetricSnapshotError(AtomicReplaceError);
 
+impl ReplaceMetricSnapshotError {
+    pub(super) fn into_atomic(self) -> AtomicReplaceError {
+        self.0
+    }
+}
+
 impl fmt::Display for ReplaceMetricSnapshotError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("failed to replace aggregate metric snapshot")
@@ -411,7 +533,7 @@ impl Error for ReplaceMetricSnapshotError {
     }
 }
 
-impl LockedStorage {
+impl<Writer> LockedStorage<Writer> {
     /// Load one complete aggregate snapshot without discarding unknown bytes.
     ///
     /// Missing and empty files produce an empty snapshot. Every non-empty
@@ -436,9 +558,9 @@ impl LockedStorage {
     ///
     /// Event bytes are measured after the event side has published. A closed
     /// event day needs neither a repair byte nor a future marker reservation.
-    pub(in crate::telemetry) fn plan_metric_write(
+    pub(super) fn plan_metric_write(
         &self,
-        prepared: PreparedMetricSnapshot,
+        prepared: &PreparedMetricSnapshot,
         stopped_day: Option<UtcDay>,
     ) -> MetricWrite {
         if prepared.byte_len() > MAX_METRIC_SNAPSHOT_BYTES {
@@ -535,20 +657,30 @@ pub(super) fn decode_metric_snapshot(
     Ok(snapshot)
 }
 
-impl LockedStorage {
+impl<Writer: RecordingWrites> LockedStorage<Writer> {
     /// Atomically replace one fully prepared aggregate snapshot.
     ///
     /// # Errors
     ///
     /// Returns the atomic replacement failure. Serialization and size policy
     /// have already completed before this method creates a temporary file.
-    pub(in crate::telemetry) fn replace_metric_snapshot(
+    pub(super) fn replace_metric_snapshot(
         &mut self,
         prepared: &PreparedMetricSnapshot,
     ) -> Result<(), ReplaceMetricSnapshotError> {
-        atomic::replace(&self.paths.metrics_file(prepared.day), &prepared.bytes)
+        let (writer, access) = self.write_parts();
+        writer
+            .replace_metric_snapshot(access, prepared)
             .map_err(ReplaceMetricSnapshotError)
     }
+}
+
+pub(super) fn replace_metric_snapshot(
+    temporary_directory: &Path,
+    path: &Path,
+    prepared: &PreparedMetricSnapshot,
+) -> Result<(), AtomicReplaceError> {
+    atomic::replace(temporary_directory, path, &prepared.bytes)
 }
 
 /// Event-file facts consumed by the pure metric-size policy.
@@ -575,7 +707,7 @@ fn select_metric_write(
     usage: MetricStorageUsage,
     marker_reservation: u64,
     stopped_day: Option<UtcDay>,
-    prepared: PreparedMetricSnapshot,
+    prepared: &PreparedMetricSnapshot,
 ) -> MetricWrite {
     if prepared.byte_len() > MAX_METRIC_SNAPSHOT_BYTES {
         return MetricWrite::Suppressed(MetricSuppression::SnapshotTooLarge);
@@ -601,7 +733,7 @@ fn select_metric_write(
         .saturating_add(snapshot_bytes);
 
     if total <= allowance {
-        MetricWrite::Replace(prepared)
+        MetricWrite::Replace
     } else {
         MetricWrite::Suppressed(MetricSuppression::DailyAllowanceExceeded)
     }

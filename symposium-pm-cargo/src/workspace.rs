@@ -5,7 +5,7 @@
 //! that come out. This is the cargo PM's private business: Symposium learns
 //! the workspace through the PM's `project_info` and `list_deps`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -70,7 +70,7 @@ pub struct LoadedWorkspace {
 /// cache file fails to deserialize, reads as a miss, and is rebuilt.
 #[derive(Serialize, Deserialize)]
 struct DiskCache {
-    lock_mtime: u64,
+    inputs: BTreeMap<PathBuf, Option<SystemTime>>,
     root: PathBuf,
     crates: Vec<WorkspaceCrate>,
     member_crates: Vec<WorkspaceCrate>,
@@ -78,8 +78,11 @@ struct DiskCache {
 
 /// Lazy, cached workspace dependency resolver.
 ///
-/// The first `load()` checks the disk cache (keyed on `Cargo.lock` mtime); on
-/// miss it runs `cargo metadata` (expensive) and writes through to disk. The
+/// The first `load()` checks the disk cache (valid while `Cargo.lock` and the
+/// root and member manifests keep their modification times); on
+/// miss it runs `cargo metadata` (expensive) and writes through to disk, unless
+/// `Cargo.lock` or the root manifest changed while it ran (the result may
+/// predate the change). The
 /// result is memoized in a [`OnceLock`], so resolution happens at most once per
 /// instance and every method reads through a shared `&self` — which lets a
 /// single resolver be shared (held as an [`Arc`] by a
@@ -176,14 +179,15 @@ impl WorkspaceDeps {
 
     /// The one-time resolution: disk cache, then `cargo metadata` on miss.
     fn resolve(&self) -> Result<Arc<LoadedWorkspace>, Option<String>> {
-        let cache_dir = self.workspace_cache_dir();
+        let cache = self.workspace_cache();
 
-        if let Some(dir) = &cache_dir
+        if let Some((_, dir)) = &cache
             && let Some(loaded) = try_disk_cache(dir)
         {
             return Ok(Arc::new(loaded));
         }
 
+        let before = cache.as_ref().map(|(root, _)| cache_inputs(root, &[]));
         let loaded = load_workspace(&self.cwd, self.config.cargo.as_deref()).map_err(|e| {
             if !self
                 .cwd
@@ -196,25 +200,27 @@ impl WorkspaceDeps {
             Some(e)
         })?;
 
-        if let Some(dir) = &cache_dir {
+        if let Some((root, dir)) = &cache
+            && before.as_ref() == Some(&cache_inputs(root, &[]))
+        {
             write_disk_cache(dir, &loaded);
         }
 
         Ok(Arc::new(loaded))
     }
 
-    /// The workspace-specific cache directory, via `cargo locate-project
+    /// The workspace root and its cache directory, via `cargo locate-project
     /// --workspace` (~10ms, no dep resolution). `None` when not in a workspace.
-    fn workspace_cache_dir(&self) -> Option<PathBuf> {
+    fn workspace_cache(&self) -> Option<(PathBuf, PathBuf)> {
         let root = locate_workspace_root(&self.cwd, self.config.cargo.as_deref())?;
-        let canonical = fs::canonicalize(&root).unwrap_or(root);
-        Some(
-            self.config
-                .cache_dir
-                .as_ref()?
-                .join("workspaces")
-                .join(workspace_dir_name(&canonical)),
-        )
+        let canonical = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let dir = self
+            .config
+            .cache_dir
+            .as_ref()?
+            .join("workspaces")
+            .join(workspace_dir_name(&canonical));
+        Some((root, dir))
     }
 }
 
@@ -222,11 +228,7 @@ fn try_disk_cache(ws_cache_dir: &Path) -> Option<LoadedWorkspace> {
     let cache_file = ws_cache_dir.join("workspace-deps.json");
     let contents = fs::read_to_string(&cache_file).ok()?;
     let cached: DiskCache = serde_json::from_str(&contents).ok()?;
-
-    // Validate: Cargo.lock mtime must match.
-    let lock_path = cached.root.join("Cargo.lock");
-    let current_mtime = file_mtime(&lock_path)?;
-    if current_mtime != cached.lock_mtime {
+    if cached.inputs != cache_inputs(&cached.root, &cached.member_crates) {
         return None;
     }
 
@@ -238,13 +240,8 @@ fn try_disk_cache(ws_cache_dir: &Path) -> Option<LoadedWorkspace> {
 }
 
 fn write_disk_cache(ws_cache_dir: &Path, loaded: &LoadedWorkspace) {
-    let lock_path = loaded.root.join("Cargo.lock");
-    let Some(mtime) = file_mtime(&lock_path) else {
-        return;
-    };
-
     let disk = DiskCache {
-        lock_mtime: mtime,
+        inputs: cache_inputs(&loaded.root, &loaded.member_crates),
         root: loaded.root.clone(),
         crates: loaded.crates.clone(),
         member_crates: loaded.member_crates.clone(),
@@ -255,6 +252,23 @@ fn write_disk_cache(ws_cache_dir: &Path, loaded: &LoadedWorkspace) {
         ws_cache_dir.join("workspace-deps.json"),
         serde_json::to_string_pretty(&disk).unwrap_or_default(),
     );
+}
+
+/// What `cargo metadata`'s answer depends on: the lockfile and the root and
+/// member manifests, each with its modification time (`None` if absent).
+fn cache_inputs(root: &Path, members: &[WorkspaceCrate]) -> BTreeMap<PathBuf, Option<SystemTime>> {
+    let manifests = members
+        .iter()
+        .filter_map(|member| member.path.as_deref())
+        .map(|dir| dir.join("Cargo.toml"));
+    [root.join("Cargo.lock"), root.join("Cargo.toml")]
+        .into_iter()
+        .chain(manifests)
+        .map(|path| {
+            let modified = fs::metadata(&path).and_then(|m| m.modified()).ok();
+            (path, modified)
+        })
+        .collect()
 }
 
 /// Find workspace root via `cargo locate-project --workspace`.
@@ -385,4 +399,160 @@ fn load_workspace(cwd: &Path, cargo_path: Option<&Path>) -> Result<LoadedWorkspa
         crates,
         member_crates,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn backdate(path: &Path) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(10))
+            .unwrap();
+    }
+
+    #[test]
+    fn the_disk_cache_holds_until_the_lockfile_or_a_member_manifest_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("workspace");
+        let member = root.join("member");
+        fs::create_dir_all(&member).unwrap();
+        for manifest in [
+            root.join("Cargo.toml"),
+            root.join("Cargo.lock"),
+            member.join("Cargo.toml"),
+        ] {
+            fs::write(manifest, "").unwrap();
+        }
+        let loaded = LoadedWorkspace {
+            root: root.clone(),
+            crates: Vec::new(),
+            member_crates: vec![WorkspaceCrate::new(
+                "member".into(),
+                semver::Version::new(0, 1, 0),
+                Some(member.clone()),
+            )],
+        };
+        let cache = tmp.path().join("cache");
+
+        write_disk_cache(&cache, &loaded);
+        assert!(try_disk_cache(&cache).is_some());
+
+        backdate(&member.join("Cargo.toml"));
+        assert!(try_disk_cache(&cache).is_none());
+
+        write_disk_cache(&cache, &loaded);
+        assert!(try_disk_cache(&cache).is_some());
+        fs::remove_file(root.join("Cargo.lock")).unwrap();
+        assert!(try_disk_cache(&cache).is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod cache_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::time::Duration;
+
+    fn workspace_with_an_old_lock(root: &Path) {
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"ws\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(root.join("src/lib.rs"), "").unwrap();
+        let status = Command::new("cargo")
+            .args(["generate-lockfile", "--offline"])
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        set_mtime(&root.join("Cargo.lock"), 100);
+    }
+
+    fn set_mtime(path: &Path, millis: u64) {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(
+                SystemTime::UNIX_EPOCH
+                    + Duration::from_secs(1_000_000_000)
+                    + Duration::from_millis(millis),
+            )
+            .unwrap();
+    }
+
+    fn cargo_running(dir: &Path, after_metadata: &str) -> PathBuf {
+        let script = dir.join("mock-cargo");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = metadata ]; then\n  out=$(cargo \"$@\") || exit $?\n  {after_metadata}\n  printf '%s\\n' \"$out\"\n  exit 0\nfi\nexec cargo \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn resolve_with(root: &Path, cache: &Path, cargo: PathBuf) -> PathBuf {
+        let deps = WorkspaceDeps::new(
+            root,
+            crate::CargoPmConfig {
+                cache_dir: Some(cache.to_path_buf()),
+                cargo: Some(cargo),
+            },
+        );
+        assert!(deps.load().is_some());
+        cache
+            .join("workspaces")
+            .join(workspace_dir_name(&fs::canonicalize(root).unwrap()))
+            .join("workspace-deps.json")
+    }
+
+    #[test]
+    fn a_lock_edited_while_metadata_runs_is_not_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ws");
+        fs::create_dir_all(&root).unwrap();
+        workspace_with_an_old_lock(&root);
+        let later = tmp.path().join("later");
+        fs::write(&later, "").unwrap();
+        set_mtime(&later, 800);
+        let cargo = cargo_running(
+            tmp.path(),
+            &format!(
+                "touch -r '{}' '{}'",
+                later.display(),
+                root.join("Cargo.lock").display()
+            ),
+        );
+
+        let cache_file = resolve_with(&root, &tmp.path().join("cache"), cargo);
+
+        assert!(
+            !cache_file.exists(),
+            "dependencies resolved before the edit were cached under the edited lock's time"
+        );
+    }
+
+    #[test]
+    fn a_lock_left_alone_while_metadata_runs_is_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ws");
+        fs::create_dir_all(&root).unwrap();
+        workspace_with_an_old_lock(&root);
+        let cargo = cargo_running(tmp.path(), ":");
+
+        let cache_file = resolve_with(&root, &tmp.path().join("cache"), cargo);
+
+        assert!(cache_file.is_file());
+    }
 }

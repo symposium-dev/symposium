@@ -1,0 +1,3 @@
+[subcommand.tide-gauge]
+description = "Read the tide gauge"
+command = { script = "bin/tide-gauge.sh", args = ["harbour"] }

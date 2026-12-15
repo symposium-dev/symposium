@@ -40,6 +40,14 @@ Available agent names:
 | `kiro-cli-acp` | Kiro CLI via ACP | Requires `kiro-cli` in PATH |
 | Any name from `acpr --list` | ACP registry via `acpr` | Auto-downloaded |
 
+## ACP process environment
+
+ACP session settings are passed to the agent process, leaving the test runner's
+environment unchanged. Registry agents receive them through acpr's command-wrapper
+API; custom commands receive them through their stdio configuration. Both use the
+same session settings, with `split_paths` and `join_paths` to prepend Symposium's
+binary directory using the correct platform separator.
+
 ## Filtering to a single agent
 
 Override with the `SYMPOSIUM_TEST_AGENT` env var:
@@ -122,3 +130,5 @@ CI runs the full test suite on `windows-latest` as part of the `test` matrix (se
 - The repo's `.gitattributes` normalizes checked-out text files to LF. This keeps shebang'd fixtures and shell scripts runnable regardless of `core.autocrlf`.
 
 The self-update tests run on Windows: `set_mock_cargo` runs the `#!/bin/sh` mock through `sh` via a one-line `.cmd` shim (production spawns the cargo override directly, so no production code changes). The two `auto_update_re_execs_*` tests are `#[ignore]`d on Windows (`#[cfg_attr(windows, ignore)]`): they overwrite the running binary with a shebang stand-in and re-exec into it, which needs Windows-native process replacement. They still compile on Windows, so they are skipped (not compiled out) and their helpers need no `#[cfg]`. Porting them to run on Windows is a tracked follow-up.
+
+The terminal test in `tests/enablement.rs` (`explicit_sync_in_a_terminal_asks_about_a_dependency_added_by_hand`) is compiled only on Unix (`#[cfg(unix)]`). The consent prompt appears only when stdin and stdout are terminals, so the test runs the `symposium` binary inside a pseudo-terminal opened with `libc::openpty`. Windows would need a ConPTY and a new dependency, for prompt code that is the same on every platform.

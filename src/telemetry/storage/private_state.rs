@@ -8,11 +8,7 @@ use std::{
     path::Path,
 };
 
-use super::{
-    LockedStorage,
-    atomic::{self, AtomicReplaceError},
-    daily_files,
-};
+use super::{LockedStorage, RecordingWrites, atomic::AtomicReplaceError, daily_files};
 use crate::telemetry::schema::UtcDay;
 use crate::telemetry::state::{
     StateContentError, StateDecodeError, StateEncodeError, TelemetryStateV1, decode, encode,
@@ -112,32 +108,39 @@ impl From<LoadStateError> for OpenStateError {
     }
 }
 
-/// Failure to serialize or atomically replace private telemetry state.
-#[derive(Debug)]
-pub(in crate::telemetry) enum ReplaceStateError {
-    Encode(StateEncodeError),
-    Replace(AtomicReplaceError),
+/// Fully encoded private state ready for one atomic replacement.
+pub(super) struct PreparedPrivateState {
+    encoded: Box<str>,
 }
 
-impl fmt::Display for ReplaceStateError {
+impl PreparedPrivateState {
+    /// Validate and encode the complete private-state document.
+    ///
+    /// # Errors
+    ///
+    /// Returns the content-free runtime invariant or TOML encoding failure.
+    pub(super) fn new(state: &TelemetryStateV1) -> Result<Self, StateEncodeError> {
+        encode(state).map(|encoded| Self {
+            encoded: encoded.into_boxed_str(),
+        })
+    }
+
+    #[must_use]
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        self.encoded.as_bytes()
+    }
+}
+
+impl fmt::Debug for PreparedPrivateState {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Encode(error) => error.fmt(formatter),
-            Self::Replace(_) => formatter.write_str("failed to replace telemetry private state"),
-        }
+        formatter
+            .debug_struct("PreparedPrivateState")
+            .field("byte_len", &self.encoded.len())
+            .finish()
     }
 }
 
-impl Error for ReplaceStateError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Encode(error) => Some(error),
-            Self::Replace(error) => Some(error),
-        }
-    }
-}
-
-impl LockedStorage {
+impl<Writer> LockedStorage<Writer> {
     /// Load and validate private state without retaining sensitive diagnostics.
     ///
     /// # Errors
@@ -180,22 +183,23 @@ impl LockedStorage {
             .map_or(current_day, |newest| current_day.max(newest));
         TelemetryStateV1::new(initial_day).map_err(OpenStateError::GenerateIdentityKey)
     }
+}
 
-    /// Serialize completely, then atomically replace private state.
+impl<Writer: RecordingWrites> LockedStorage<Writer> {
+    /// Replace fully prepared private state through the locked writer.
     ///
     /// Mutable access keeps two replacements from overlapping under one held
     /// lock. The replacement is atomic but intentionally not crash-durable.
     ///
     /// # Errors
     ///
-    /// Returns the serialization or atomic replacement stage that failed.
-    pub(in crate::telemetry) fn replace_state(
+    /// Returns the atomic replacement stage that failed.
+    pub(super) fn replace_private_state(
         &mut self,
-        state: &TelemetryStateV1,
-    ) -> Result<(), ReplaceStateError> {
-        let serialized = encode(state).map_err(ReplaceStateError::Encode)?;
-        atomic::replace(self.paths.state_file(), serialized.as_bytes())
-            .map_err(ReplaceStateError::Replace)
+        prepared: &PreparedPrivateState,
+    ) -> Result<(), AtomicReplaceError> {
+        let (writer, access) = self.write_parts();
+        writer.replace_private_state(access, prepared.as_bytes())
     }
 }
 
@@ -224,18 +228,18 @@ mod tests {
 
     use chrono::{NaiveDate, TimeZone as _, Utc};
 
-    use super::{LoadStateError, MAX_PRIVATE_STATE_BYTES, OpenStateError};
+    use super::{LoadStateError, MAX_PRIVATE_STATE_BYTES, OpenStateError, PreparedPrivateState};
     use crate::telemetry::{
         schema::{UtcDay, UtcSecond},
         state::{
             IDENTIFIER_WINDOW_TEST_STATE, RecordingObservationError, StateContentError,
             TelemetryStateV1, encode,
         },
-        storage::LockedStorage,
+        storage::Storage,
     };
 
-    fn storage(temporary: &tempfile::TempDir) -> LockedStorage {
-        LockedStorage::try_acquire(temporary.path()).unwrap()
+    fn storage(temporary: &tempfile::TempDir) -> Storage {
+        Storage::try_acquire(temporary.path()).unwrap()
     }
 
     fn day(year: i32, month: u32, day: u32) -> UtcDay {
@@ -504,8 +508,9 @@ mod tests {
         let mut storage = storage(&temporary);
         let state: TelemetryStateV1 =
             TelemetryStateV1::decode_for_test(IDENTIFIER_WINDOW_TEST_STATE);
+        let prepared = PreparedPrivateState::new(&state).unwrap();
 
-        storage.replace_state(&state).unwrap();
+        storage.replace_private_state(&prepared).unwrap();
         let on_disk = fs::read(storage.paths.state_file()).unwrap();
         let loaded = storage
             .load_state()

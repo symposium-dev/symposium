@@ -2,7 +2,10 @@
 //!
 //! See `md/design/running-tests.md` for how to run these.
 //!
-use symposium_testlib::TestMode;
+use std::process::Output;
+
+use symposium::hook_schema::HookAgent;
+use symposium_testlib::{HookStep, SubmitResult, TestContext, TestMode};
 
 fn redact(s: String) -> String {
     let no_version = s.replace(env!("CARGO_PKG_VERSION"), "$VERSION");
@@ -136,4 +139,90 @@ async fn unknown_subcommand_errors() {
     )
     .await
     .unwrap();
+}
+
+const TIDE_READING: &str = "tide gauge at harbour: high water 07:42, 3.8 metres";
+
+#[tokio::test]
+async fn a_helper_a_used_package_ships_runs_in_a_new_session() {
+    symposium_testlib::with_fixture(
+        TestMode::SimulationOnly,
+        &["helper-tool0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+
+            let session = session_start(&mut ctx).await?;
+            assert!(
+                session.has_context_containing("not enabled yet: tide-gauge"),
+                "{session:#?}"
+            );
+            assert!(
+                !session.has_context_containing("symposium --help"),
+                "{session:#?}"
+            );
+            assert!(!agent_commands(&ctx).contains("tide-gauge"));
+            let refused = run_symposium(&ctx, &["tide-gauge"]);
+            assert!(!refused.status.success());
+            assert!(
+                String::from_utf8_lossy(&refused.stderr)
+                    .contains("no plugin defines subcommand `tide-gauge`"),
+                "{refused:?}"
+            );
+
+            ctx.symposium(&["use", "tide-gauge"]).await?;
+
+            let session = session_start(&mut ctx).await?;
+            assert!(
+                session.has_context_containing("Run `symposium --help`"),
+                "{session:#?}"
+            );
+            assert!(
+                !session.has_context_containing("not enabled yet"),
+                "{session:#?}"
+            );
+            let commands = agent_commands(&ctx);
+            assert!(
+                commands
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("tide-gauge")
+                        && line.contains("Read the tide gauge")),
+                "{commands}"
+            );
+            let reading = run_symposium(&ctx, &["tide-gauge"]);
+            assert!(reading.status.success(), "{reading:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&reading.stdout).trim_end(),
+                TIDE_READING
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+async fn session_start(ctx: &mut TestContext) -> anyhow::Result<SubmitResult> {
+    ctx.prompt_or_hook("hello", &[HookStep::session_start()], HookAgent::Claude)
+        .await
+}
+
+fn agent_commands(ctx: &TestContext) -> String {
+    let help = run_symposium(ctx, &["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let help = redact(String::from_utf8_lossy(&help.stdout).into_owned());
+    help.split("Commands for agents:")
+        .nth(1)
+        .and_then(|rest| rest.split("Options:").next())
+        .expect("help has a section for agents")
+        .to_string()
+}
+
+fn run_symposium(ctx: &TestContext, args: &[&str]) -> Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_symposium"))
+        .args(args)
+        .current_dir(ctx.workspace_root.as_ref().expect("workspace fixture"))
+        .env("SYMPOSIUM_HOME", ctx.sym.config_dir())
+        .env_remove("SYMPOSIUM_CARGO")
+        .output()
+        .expect("spawn symposium")
 }

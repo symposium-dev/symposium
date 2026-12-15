@@ -1,0 +1,7 @@
+[package]
+name = "helper-tool-host"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tide-gauge = { path = "tide-gauge" }
