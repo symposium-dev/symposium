@@ -13,17 +13,23 @@ use insta::assert_json_snapshot;
 
 use super::*;
 use crate::client::{
-    ClientError, Ended, Execution, HookEvent, HookEvidence, Summary, Tokens, ToolActivity, Usage,
+    CappedText, ClientError, Ended, Execution, FileMutation, HookEvent, HookEvidence, HookRuns,
+    ObservedPath, ShellCommand, Summary, Tokens, ToolActivity, ToolResult, Usage,
 };
-use crate::expect::crosscheck::{Concern, Reason};
+use crate::expect::config::{Change as ConfigChangeKind, ConfigChange, Root as ConfigRoot};
+use crate::expect::crosscheck::{Concern, Extent, Protected, ProtectedRoot, Reason};
 use crate::expect::decide::{Checked, Expectations, HookExpectation};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::log::CallEvidence;
-use crate::expect::sync::SyncEvidence;
+use crate::expect::sync::{self, SyncAssessment, SyncEvidence, SyncFinding, SyncRecorded};
 use crate::expect::{Verdict, skill_use};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
+};
+use crate::observe::sync::{
+    Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
+    SyncRecords, SyncSource,
 };
 use crate::run::test_support::{self, Host};
 use crate::task::{CheckName, ExpectedHook, HookName, SkillExpectations, SkillName};
@@ -96,6 +102,25 @@ fn unconcerned<T>(decided: T) -> Checked<T> {
     }
 }
 
+fn recorded_sync() -> SyncRecorded {
+    let record = SyncSource::named("sync-records/project-a/state.json");
+    let scan = SyncSource::named("sync-records");
+    sync::decide(
+        SyncAssessment::from_parts(
+            SyncFinding::Recorded,
+            vec![SyncEvidence::Record(record.clone())],
+            SyncRecords::new(
+                vec![SyncObservation::Successful {
+                    source: record,
+                    root: "/trial/project".into(),
+                }],
+                SyncCompleteness::Complete { source: scan },
+            ),
+        ),
+        Vec::new(),
+    )
+}
+
 /// Every expectation passing but the hook's, which a concern makes inconclusive.
 pub(super) fn expectations() -> Expectations {
     let skill = SkillName::new("rust-formatting").unwrap();
@@ -116,7 +141,7 @@ pub(super) fn expectations() -> Expectations {
     };
     Expectations {
         session_start: unconcerned(CallEvidence::Succeeded),
-        sync: unconcerned(SyncEvidence::Recorded),
+        sync: recorded_sync(),
         hooks: vec![Checked {
             decided: hook,
             concerns: vec![Concern::Contradiction(Reason::ExtraHookRecords {
@@ -273,7 +298,7 @@ fn every_skill_load_observation_has_a_stable_record() {
     );
     let expectations = Expectations {
         session_start: unconcerned(CallEvidence::Succeeded),
-        sync: unconcerned(SyncEvidence::Recorded),
+        sync: recorded_sync(),
         hooks: Vec::new(),
         installs: Vec::new(),
         uses: crate::expect::skill_use(&expected, &execution.skill_loads),
@@ -306,11 +331,199 @@ fn every_skill_load_gap_has_a_stable_record() {
     let expected = SkillExpectations::using(vec![uncertain], Vec::new());
     let expectations = Expectations {
         session_start: unconcerned(CallEvidence::Succeeded),
-        sync: unconcerned(SyncEvidence::Recorded),
+        sync: recorded_sync(),
         hooks: Vec::new(),
         installs: Vec::new(),
         uses: crate::expect::skill_use(&expected, &execution.skill_loads),
     };
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_sync_observation_has_a_stable_record() {
+    let empty = SyncSource::named("sync-records/empty/state.json");
+    let other = SyncSource::named("sync-records/other/state.json");
+    let scan = SyncSource::named("sync-records");
+    let sync = sync::decide(
+        SyncAssessment::from_parts(
+            SyncFinding::NotRecorded,
+            vec![SyncEvidence::CompleteScan(scan.clone())],
+            SyncRecords::new(
+                vec![
+                    SyncObservation::NotYet { source: empty },
+                    SyncObservation::Successful {
+                        source: other,
+                        root: "/another/project".into(),
+                    },
+                ],
+                SyncCompleteness::Complete { source: scan },
+            ),
+        ),
+        Vec::new(),
+    );
+    let mut expectations = expectations();
+    expectations.sync = sync;
+    let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_sync_gap_has_a_stable_record() {
+    let gap = |name, reason| SyncEvidenceGap {
+        source: SyncSource::named(&format!("sync-records/{name}/state.json")),
+        reason,
+    };
+    let gaps = [
+        gap("linked", GapReason::NotDirectory),
+        gap("unreadable", GapReason::Unreadable),
+        gap("malformed", GapReason::Malformed),
+        gap("relative", GapReason::RelativeRoot),
+        SyncEvidenceGap {
+            source: SyncSource::named("sync-records"),
+            reason: GapReason::ScanLimitExceeded,
+        },
+        SyncEvidenceGap {
+            source: SyncSource::named("sync-records"),
+            reason: GapReason::UnrepresentableEntry,
+        },
+    ];
+    let sync = sync::decide(
+        SyncAssessment::from_parts(
+            SyncFinding::Unknown,
+            gaps.iter()
+                .cloned()
+                .map(SyncEvidence::EvidenceGap)
+                .collect(),
+            SyncRecords::new(
+                Vec::new(),
+                SyncCompleteness::Incomplete {
+                    first: gaps[0].clone(),
+                    additional: gaps[1..].to_vec(),
+                },
+            ),
+        ),
+        Vec::new(),
+    );
+    let mut expectations = expectations();
+    expectations.sync = sync;
+    let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn a_sync_crosscheck_has_a_stable_proof_record() {
+    let mut expectations = expectations();
+    let record = SyncSource::named("sync-records/project-a/state.json");
+    let assessment = SyncAssessment::from_parts(
+        SyncFinding::Recorded,
+        vec![SyncEvidence::Record(record.clone())],
+        SyncRecords::new(
+            vec![SyncObservation::Successful {
+                source: record,
+                root: "/trial/project".into(),
+            }],
+            SyncCompleteness::Complete {
+                source: SyncSource::named("sync-records"),
+            },
+        ),
+    );
+    let hooks = HookEvidence::Reported(HookRuns {
+        runs: Vec::new(),
+        observed: &[HookEvent::SessionStart],
+        complete: true,
+    });
+    expectations.sync = sync::decide(
+        assessment,
+        crate::expect::crosscheck::sync_record(SyncFinding::Recorded, &hooks),
+    );
+    let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_sync_crosscheck_source_has_a_stable_record() {
+    let mut expectations = expectations();
+    let record = SyncSource::named("sync-records/project-a/state.json");
+    let assessment = SyncAssessment::from_parts(
+        SyncFinding::Recorded,
+        vec![SyncEvidence::Record(record.clone())],
+        SyncRecords::new(
+            vec![SyncObservation::Successful {
+                source: record,
+                root: "/trial/project".into(),
+            }],
+            SyncCompleteness::Complete {
+                source: SyncSource::named("sync-records"),
+            },
+        ),
+    );
+    let hooks = HookEvidence::Reported(HookRuns {
+        runs: Vec::new(),
+        observed: &[HookEvent::SessionStart],
+        complete: false,
+    });
+    let mutation = FileMutation {
+        path: ObservedPath::Readable {
+            reported: "state.json".to_owned(),
+            resolved: None,
+        },
+        result: ToolResult::Missing,
+    };
+    let command = ShellCommand {
+        text: CappedText::new("touch $SYNC_RECORD then-more", 18),
+        result: ToolResult::Failed,
+    };
+    let config = ConfigChange {
+        root: ConfigRoot::Project,
+        file: ".claude/settings.local.json",
+        change: ConfigChangeKind::Modified,
+    };
+    let activity = ToolActivity {
+        mutations: vec![mutation],
+        commands: vec![command],
+        complete: false,
+    };
+    let host = Host::new();
+    let batch = host.batch();
+    let sync_records = batch
+        .root()
+        .join("trial-schema/home/.symposium/cache/workspaces");
+    let protected = ProtectedRoot::new(&batch, Protected::SyncRecords, Extent::Tree, &sync_records);
+    let mut checks = crate::expect::crosscheck::sync_record(SyncFinding::Recorded, &hooks);
+    checks.extend(crate::expect::crosscheck::activity_checks(
+        &protected, &activity,
+    ));
+    checks.extend(crate::expect::crosscheck::config_checks(&[config]));
+    expectations.sync = sync::decide(assessment, checks);
+    let execution = execution(Ended::Completed, Usage::Unknown);
     let grading = passing();
 
     let result = result_of(

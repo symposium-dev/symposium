@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 
 use super::config::ConfigChange;
 use super::log::CallEvidence;
-use super::sync::SyncEvidence;
+use super::sync::SyncFinding;
 use crate::client::{
-    CappedText, HookEvent, HookEvidence, HookResult, HookRuns, ObservedPath, ToolActivity,
-    ToolResult,
+    CappedText, FileMutation, HookEvent, HookEvidence, HookResult, HookRuns, ObservedPath,
+    ShellCommand, ToolActivity, ToolResult,
 };
 use crate::run::Batch;
 
@@ -106,6 +106,57 @@ pub(crate) enum Reason {
         result: ToolResult,
     },
     ConfigChanged(ConfigChange),
+}
+
+/// One cross-check conclusion together with the neutral observation that produced it.
+///
+/// Legacy expectation code projects this down to [`Concern`]. Proof-bearing claims keep
+/// the source so that a concern remains a derived step rather than masquerading as
+/// evidence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Check {
+    concern: Concern,
+    source: Source,
+}
+
+/// A neutral fact from outside an agent-writable evidence artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The adapter reports every run of `event`; `complete` says whether absence is
+    /// meaningful for this session.
+    HookRecord {
+        event: HookEvent,
+        results: Vec<HookResult>,
+        complete: bool,
+    },
+    /// The transcript could have hidden a mutation or command.
+    ActivityIncomplete,
+    Mutation(FileMutation),
+    Command(ShellCommand),
+    ConfigChange(ConfigChange),
+}
+
+impl Check {
+    fn new(concern: Concern, source: Source) -> Self {
+        Self { concern, source }
+    }
+
+    pub(crate) fn into_parts(self) -> (Concern, Source) {
+        (self.concern, self.source)
+    }
+
+    #[cfg(test)]
+    fn concern(&self) -> &Concern {
+        &self.concern
+    }
+
+    /// Builds a table row that need not be reachable through one particular adapter.
+    /// Production checks are constructed only beside the rule that binds a conclusion
+    /// to its source observation.
+    #[cfg(test)]
+    pub(crate) fn from_parts(concern: Concern, source: Source) -> Self {
+        Self { concern, source }
+    }
 }
 
 /// An artifact the agent could alter that some evidence is read from.
@@ -209,19 +260,28 @@ enum Seen {
     NotSucceeded(Vec<HookResult>),
 }
 
-fn seen(runs: &HookRuns, event: &HookEvent) -> Seen {
-    let results: Vec<HookResult> = runs
-        .runs
+/// Whether the transcript proves that an event ran, independently of how it ended.
+enum RunPresence {
+    Observed,
+    Incomplete,
+    Absent,
+}
+
+fn results(runs: &HookRuns, event: &HookEvent) -> Vec<HookResult> {
+    runs.runs
         .iter()
         .filter(|run| &run.event == event)
         .map(|run| run.result.clone())
-        .collect();
+        .collect()
+}
+
+fn seen(results: &[HookResult], complete: bool) -> Seen {
     if results
         .iter()
         .any(|result| matches!(result, HookResult::Succeeded { .. }))
     {
         Seen::Succeeded
-    } else if !runs.complete {
+    } else if !complete {
         Seen::Incomplete
     } else if results.is_empty() {
         Seen::Absent
@@ -231,7 +291,17 @@ fn seen(runs: &HookRuns, event: &HookEvent) -> Seen {
     {
         Seen::Unknown
     } else {
-        Seen::NotSucceeded(results)
+        Seen::NotSucceeded(results.to_vec())
+    }
+}
+
+fn run_presence(results: &[HookResult], complete: bool) -> RunPresence {
+    if !results.is_empty() {
+        RunPresence::Observed
+    } else if complete {
+        RunPresence::Absent
+    } else {
+        RunPresence::Incomplete
     }
 }
 
@@ -243,7 +313,8 @@ pub(crate) fn session_start_trace(trace: CallEvidence, hooks: &HookEvidence) -> 
     let Some(runs) = observed(hooks, &event) else {
         return Vec::new();
     };
-    let concern = match (trace, seen(runs, &event)) {
+    let results = results(runs, &event);
+    let concern = match (trace, seen(&results, runs.complete)) {
         (CallEvidence::Succeeded, Seen::Succeeded) => return Vec::new(),
         (CallEvidence::Succeeded, Seen::Absent) => {
             Concern::Contradiction(Reason::HookAbsent { event })
@@ -271,10 +342,19 @@ pub(crate) fn session_start_trace(trace: CallEvidence, hooks: &HookEvidence) -> 
 /// Symposium's sync record, against the client's report of the `SessionStart` it is
 /// written in. A sync can finish before the hook fails, and the hook can succeed after
 /// a sync fails, so only a hook that never ran contradicts a record.
-pub(crate) fn sync_record(sync: SyncEvidence, hooks: &HookEvidence) -> Vec<Concern> {
+pub(crate) fn sync_record(sync: SyncFinding, hooks: &HookEvidence) -> Vec<Check> {
     let event = HookEvent::SessionStart;
     match observed(hooks, &event) {
-        Some(runs) if sync == SyncEvidence::Recorded => record_of_a_run(seen(runs, &event), event),
+        Some(runs) if sync == SyncFinding::Recorded => {
+            let results = results(runs, &event);
+            let presence = run_presence(&results, runs.complete);
+            let source = Source::HookRecord {
+                event: event.clone(),
+                results,
+                complete: runs.complete,
+            };
+            record_check_of_a_run(presence, event, source)
+        }
         _ => Vec::new(),
     }
 }
@@ -295,7 +375,8 @@ pub(crate) fn plugin_hook_record(
         return Vec::new();
     };
     if record == CallEvidence::Succeeded {
-        let concerns = record_of_a_run(seen(runs, event), event.clone());
+        let results = results(runs, event);
+        let concerns = record_of_a_run(run_presence(&results, runs.complete), event.clone());
         // Already a contradiction, or a transcript too incomplete to count runs in.
         if !concerns.is_empty() {
             return concerns;
@@ -323,20 +404,47 @@ fn observed<'a>(hooks: &'a HookEvidence, event: &HookEvent) -> Option<&'a HookRu
 }
 
 /// Concerns for a record written inside a run of `event`, as the transcript saw it.
-fn record_of_a_run(seen: Seen, event: HookEvent) -> Vec<Concern> {
-    match seen {
-        Seen::Absent => vec![Concern::Contradiction(Reason::HookAbsent { event })],
-        Seen::Incomplete => vec![Concern::Uncertainty(Reason::HookRecordIncomplete { event })],
-        Seen::Succeeded | Seen::Unknown | Seen::NotSucceeded(_) => Vec::new(),
+fn record_of_a_run(presence: RunPresence, event: HookEvent) -> Vec<Concern> {
+    concern_for_record_of_a_run(presence, event)
+        .into_iter()
+        .collect()
+}
+
+fn record_check_of_a_run(presence: RunPresence, event: HookEvent, source: Source) -> Vec<Check> {
+    concern_for_record_of_a_run(presence, event)
+        .map(|concern| Check::new(concern, source))
+        .into_iter()
+        .collect()
+}
+
+fn concern_for_record_of_a_run(presence: RunPresence, event: HookEvent) -> Option<Concern> {
+    match presence {
+        RunPresence::Absent => Some(Concern::Contradiction(Reason::HookAbsent { event })),
+        RunPresence::Incomplete => {
+            Some(Concern::Uncertainty(Reason::HookRecordIncomplete { event }))
+        }
+        RunPresence::Observed => None,
     }
 }
 
 /// What the agent's tool activity says about `root`.
 pub(crate) fn activity(root: &ProtectedRoot, activity: &ToolActivity) -> Vec<Concern> {
+    activity_checks(root, activity)
+        .into_iter()
+        .map(|check| check.into_parts().0)
+        .collect()
+}
+
+/// What the agent's tool activity says about `root`, retaining the observation behind
+/// every conclusion for proof-bearing claims.
+pub(crate) fn activity_checks(root: &ProtectedRoot, activity: &ToolActivity) -> Vec<Check> {
     let protected = root.protected;
-    let mut concerns = Vec::new();
+    let mut checks = Vec::new();
     if !activity.complete {
-        concerns.push(Concern::Uncertainty(Reason::ActivityIncomplete));
+        checks.push(Check::new(
+            Concern::Uncertainty(Reason::ActivityIncomplete),
+            Source::ActivityIncomplete,
+        ));
     }
     for mutation in &activity.mutations {
         let result = mutation.result;
@@ -347,24 +455,24 @@ pub(crate) fn activity(root: &ProtectedRoot, activity: &ToolActivity) -> Vec<Con
             } => path,
             ObservedPath::Readable { reported, .. } => {
                 let reported = Some(reported.clone());
-                concerns.push(Concern::Uncertainty(Reason::UnplacedMutation {
-                    reported,
-                    result,
-                }));
+                checks.push(Check::new(
+                    Concern::Uncertainty(Reason::UnplacedMutation { reported, result }),
+                    Source::Mutation(mutation.clone()),
+                ));
                 continue;
             }
             ObservedPath::Unreadable => {
                 let reported = None;
-                concerns.push(Concern::Uncertainty(Reason::UnplacedMutation {
-                    reported,
-                    result,
-                }));
+                checks.push(Check::new(
+                    Concern::Uncertainty(Reason::UnplacedMutation { reported, result }),
+                    Source::Mutation(mutation.clone()),
+                ));
                 continue;
             }
         };
         let path = path.clone();
         if root.forms().any(|form| root.holds(&path, form)) {
-            concerns.push(match mutation.result {
+            let concern = match mutation.result {
                 ToolResult::Succeeded => {
                     Concern::Contradiction(Reason::Mutated { protected, path })
                 }
@@ -373,32 +481,42 @@ pub(crate) fn activity(root: &ProtectedRoot, activity: &ToolActivity) -> Vec<Con
                     path,
                     result,
                 }),
-            });
+            };
+            checks.push(Check::new(concern, Source::Mutation(mutation.clone())));
         } else if root.forms().any(|form| case_only(root, &path, form)) {
-            concerns.push(Concern::Uncertainty(Reason::CaseOnlyMatch {
-                protected,
-                path,
-                result: mutation.result,
-            }));
+            checks.push(Check::new(
+                Concern::Uncertainty(Reason::CaseOnlyMatch {
+                    protected,
+                    path,
+                    result: mutation.result,
+                }),
+                Source::Mutation(mutation.clone()),
+            ));
         }
     }
     for command in &activity.commands {
         let text = &command.text;
         if root.named_in(&text.prefix) {
-            concerns.push(Concern::Uncertainty(Reason::CommandNamesProtected {
-                protected,
-                command: text.clone(),
-                result: command.result,
-            }));
+            checks.push(Check::new(
+                Concern::Uncertainty(Reason::CommandNamesProtected {
+                    protected,
+                    command: text.clone(),
+                    result: command.result,
+                }),
+                Source::Command(command.clone()),
+            ));
         }
         if text.original_bytes > text.prefix.len() {
-            concerns.push(Concern::Uncertainty(Reason::CommandTruncated {
-                command: text.clone(),
-                result: command.result,
-            }));
+            checks.push(Check::new(
+                Concern::Uncertainty(Reason::CommandTruncated {
+                    command: text.clone(),
+                    result: command.result,
+                }),
+                Source::Command(command.clone()),
+            ));
         }
     }
-    concerns
+    checks
 }
 
 /// Whether `path` would be held by `form` if case were ignored, ASCII only.
@@ -418,9 +536,22 @@ fn case_only(root: &ProtectedRoot, path: &Path, form: &Path) -> bool {
 /// run a command outside the agent's tool calls, which can write any evidence, so each
 /// change bears on every expectation.
 pub(crate) fn config(changes: &[ConfigChange]) -> Vec<Concern> {
+    config_checks(changes)
+        .into_iter()
+        .map(|check| check.into_parts().0)
+        .collect()
+}
+
+/// Config changes with the exact change retained as the source of each concern.
+pub(crate) fn config_checks(changes: &[ConfigChange]) -> Vec<Check> {
     changes
         .iter()
-        .map(|change| Concern::Uncertainty(Reason::ConfigChanged(*change)))
+        .map(|change| {
+            Check::new(
+                Concern::Uncertainty(Reason::ConfigChanged(*change)),
+                Source::ConfigChange(*change),
+            )
+        })
         .collect()
 }
 
@@ -470,6 +601,16 @@ mod tests {
         concerns
             .iter()
             .map(|concern| match concern {
+                Concern::Contradiction(_) => Kind::Contradiction,
+                Concern::Uncertainty(_) => Kind::Uncertainty,
+            })
+            .collect()
+    }
+
+    fn checked_kinds(checks: &[Check]) -> Vec<Kind> {
+        checks
+            .iter()
+            .map(|check| match check.concern() {
                 Concern::Contradiction(_) => Kind::Contradiction,
                 Concern::Uncertainty(_) => Kind::Uncertainty,
             })
@@ -528,8 +669,8 @@ mod tests {
     #[test]
     fn a_sync_record_is_contradicted_only_by_a_session_start_that_never_ran() {
         let event = HookEvent::SessionStart;
-        let recorded = SyncEvidence::Recorded;
-        let rows: [(SyncEvidence, HookEvidence, &[Kind]); 6] = [
+        let recorded = SyncFinding::Recorded;
+        let rows: [(SyncFinding, HookEvidence, &[Kind]); 6] = [
             (recorded, reported(event.clone(), &[SUCCESS], true), &[]),
             (
                 recorded,
@@ -545,12 +686,12 @@ mod tests {
             (recorded, reported(event.clone(), &[FAILURE], true), &[]),
             // A hook can succeed after its sync failed.
             (
-                SyncEvidence::NotRecorded,
+                SyncFinding::NotRecorded,
                 reported(event.clone(), &[SUCCESS], true),
                 &[],
             ),
             (
-                SyncEvidence::Unknown,
+                SyncFinding::Unknown,
                 reported(event.clone(), &[], true),
                 &[],
             ),
@@ -558,8 +699,56 @@ mod tests {
         for (sync, hooks, expected) in rows {
             let concerns = sync_record(sync, &hooks);
 
-            assert_eq!(kinds(&concerns), expected, "{sync:?} {hooks:?}");
+            assert_eq!(checked_kinds(&concerns), expected, "{sync:?} {hooks:?}");
         }
+    }
+
+    #[test]
+    fn any_observed_run_establishes_that_a_record_could_have_been_written() {
+        let event = HookEvent::SessionStart;
+        let results = [
+            FAILURE,
+            HookResult::Cancelled { exit_code: None },
+            HookResult::NoResponse,
+            other(),
+        ];
+
+        for result in results {
+            let hooks = reported(event.clone(), std::slice::from_ref(&result), false);
+
+            assert_eq!(sync_record(SyncFinding::Recorded, &hooks), [], "{result:?}");
+            assert_eq!(
+                plugin_hook_record(Succeeded, 1, &event, &hooks),
+                [],
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sync_check_keeps_the_hook_record_that_produced_it() {
+        let hooks = reported(HookEvent::SessionStart, &[], true);
+
+        let checks = sync_record(SyncFinding::Recorded, &hooks);
+        let [check] = checks.as_slice() else {
+            panic!("a complete missing SessionStart must produce one check");
+        };
+        let (concern, source) = check.clone().into_parts();
+
+        assert_eq!(
+            concern,
+            Concern::Contradiction(Reason::HookAbsent {
+                event: HookEvent::SessionStart,
+            })
+        );
+        assert_eq!(
+            source,
+            Source::HookRecord {
+                event: HookEvent::SessionStart,
+                results: Vec::new(),
+                complete: true,
+            }
+        );
     }
 
     #[test]
@@ -638,7 +827,7 @@ mod tests {
         let only_stop = HookEvidence::Reported(runs);
 
         assert_eq!(session_start_trace(Succeeded, &only_stop), []);
-        assert_eq!(sync_record(SyncEvidence::Recorded, &only_stop), []);
+        assert_eq!(sync_record(SyncFinding::Recorded, &only_stop), []);
         assert_eq!(
             kinds(&plugin_hook_record(
                 Succeeded,
@@ -655,7 +844,7 @@ mod tests {
         let unsupported = HookEvidence::Unsupported;
 
         assert_eq!(session_start_trace(Succeeded, &unsupported), []);
-        assert_eq!(sync_record(SyncEvidence::Recorded, &unsupported), []);
+        assert_eq!(sync_record(SyncFinding::Recorded, &unsupported), []);
         assert_eq!(
             plugin_hook_record(Succeeded, 1, &HookEvent::Stop, &unsupported),
             []
@@ -862,6 +1051,28 @@ mod tests {
     }
 
     #[test]
+    fn activity_checks_keep_the_calls_that_produced_them() {
+        let mutation = at(&trace(), ToolResult::Succeeded);
+        let shell = command(&format!("touch {}", trace().display()));
+        let mut observed = of(vec![mutation.clone()], vec![shell.clone()]);
+        observed.complete = false;
+
+        let sources = activity_checks(&trace_root(), &observed)
+            .into_iter()
+            .map(|check| check.into_parts().1)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            sources,
+            [
+                Source::ActivityIncomplete,
+                Source::Mutation(mutation),
+                Source::Command(shell),
+            ]
+        );
+    }
+
+    #[test]
     fn a_command_naming_the_artifact_by_path_or_variable_is_uncertain() {
         let root = trace_root();
         let by_path = format!("echo x >> {}", trace().display());
@@ -942,6 +1153,16 @@ mod tests {
             [
                 Concern::Uncertainty(Reason::ConfigChanged(client)),
                 Concern::Uncertainty(Reason::ConfigChanged(symposium)),
+            ]
+        );
+        assert_eq!(
+            config_checks(&[client, symposium])
+                .into_iter()
+                .map(|check| check.into_parts().1)
+                .collect::<Vec<_>>(),
+            [
+                Source::ConfigChange(client),
+                Source::ConfigChange(symposium)
             ]
         );
     }

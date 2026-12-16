@@ -266,10 +266,40 @@ expression: result
         "concerns": []
       },
       "sync_recorded": {
-        "verdict": "pass",
-        "evidence": "recorded",
-        "evidence_verdict": "pass",
-        "concerns": []
+        "status": "satisfied",
+        "ruleset_version": 1,
+        "proof": {
+          "status": "satisfied",
+          "kind": "rule",
+          "rule": "matching_record_satisfies_sync",
+          "premises": [
+            {
+              "status": "satisfied",
+              "kind": "cache_finding",
+              "finding": "recorded",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "record",
+                    "source": "sync-records/project-a/state.json"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "observations": [
+          {
+            "kind": "successful",
+            "source": "sync-records/project-a/state.json",
+            "root": "/trial/project"
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "sync-records"
+        }
       }
     }
   }
