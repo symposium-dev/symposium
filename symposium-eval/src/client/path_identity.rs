@@ -1,5 +1,6 @@
 //! Trusted path identities prepared before a client can change the trial.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::paths;
@@ -24,10 +25,10 @@ impl FileIdentity {
         let relative = primary
             .strip_prefix(&root)
             .expect("a delivered skill path is inside the trial root");
-        let mut aliases = vec![primary.clone()];
-        if let Ok(resolved_root) = root.canonicalize() {
-            let alias = paths::lexical(&resolved_root.join(relative))
-                .expect("a resolved root joined with a relative path is absolute");
+        let mut aliases = Vec::new();
+        for root in root_names(&root) {
+            let alias = paths::lexical(&root.join(relative))
+                .expect("an absolute root joined with a relative path is absolute");
             if !aliases.contains(&alias) {
                 aliases.push(alias);
             }
@@ -44,6 +45,34 @@ impl FileIdentity {
     pub(super) fn matches(&self, reported: &Path) -> bool {
         paths::lexical(reported).is_some_and(|reported| self.aliases.contains(&reported))
     }
+}
+
+/// The stable names `root` has before launch.
+///
+/// A link target is kept as written as well as fully resolved. On macOS, for example,
+/// that preserves `/var/.../real` beside canonical `/private/var/.../real`; keeping only
+/// the literal link and the canonical target would miss the former.
+fn root_names(root: &Path) -> Vec<PathBuf> {
+    let mut names = vec![root.to_owned()];
+    if let Ok(target) = fs::read_link(root) {
+        let target = if target.is_absolute() {
+            target
+        } else {
+            root.parent()
+                .expect("an absolute non-root link has a parent")
+                .join(target)
+        };
+        let target = paths::lexical(&target).expect("a link below an absolute root is absolute");
+        if !names.contains(&target) {
+            names.push(target);
+        }
+    }
+    if let Ok(resolved) = root.canonicalize()
+        && !names.contains(&resolved)
+    {
+        names.push(resolved);
+    }
+    names
 }
 
 #[cfg(test)]
@@ -78,6 +107,26 @@ mod tests {
         std::fs::create_dir(&real).unwrap();
         let linked = dir.path().join("linked");
         std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let literal = linked.join("future/SKILL.md");
+        let resolved = real.join("future/SKILL.md");
+
+        let identity = FileIdentity::before_launch(&linked, literal);
+
+        assert!(identity.matches(&resolved));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_matches_a_link_target_under_an_aliased_parent() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let real_parent = dir.path().join("real-parent");
+        std::fs::create_dir(&real_parent).unwrap();
+        let linked_parent = dir.path().join("linked-parent");
+        std::os::unix::fs::symlink(&real_parent, &linked_parent).unwrap();
+        let real = linked_parent.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let linked = linked_parent.join("linked");
+        std::os::unix::fs::symlink("real", &linked).unwrap();
         let literal = linked.join("future/SKILL.md");
         let resolved = real.join("future/SKILL.md");
 
