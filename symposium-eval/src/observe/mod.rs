@@ -1,3 +1,5 @@
 //! Facts extracted from retained trial artifacts.
 
+pub(crate) mod file;
+pub(crate) mod path;
 pub(crate) mod skill;
