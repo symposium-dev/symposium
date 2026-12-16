@@ -20,14 +20,14 @@ tracing::info!(           →   ReportLayer::on_event()      →   stdout/stderr
 
 | Mode | CLI flags | Output target | Level filter |
 |------|-----------|---------------|--------------|
-| `Normal` | (none) | stdout | INFO only |
-| `Quiet` | `-q` | stdout, warnings to stderr | INFO only, results and warnings only |
+| `Normal` | (none) | stdout, `human_to_stderr` events to stderr | INFO only |
+| `Quiet` | `-q` | stdout, `human_to_stderr` events and warnings to stderr | INFO only, results and warnings only |
 | `Verbose` | `-v` | stderr | INFO + DEBUG |
 | `Json` | `--json` | buffered → stdout at exit | INFO (or DEBUG with `-v --json`) |
 
 The layer is **always installed** — commands don't need to check whether reporting is active.
 
-`Quiet` prints only the events that are a command's result (`ReportEvent::is_result`: validation lines, search hits and the origin headings they are grouped under, status lines, the digest, provider listings, the sources `plugin sync` fetched or failed to fetch, and the agent check of `plugin try`: the skills an agent lists, or why an agent was not checked) and the warnings, which go to stderr so stdout holds results alone. It drops progress, installs and enablement changes, the same things `Output::quiet` drops. An `Info` event is never a result, so a command with nothing to show prints nothing on stdout under `-q`. `is_result` is an exhaustive `match`, so a new variant does not compile until it is classified. Errors are not report events, so they still print. `--json` and `-v` take precedence over `-q`.
+`Quiet` prints only the events that are a command's result (`ReportEvent::is_result`: validation lines, search hits and the origin headings they are grouped under, status lines, the digest, provider listings, the sources `plugin sync` fetched or failed to fetch, and the agent check of `plugin try`: the skills an agent lists, or why an agent was not checked) and the warnings, which go to stderr so stdout holds results alone. It drops progress, installs and enablement changes, the same things `Output::quiet` drops. Which events `-q` keeps and where they print are separate choices: `is_result` makes the first, and `ReportEvent::human_to_stderr` makes the second in both `Normal` and `Quiet`. So a source `plugin sync` failed to fetch is a result printed on stderr, with or without `-q`, while a validation line stays on stdout even when it reports an error. An `Info` event is never a result, so a command with nothing to show prints nothing on stdout under `-q`. `is_result` is an exhaustive `match`, so a new variant does not compile until it is classified. Errors are not report events, so they still print. `--json` and `-v` take precedence over `-q`.
 
 A warning is rendered once per layer, so once per command: `symposium use` loads the registries and then syncs, which loads them again, and each load reports the same skipped entries.
 
@@ -69,7 +69,7 @@ Use emoji prefixes to match the existing style:
 
 ### Step 3: Classify it in `is_result`
 
-In the `is_result()` method, add the variant to the arm returning `true` when it is what the command was run to see (a listing, a check, a validation line), or to the arm returning `false` when it is progress, an install or an enablement change. `-q` keeps only the `true` ones on stdout, plus warnings on stderr. The match has no `_` arm, so the crate does not compile until the variant is in one of them.
+In the `is_result()` method, add the variant to the arm returning `true` when it is what the command was run to see (a listing, a check, a validation line), or to the arm returning `false` when it is progress, an install or an enablement change. `-q` keeps only the `true` ones, plus warnings. This decides nothing about the stream: an event that must stay off stdout, like `RegistrySyncFailed`, also goes in `human_to_stderr()`. The match has no `_` arm, so the crate does not compile until the variant is in one of them.
 
 ### Step 4: Emit from command code
 
