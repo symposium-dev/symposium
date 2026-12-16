@@ -1,5 +1,6 @@
 //! Git-sourced plugin artifacts: URL parsing, API client, and cache management.
 
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -10,13 +11,28 @@ use crate::{InstallContext, UpdateLevel};
 /// Minimum interval between freshness checks for cached sources.
 pub const DEBOUNCE_DURATION: std::time::Duration = std::time::Duration::from_secs(60);
 
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+const UNATTENDED_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+const REPOSITORY_ENV: [&str; 12] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
 // ── Public parsed-URL type ──────────────────────────────────────────────
 
 /// A parsed git source URL.
-///
-/// Different URL forms that refer to the same logical repository (e.g.,
-/// `https://github.com/foo/bar` and `git@github.com:foo/bar.git`) parse
-/// to the same variant with the same fields, enabling deduplication.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 pub enum GitSource {
@@ -31,16 +47,19 @@ pub enum GitSource {
         /// Path within the repo. Empty string means repo root.
         subpath: String,
     },
+    /// A repository on another host, read with the user's own `git`.
+    Remote {
+        /// The URL as configured, which is also its identity.
+        url: String,
+    },
 }
 
 impl GitSource {
     /// A normalized identity string suitable for use in `SkillOrigin`.
-    ///
-    /// Two URLs that refer to the same logical repository produce the same
-    /// `repo_id`, regardless of URL form.
     pub fn repo_id(&self) -> String {
         match self {
             GitSource::GitHub { owner, repo, .. } => format!("{owner}/{repo}"),
+            GitSource::Remote { url } => url.clone(),
         }
     }
 
@@ -49,6 +68,7 @@ impl GitSource {
     pub fn subpath(&self) -> &str {
         match self {
             GitSource::GitHub { subpath, .. } => subpath,
+            GitSource::Remote { .. } => "",
         }
     }
 
@@ -73,6 +93,7 @@ impl GitSource {
                 // Do not reuse ambiguous legacy cache entries under this scheme.
                 format!("github-v1-{:x}", digest.finalize())
             }
+            GitSource::Remote { url } => format!("git-v1-{:x}", Sha256::digest(url.as_bytes())),
         }
     }
 }
@@ -129,6 +150,57 @@ fn parse_github_https(url: &str) -> Result<GitSource> {
     }
 }
 
+fn parse_registry_url(url: &str) -> Result<GitSource> {
+    if url.contains(['?', '#']) {
+        bail!("a registry git URL must not contain `?` or `#`");
+    }
+    if url.to_lowercase().starts_with("https://github.com/") {
+        return parse_github_https(url).map_err(|_| {
+            anyhow::anyhow!("a GitHub registry URL must be https://github.com/<owner>/<repo>")
+        });
+    }
+    check_remote_url(url)?;
+    Ok(GitSource::Remote {
+        url: url.to_string(),
+    })
+}
+
+fn check_remote_url(url: &str) -> Result<()> {
+    const ACCEPTED: &str =
+        "a registry git URL must start with https://, ssh:// or file://, or be user@host:path";
+    let (user, host) = match url.split_once("://") {
+        Some((scheme @ ("https" | "ssh" | "file"), rest)) => {
+            let authority = rest.split('/').next().unwrap_or_default();
+            let (user, host) = authority
+                .rsplit_once('@')
+                .map_or((None, authority), |(user, host)| (Some(user), host));
+            (user, (scheme != "file").then_some(host))
+        }
+        Some(_) => bail!(ACCEPTED),
+        None => {
+            let Some((user, host)) = url
+                .split_once(':')
+                .and_then(|(user_host, _)| user_host.split_once('@'))
+            else {
+                bail!(ACCEPTED);
+            };
+            if user.is_empty() || user.contains(['/', '\\']) {
+                bail!(ACCEPTED);
+            }
+            (Some(user), Some(host))
+        }
+    };
+    if user.is_some_and(|user| user.contains(':')) {
+        bail!("a registry git URL must not contain a password: use SSH or a git credential helper");
+    }
+    let bad_host =
+        |host: &str| host.is_empty() || host.starts_with('-') || host.contains(['/', '\\']);
+    if user.is_some_and(|user| user.starts_with('-')) || host.is_some_and(bad_host) {
+        bail!(ACCEPTED);
+    }
+    Ok(())
+}
+
 // --- GitHub API client ---
 
 /// Client for GitHub REST API operations.
@@ -152,7 +224,10 @@ impl GitHubClient {
             repo,
             git_ref,
             ..
-        } = source;
+        } = source
+        else {
+            bail!("not a GitHub source: {}", source.repo_id());
+        };
         let ref_str = if git_ref.is_empty() { "HEAD" } else { git_ref };
         let url = format!(
             "https://api.github.com/repos/{}/{}/commits/{}",
@@ -187,7 +262,10 @@ impl GitHubClient {
             repo,
             git_ref,
             ..
-        } = source;
+        } = source
+        else {
+            bail!("not a GitHub source: {}", source.repo_id());
+        };
         let ref_str = if git_ref.is_empty() { "HEAD" } else { git_ref };
         let url = format!(
             "https://api.github.com/repos/{}/{}/tarball/{}",
@@ -287,6 +365,123 @@ impl GitCacheManager {
         let source = parse_git_url(url)?;
         let path = self.fetch(&source, url, update).await?;
         Ok((path, source))
+    }
+
+    /// Like [`cache_path_for_url`](Self::cache_path_for_url), for a registry,
+    /// whose URL may name any git host.
+    pub fn cache_path_for_registry_url(&self, url: &str) -> Result<PathBuf> {
+        Ok(self.cache_dir.join(parse_registry_url(url)?.cache_key()))
+    }
+
+    /// Like [`fetch_url`](Self::fetch_url), for a registry. A repository
+    /// outside GitHub is read with the user's own `git`: never under
+    /// [`UpdateLevel::None`], without prompting and within a few seconds under
+    /// [`UpdateLevel::Check`], and like a `git clone` the user runs under
+    /// [`UpdateLevel::Fetch`].
+    pub async fn fetch_registry_url(&self, url: &str, update: UpdateLevel) -> Result<PathBuf> {
+        match parse_registry_url(url)? {
+            GitSource::Remote { url } => self.fetch_remote(&url, update).await,
+            source => self.fetch(&source, url, update).await,
+        }
+    }
+
+    async fn fetch_remote(&self, url: &str, update: UpdateLevel) -> Result<PathBuf> {
+        let entry = self.cache_dir.join(
+            GitSource::Remote {
+                url: url.to_string(),
+            }
+            .cache_key(),
+        );
+        let cached_commit = self
+            .read_meta(&entry.join(CACHE_META_FILENAME))
+            .filter(|_| entry.is_dir())
+            .map(|meta| meta.commit_sha);
+        if matches!(update, UpdateLevel::None) {
+            return match cached_commit {
+                Some(_) => Ok(entry),
+                None => bail!("not fetched yet"),
+            };
+        }
+        std::fs::create_dir_all(&self.cache_dir).with_context(|| {
+            format!(
+                "failed to create cache directory {}",
+                self.cache_dir.display()
+            )
+        })?;
+        let git = |interactive| git_command(interactive, &self.cache_dir);
+        if matches!(update, UpdateLevel::Check) {
+            let mut probe = git(false)?;
+            probe.args(["ls-remote", "--"]).arg(url).arg("HEAD");
+            let output = run_git(probe, "ls-remote", Some(PROBE_TIMEOUT)).await?;
+            let head = crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
+                .context("git ls-remote reported no HEAD")?;
+            if cached_commit.as_deref() == Some(head.as_str()) {
+                return Ok(entry);
+            }
+        }
+
+        let at_terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        let interactive = matches!(update, UpdateLevel::Fetch) && at_terminal;
+        let limit = clone_limit(update, interactive);
+        let staging = tempfile::tempdir_in(&self.cache_dir)?;
+        let checkout = staging.path().join("checkout");
+        let mut clone = git(interactive)?;
+        clone
+            .args(["clone", "--depth", "1", "--quiet"])
+            .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "--"])
+            .arg(url)
+            .arg(&checkout);
+        run_git(clone, "clone", limit).await?;
+
+        let git_dir = checkout.join(".git");
+        let mut rev_parse = git(interactive)?;
+        rev_parse
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .args(["rev-parse", "HEAD"]);
+        let output = run_git(rev_parse, "rev-parse", None).await?;
+        let commit_sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if cached_commit.as_deref() == Some(commit_sha.as_str()) {
+            return Ok(entry);
+        }
+        std::fs::remove_dir_all(&git_dir)?;
+
+        let meta_path = checkout.join(CACHE_META_FILENAME);
+        match meta_path.symlink_metadata() {
+            Ok(found) if found.is_dir() => std::fs::remove_dir_all(&meta_path)?,
+            Ok(_) => std::fs::remove_file(&meta_path)?,
+            Err(_) => {}
+        }
+        let meta = PluginCacheMeta {
+            commit_sha,
+            fetched_at: chrono::Utc::now().to_rfc3339(),
+            source_url: url.to_string(),
+        };
+        std::fs::File::create_new(&meta_path)?
+            .write_all(serde_json::to_string_pretty(&meta)?.as_bytes())?;
+
+        let previous = staging.path().join("previous");
+        let replaced = match std::fs::rename(&entry, &previous) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(e).context("failed to move the cached registry aside"),
+        };
+        if let Err(e) = std::fs::rename(&checkout, &entry) {
+            if self.read_meta(&entry.join(CACHE_META_FILENAME)).is_some() {
+                return Ok(entry);
+            }
+            if replaced && std::fs::rename(&previous, &entry).is_err() {
+                let kept = staging.keep();
+                return Err(e).with_context(|| {
+                    format!(
+                        "failed to replace the cached registry; the previous copy is in {}",
+                        kept.join("previous").display()
+                    )
+                });
+            }
+            return Err(e).context("failed to move the fetched registry into the cache");
+        }
+        Ok(entry)
     }
 
     /// Get the cached plugin directory, downloading or updating as needed.
@@ -455,10 +650,106 @@ impl GitCacheManager {
             fetched_at: chrono::Utc::now().to_rfc3339(),
             source_url: meta.source_url.clone(),
         };
-        if let Ok(json) = serde_json::to_string_pretty(&updated) {
-            let _ = std::fs::write(path, json);
+        let Ok(json) = serde_json::to_string_pretty(&updated) else {
+            return;
+        };
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(&self.cache_dir)
+            && file.write_all(json.as_bytes()).is_ok()
+        {
+            let _ = file.persist(path);
         }
     }
+}
+
+fn git_command(interactive: bool, workdir: &Path) -> Result<std::process::Command> {
+    let mut command = std::process::Command::new("git");
+    command.current_dir(workdir);
+    if let Some(parent) = workdir.parent() {
+        let separator = if cfg!(windows) { ';' } else { ':' };
+        if parent.to_string_lossy().contains(separator) {
+            bail!(
+                "the cache directory {} contains `{separator}`, which git would split it at",
+                workdir.display()
+            );
+        }
+        command.env("GIT_CEILING_DIRECTORIES", parent);
+    }
+    for name in REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    command.env("GIT_LFS_SKIP_SMUDGE", "1");
+    if !interactive {
+        command
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env_remove("SSH_ASKPASS")
+            .env("GCM_INTERACTIVE", "never");
+        detach_from_terminal(&mut command);
+    }
+    Ok(command)
+}
+
+fn clone_limit(update: UpdateLevel, interactive: bool) -> Option<std::time::Duration> {
+    match update {
+        UpdateLevel::Fetch if interactive => None,
+        UpdateLevel::Fetch => Some(UNATTENDED_FETCH_TIMEOUT),
+        _ => Some(CLONE_TIMEOUT),
+    }
+}
+
+// ssh asks for a passphrase or a host key on the terminal or console, whatever
+// stdin is: only a process without one fails instead of waiting.
+#[cfg(unix)]
+fn detach_from_terminal(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+}
+
+#[cfg(windows)]
+fn detach_from_terminal(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(any(unix, windows)))]
+fn detach_from_terminal(_command: &mut std::process::Command) {}
+
+async fn run_git(
+    command: std::process::Command,
+    what: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<std::process::Output> {
+    let running = crate::process_tree::output(command);
+    let output = match limit {
+        Some(limit) => tokio::time::timeout(limit, running)
+            .await
+            .map_err(|_| anyhow::anyhow!("git {what} timed out after {}s", limit.as_secs()))?,
+        None => running.await,
+    };
+    let output = match output {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bail!(
+                "git could not be started (is it installed?): registries outside GitHub are fetched with it"
+            )
+        }
+        result => result.with_context(|| format!("failed to run git {what}"))?,
+    };
+    if !output.status.success() {
+        bail!(
+            "git {what} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(output)
 }
 
 /// Extract a gzip tarball, flattening the single top-level directory.
@@ -535,6 +826,62 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_git_cannot_prompt_and_no_git_follows_the_caller_repository() {
+        let envs = |interactive: bool| -> std::collections::HashMap<String, Option<String>> {
+            git_command(interactive, Path::new("/tmp/registry-cache"))
+                .unwrap()
+                .get_envs()
+                .map(|(name, value)| {
+                    (
+                        name.to_string_lossy().into_owned(),
+                        value.map(|value| value.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect()
+        };
+
+        let automatic = envs(false);
+        for (name, value) in [
+            ("GIT_TERMINAL_PROMPT", Some("0")),
+            ("GIT_ASKPASS", Some("")),
+            ("SSH_ASKPASS_REQUIRE", Some("never")),
+            ("SSH_ASKPASS", None),
+            ("GCM_INTERACTIVE", Some("never")),
+            ("GIT_DIR", None),
+            ("GIT_WORK_TREE", None),
+        ] {
+            assert_eq!(
+                automatic.get(name),
+                Some(&value.map(String::from)),
+                "{name}"
+            );
+        }
+
+        let interactive = envs(true);
+        assert_eq!(interactive.get("GIT_DIR"), Some(&None));
+        assert!(!interactive.contains_key("GIT_TERMINAL_PROMPT"));
+        assert!(!interactive.contains_key("SSH_ASKPASS"));
+    }
+
+    #[test]
+    fn only_a_fetch_someone_can_answer_runs_without_a_time_limit() {
+        assert_eq!(clone_limit(UpdateLevel::Fetch, true), None);
+        assert_eq!(
+            clone_limit(UpdateLevel::Fetch, false),
+            Some(UNATTENDED_FETCH_TIMEOUT)
+        );
+        assert_eq!(clone_limit(UpdateLevel::Check, false), Some(CLONE_TIMEOUT));
+    }
+
+    #[test]
+    fn a_cache_path_git_would_split_is_refused() {
+        let separator = if cfg!(windows) { ';' } else { ':' };
+        let workdir = PathBuf::from(format!("/tmp/project{separator}1/cache"));
+        assert!(git_command(false, &workdir).is_err());
+        assert!(git_command(false, Path::new("/tmp/project/cache")).is_ok());
+    }
 
     #[test]
     fn copy_dir_recursive_creates_a_missing_destination() {

@@ -126,6 +126,28 @@ Defines additional registries: directories or repositories offering plugins. Eac
 | `path` | string | — | Local directory containing plugins. Relative paths are resolved from `~/.symposium/`. |
 | `auto-update` | bool | `true` | Check for updates on startup. Only applies to `git` registries. |
 
+### Git registries
+
+A `git` registry can be on GitHub, GitLab, or any other server your own `git` can reach. Symposium reads a `https://github.com/<owner>/<repo>` URL through GitHub's API. It reads any other URL with your `git`, so `git` must be installed, and your git setup provides the credentials. Such a URL starts with `https://`, `ssh://` or `file://`, or has the `user@host:path` form, and Symposium reads its default branch:
+
+```toml
+[[registry]]
+name = "my-team"
+git = "git@gitlab.example.com:team/symposium-plugins.git"
+```
+
+```toml
+[[registry]]
+name = "my-team"
+git = "https://jane.doe@gitlab.example.com/team/symposium-plugins.git"
+```
+
+Do not put a password or a token in the URL: Symposium refuses a URL that carries a password, a query string or a fragment. Use an SSH key or a git credential helper instead. A private GitHub repository works through the SSH form, `git@github.com:<owner>/<repo>.git`.
+
+Run `symposium plugin sync <name>` after adding a registry. For a URL outside GitHub, `symposium plugin sync` and any command run with `--update fetch` fetch the repository like a `git clone`: in a terminal they may ask for a passphrase or a password, and they take as long as the download takes. Without a terminal, as in a script or CI, nothing can answer, so they need credentials that work without a prompt, and they give up after two minutes. `plugin sync <name>` and `--update fetch` do so even with `auto-update` off.
+
+While `auto-update` is on, Symposium also refreshes such a registry on its own when an agent session starts (for the agents it registers hooks with) and on any command run with `--update check`; other commands use the copy it has. This automatic refresh never waits for an answer: it needs credentials that work without a prompt, such as a key loaded in `ssh-agent`, a stored credential, and a host key you have already accepted. You can check this by running `git ls-remote <url>`: it must succeed without asking anything. It also gives up after a few seconds, and at session start the refresh of all registries together gets about 5 seconds, so when the host cannot be reached, or the repository takes longer to download, Symposium keeps using the copy it has until the next refresh. On Windows, a refresh whose credentials would need an answer waits for that time limit before giving up. Submodules and Git LFS files are not fetched, and on Windows a symbolic link may arrive as a plain file holding the link's target, depending on your git settings.
+
 ## `[[package-manager]]`
 
 Adds a package manager for an ecosystem Symposium does not know natively. Each entry names a binary that speaks the [package-manager protocol](../design/module-structure.md#pmremoters--out-of-process-package-managers); Symposium spawns it on first use and talks to it over stdin/stdout.
