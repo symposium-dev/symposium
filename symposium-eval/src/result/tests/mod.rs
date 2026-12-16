@@ -17,11 +17,15 @@ use crate::client::{
 };
 use crate::expect::crosscheck::{Concern, Reason};
 use crate::expect::decide::{Checked, Expectations, HookExpectation};
+use crate::expect::hooks::{FindingSource as HookFindingSource, HookAssessment, HookFinding};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
-use crate::expect::log::CallEvidence;
 use crate::expect::sync::{FindingSource, SyncAssessment, SyncFinding};
 use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
+use crate::observe::hook::{
+    Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
+    HookLog, HookObservation, HookSource, PluginCall, TraceCall,
+};
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
     TranscriptSpan,
@@ -117,6 +121,53 @@ fn recorded_sync() -> SyncAssessment {
     }
 }
 
+fn hook_trace() -> HookLog<TraceCall> {
+    HookLog::new(
+        vec![HookObservation {
+            value: TraceCall {
+                event: "SessionStart".to_owned(),
+                agent: "claude".to_owned(),
+                exit_code: 0,
+            },
+            source: HookSource::trace(1),
+        }],
+        HookCompleteness::Complete {
+            source: HookSource::trace_root(),
+        },
+    )
+}
+
+fn hook_records() -> HookLog<PluginCall> {
+    HookLog::new(
+        vec![
+            HookObservation {
+                value: PluginCall {
+                    hook: "format-on-stop".to_owned(),
+                    exit_code: 0,
+                },
+                source: HookSource::records(1),
+            },
+            HookObservation {
+                value: PluginCall {
+                    hook: "format-on-stop".to_owned(),
+                    exit_code: 0,
+                },
+                source: HookSource::records(2),
+            },
+        ],
+        HookCompleteness::Complete {
+            source: HookSource::records_root(),
+        },
+    )
+}
+
+fn successful_hook(source: HookSource) -> HookAssessment {
+    HookAssessment {
+        finding: HookFinding::Succeeded,
+        sources: vec![HookFindingSource::Observation(source)],
+    }
+}
+
 /// Every expectation passing but the hook's, which a concern makes inconclusive.
 pub(super) fn expectations() -> Expectations {
     let skill = SkillName::new("rust-formatting").unwrap();
@@ -125,7 +176,7 @@ pub(super) fn expectations() -> Expectations {
             name: HookName::new("format-on-stop").unwrap(),
             event: HookEvent::Stop,
         },
-        evidence: CallEvidence::Succeeded,
+        assessment: successful_hook(HookSource::records(1)),
         records: 2,
     };
     let install = SkillInstall {
@@ -136,8 +187,10 @@ pub(super) fn expectations() -> Expectations {
         matching_copy: None,
     };
     Expectations {
-        session_start: unconcerned(CallEvidence::Succeeded),
+        hook_trace: hook_trace(),
+        session_start: unconcerned(successful_hook(HookSource::trace(1))),
         sync: unconcerned(recorded_sync()),
+        hook_records: hook_records(),
         hooks: vec![Checked {
             decided: hook,
             concerns: vec![Concern::Contradiction(Reason::ExtraHookRecords {
@@ -275,8 +328,15 @@ fn every_skill_load_observation_has_a_stable_record() {
     );
     let expected = SkillExpectations::using(vec![loaded, attempted, unresolved], vec![absent]);
     let expectations = Expectations {
-        session_start: unconcerned(CallEvidence::Succeeded),
+        hook_trace: hook_trace(),
+        session_start: unconcerned(successful_hook(HookSource::trace(1))),
         sync: unconcerned(recorded_sync()),
+        hook_records: HookLog::new(
+            Vec::new(),
+            HookCompleteness::Complete {
+                source: HookSource::records_root(),
+            },
+        ),
         hooks: Vec::new(),
         installs: Vec::new(),
         uses: crate::expect::skill_use(&expected, &execution.skill_loads),
@@ -308,12 +368,136 @@ fn every_skill_load_gap_has_a_stable_record() {
     execution.skill_loads = SkillLoads::new(Vec::new(), Completeness::from_gaps(gaps));
     let expected = SkillExpectations::using(vec![uncertain], Vec::new());
     let expectations = Expectations {
-        session_start: unconcerned(CallEvidence::Succeeded),
+        hook_trace: hook_trace(),
+        session_start: unconcerned(successful_hook(HookSource::trace(1))),
         sync: unconcerned(recorded_sync()),
+        hook_records: HookLog::new(
+            Vec::new(),
+            HookCompleteness::Complete {
+                source: HookSource::records_root(),
+            },
+        ),
         hooks: Vec::new(),
         installs: Vec::new(),
         uses: crate::expect::skill_use(&expected, &execution.skill_loads),
     };
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_hook_observation_and_settled_finding_has_a_stable_record() {
+    let observation = |hook: &str, exit_code, line| HookObservation {
+        value: PluginCall {
+            hook: hook.to_owned(),
+            exit_code,
+        },
+        source: HookSource::records(line),
+    };
+    let mut expectations = expectations();
+    expectations.hook_records = HookLog::new(
+        vec![observation("succeeded", 0, 1), observation("failed", 2, 2)],
+        HookCompleteness::Complete {
+            source: HookSource::records_root(),
+        },
+    );
+    expectations.hooks = vec![
+        unconcerned(HookExpectation {
+            hook: ExpectedHook {
+                name: HookName::new("succeeded").unwrap(),
+                event: HookEvent::Other("Notification".to_owned()),
+            },
+            assessment: successful_hook(HookSource::records(1)),
+            records: 1,
+        }),
+        unconcerned(HookExpectation {
+            hook: ExpectedHook {
+                name: HookName::new("failed").unwrap(),
+                event: HookEvent::Other("Notification".to_owned()),
+            },
+            assessment: HookAssessment {
+                finding: HookFinding::Failed,
+                sources: vec![HookFindingSource::Observation(HookSource::records(2))],
+            },
+            records: 1,
+        }),
+        unconcerned(HookExpectation {
+            hook: ExpectedHook {
+                name: HookName::new("absent").unwrap(),
+                event: HookEvent::Other("Notification".to_owned()),
+            },
+            assessment: HookAssessment {
+                finding: HookFinding::NotObserved,
+                sources: vec![HookFindingSource::CompleteScan(HookSource::records_root())],
+            },
+            records: 0,
+        }),
+    ];
+    let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_hook_gap_has_a_stable_record() {
+    let gaps = [
+        HookEvidenceGap {
+            source: HookSource::records_root(),
+            reason: HookGapReason::Unreadable,
+        },
+        HookEvidenceGap {
+            source: HookSource::records(1),
+            reason: HookGapReason::Malformed,
+        },
+        HookEvidenceGap {
+            source: HookSource::records(2),
+            reason: HookGapReason::LineTooLong,
+        },
+        HookEvidenceGap {
+            source: HookSource::records(3),
+            reason: HookGapReason::Truncated,
+        },
+        HookEvidenceGap {
+            source: HookSource::records(4),
+            reason: HookGapReason::ScanLimitExceeded,
+        },
+    ];
+    let mut expectations = expectations();
+    expectations.hook_records = HookLog::new(
+        Vec::new(),
+        HookCompleteness::Incomplete {
+            first: gaps[0].clone(),
+            additional: gaps[1..].to_vec(),
+        },
+    );
+    expectations.hooks = vec![unconcerned(HookExpectation {
+        hook: ExpectedHook {
+            name: HookName::new("unknown").unwrap(),
+            event: HookEvent::Stop,
+        },
+        assessment: HookAssessment {
+            finding: HookFinding::Unknown,
+            sources: gaps
+                .iter()
+                .cloned()
+                .map(HookFindingSource::EvidenceGap)
+                .collect(),
+        },
+        records: 0,
+    })];
+    let execution = execution(Ended::Completed, Usage::Unknown);
     let grading = passing();
 
     let result = result_of(

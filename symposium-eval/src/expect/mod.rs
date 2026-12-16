@@ -7,11 +7,9 @@ pub(crate) mod crosscheck;
 pub(crate) mod decide;
 pub(crate) mod hooks;
 pub(crate) mod installed;
-pub(crate) mod log;
 pub(crate) mod ownership;
 mod skill_use;
 pub(crate) mod sync;
-pub(crate) mod trace;
 #[cfg(test)]
 pub(crate) use skill_use::finding;
 pub(crate) use skill_use::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, skill_use};

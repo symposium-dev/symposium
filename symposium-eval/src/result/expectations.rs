@@ -8,10 +8,14 @@ use super::concern::ConcernRecord;
 use super::session::EvidenceGapRecord;
 use crate::client::HookEvent;
 use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
+use crate::expect::hooks::{FindingSource as HookFindingSource, HookAssessment, HookFinding};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
-use crate::expect::log::CallEvidence;
 use crate::expect::sync::{FindingSource, SyncAssessment, SyncFinding};
 use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
+use crate::observe::hook::{
+    Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
+    HookLog, HookObservation, PluginCall, TraceCall,
+};
 use crate::observe::sync::{
     Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
 };
@@ -19,14 +23,106 @@ use crate::observe::sync::{
 #[derive(Debug, Serialize)]
 pub(super) struct ExpectationsRecord {
     skills: BTreeMap<String, SkillRecord>,
-    hooks: BTreeMap<String, HookRecord>,
+    hooks: HooksRecord,
     sync: SyncRecord,
 }
 
 #[derive(Debug, Serialize)]
 struct SyncRecord {
-    session_start: EvidenceRecord,
+    hook_trace: HookTraceRecord,
+    session_start: HookAssessmentRecord,
     sync_recorded: SyncAssessmentRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct HooksRecord {
+    observations: Vec<PluginObservationRecord>,
+    completeness: HookCompletenessRecord,
+    expectations: BTreeMap<String, ExpectedHookRecord>,
+}
+
+#[derive(Debug, Serialize)]
+struct HookTraceRecord {
+    observations: Vec<TraceObservationRecord>,
+    completeness: HookCompletenessRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct HookAssessmentRecord {
+    verdict: VerdictRecord,
+    finding: HookFindingRecord,
+    finding_verdict: VerdictRecord,
+    sources: Vec<HookFindingSourceRecord>,
+    concerns: Vec<ConcernRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HookFindingRecord {
+    Succeeded,
+    Failed,
+    NotObserved,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HookFindingSourceRecord {
+    Observation {
+        source: String,
+        line: usize,
+    },
+    CompleteScan {
+        source: String,
+    },
+    EvidenceGap {
+        source: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<usize>,
+        reason: HookGapReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct TraceObservationRecord {
+    source: String,
+    line: usize,
+    event: String,
+    agent: String,
+    exit_code: u8,
+}
+
+#[derive(Debug, Serialize)]
+struct PluginObservationRecord {
+    source: String,
+    line: usize,
+    hook: String,
+    exit_code: u8,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HookCompletenessRecord {
+    Complete { source: String },
+    Incomplete { gaps: Vec<HookGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+struct HookGapRecord {
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    reason: HookGapReasonRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HookGapReasonRecord {
+    Unreadable,
+    Malformed,
+    LineTooLong,
+    Truncated,
+    ScanLimitExceeded,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,10 +212,6 @@ enum VerdictRecord {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum EvidenceKind {
-    Succeeded,
-    Failed,
-    Missing,
-    Unknown,
     Absent,
     Matching,
     Differing,
@@ -130,9 +222,9 @@ enum EvidenceKind {
 }
 
 #[derive(Debug, Serialize)]
-struct HookRecord {
+struct ExpectedHookRecord {
     #[serde(flatten)]
-    expectation: EvidenceRecord,
+    expectation: HookAssessmentRecord,
     event: String,
     records: usize,
 }
@@ -186,21 +278,30 @@ impl From<&Expectations> for ExpectationsRecord {
     fn from(expectations: &Expectations) -> Self {
         Self {
             skills: skills(&expectations.installs, &expectations.uses),
-            hooks: expectations
-                .hooks
-                .iter()
-                .map(|checked| {
-                    (
-                        checked.decided.hook.name.to_string(),
-                        HookRecord::from(checked),
-                    )
-                })
-                .collect(),
-            sync: SyncRecord {
-                session_start: EvidenceRecord::new(
-                    &expectations.session_start,
-                    EvidenceKind::from(expectations.session_start.decided),
+            hooks: HooksRecord {
+                observations: expectations
+                    .hook_records
+                    .observations()
+                    .iter()
+                    .map(PluginObservationRecord::from)
+                    .collect(),
+                completeness: HookCompletenessRecord::from(
+                    expectations.hook_records.completeness(),
                 ),
+                expectations: expectations
+                    .hooks
+                    .iter()
+                    .map(|checked| {
+                        (
+                            checked.decided.hook.name.to_string(),
+                            ExpectedHookRecord::from(checked),
+                        )
+                    })
+                    .collect(),
+            },
+            sync: SyncRecord {
+                hook_trace: HookTraceRecord::from(&expectations.hook_trace),
+                session_start: HookAssessmentRecord::from(&expectations.session_start),
                 sync_recorded: SyncAssessmentRecord::from(&expectations.sync),
             },
         }
@@ -244,13 +345,56 @@ impl EvidenceRecord {
     }
 }
 
-impl From<&Checked<HookExpectation>> for HookRecord {
+impl From<&Checked<HookExpectation>> for ExpectedHookRecord {
     fn from(checked: &Checked<HookExpectation>) -> Self {
         let hook = &checked.decided;
         Self {
-            expectation: EvidenceRecord::new(checked, EvidenceKind::from(hook.evidence)),
+            expectation: HookAssessmentRecord::new(
+                checked.verdict(),
+                &hook.assessment,
+                &checked.concerns,
+            ),
             event: event_name(&hook.hook.event).to_owned(),
             records: hook.records,
+        }
+    }
+}
+
+impl From<&Checked<HookAssessment>> for HookAssessmentRecord {
+    fn from(checked: &Checked<HookAssessment>) -> Self {
+        Self::new(checked.verdict(), &checked.decided, &checked.concerns)
+    }
+}
+
+impl HookAssessmentRecord {
+    fn new(
+        verdict: Verdict,
+        assessment: &HookAssessment,
+        concerns: &[crate::expect::crosscheck::Concern],
+    ) -> Self {
+        Self {
+            verdict: VerdictRecord::from(verdict),
+            finding: HookFindingRecord::from(assessment.finding),
+            finding_verdict: VerdictRecord::from(assessment.verdict()),
+            sources: assessment
+                .sources
+                .iter()
+                .map(HookFindingSourceRecord::from)
+                .collect(),
+            concerns: concerns.iter().map(ConcernRecord::from).collect(),
+        }
+    }
+}
+
+impl From<&HookLog<TraceCall>> for HookTraceRecord {
+    fn from(log: &HookLog<TraceCall>) -> Self {
+        Self {
+            observations: log
+                .observations()
+                .iter()
+                .map(TraceObservationRecord::from)
+                .collect(),
+            completeness: HookCompletenessRecord::from(log.completeness()),
         }
     }
 }
@@ -306,17 +450,6 @@ impl From<Verdict> for VerdictRecord {
     }
 }
 
-impl From<CallEvidence> for EvidenceKind {
-    fn from(evidence: CallEvidence) -> Self {
-        match evidence {
-            CallEvidence::Succeeded => Self::Succeeded,
-            CallEvidence::Failed => Self::Failed,
-            CallEvidence::Missing => Self::Missing,
-            CallEvidence::Unknown => Self::Unknown,
-        }
-    }
-}
-
 impl From<InstallEvidence> for EvidenceKind {
     fn from(evidence: InstallEvidence) -> Self {
         match evidence {
@@ -327,6 +460,107 @@ impl From<InstallEvidence> for EvidenceKind {
             InstallEvidence::Unreadable => Self::Unreadable,
             InstallEvidence::Unidentified => Self::Unidentified,
             InstallEvidence::NoSource => Self::NoSource,
+        }
+    }
+}
+
+impl From<HookFinding> for HookFindingRecord {
+    fn from(finding: HookFinding) -> Self {
+        match finding {
+            HookFinding::Succeeded => Self::Succeeded,
+            HookFinding::Failed => Self::Failed,
+            HookFinding::NotObserved => Self::NotObserved,
+            HookFinding::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<&HookFindingSource> for HookFindingSourceRecord {
+    fn from(source: &HookFindingSource) -> Self {
+        match source {
+            HookFindingSource::Observation(source) => Self::Observation {
+                source: source.path().to_owned(),
+                line: source
+                    .line_number()
+                    .expect("a hook observation names its line")
+                    .get(),
+            },
+            HookFindingSource::CompleteScan(source) => Self::CompleteScan {
+                source: source.path().to_owned(),
+            },
+            HookFindingSource::EvidenceGap(gap) => Self::EvidenceGap {
+                source: gap.source.path().to_owned(),
+                line: gap.source.line_number().map(std::num::NonZeroUsize::get),
+                reason: HookGapReasonRecord::from(gap.reason),
+            },
+        }
+    }
+}
+
+impl From<&HookObservation<TraceCall>> for TraceObservationRecord {
+    fn from(observation: &HookObservation<TraceCall>) -> Self {
+        let call = &observation.value;
+        Self {
+            source: observation.source.path().to_owned(),
+            line: observation
+                .source
+                .line_number()
+                .expect("a hook observation names its line")
+                .get(),
+            event: call.event.clone(),
+            agent: call.agent.clone(),
+            exit_code: call.exit_code,
+        }
+    }
+}
+
+impl From<&HookObservation<PluginCall>> for PluginObservationRecord {
+    fn from(observation: &HookObservation<PluginCall>) -> Self {
+        let call = &observation.value;
+        Self {
+            source: observation.source.path().to_owned(),
+            line: observation
+                .source
+                .line_number()
+                .expect("a hook observation names its line")
+                .get(),
+            hook: call.hook.clone(),
+            exit_code: call.exit_code,
+        }
+    }
+}
+
+impl From<&HookCompleteness> for HookCompletenessRecord {
+    fn from(completeness: &HookCompleteness) -> Self {
+        match completeness {
+            HookCompleteness::Complete { source } => Self::Complete {
+                source: source.path().to_owned(),
+            },
+            HookCompleteness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(HookGapRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<&HookEvidenceGap> for HookGapRecord {
+    fn from(gap: &HookEvidenceGap) -> Self {
+        Self {
+            source: gap.source.path().to_owned(),
+            line: gap.source.line_number().map(std::num::NonZeroUsize::get),
+            reason: HookGapReasonRecord::from(gap.reason),
+        }
+    }
+}
+
+impl From<HookGapReason> for HookGapReasonRecord {
+    fn from(reason: HookGapReason) -> Self {
+        match reason {
+            HookGapReason::Unreadable => Self::Unreadable,
+            HookGapReason::Malformed => Self::Malformed,
+            HookGapReason::LineTooLong => Self::LineTooLong,
+            HookGapReason::Truncated => Self::Truncated,
+            HookGapReason::ScanLimitExceeded => Self::ScanLimitExceeded,
         }
     }
 }

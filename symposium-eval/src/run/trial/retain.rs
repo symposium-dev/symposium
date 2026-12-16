@@ -14,7 +14,7 @@
 mod tests;
 
 use std::fs::{self, File};
-use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{self, Read, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use tempfile::TempDir;
@@ -22,6 +22,7 @@ use thiserror::Error;
 
 use super::{Done, RESULT_FILE};
 use crate::observe::file;
+use crate::observe::hook::MAX_LOG_BYTES;
 use crate::observe::sync::{MAX_CACHE_ENTRIES, MAX_RECORD_BYTES, RETAINED_ROOT};
 use crate::run::Configuration;
 use crate::tree::{EntryKind, TreeEntry, WalkError};
@@ -106,7 +107,7 @@ impl Done {
         keeper.required(Path::new(RESULT_FILE), RESULT_FILE)?;
         keeper.file(Path::new("srt.json"), "srt.json")?;
         keeper.tree(Path::new("project"), "submission", |path| {
-            path != "target" && !path.starts_with("target/")
+            !path.starts_with("target")
         })?;
         keeper.tree(Path::new("grading/logs"), "grading", |_| true)?;
         if let Some(session) = &self.session {
@@ -117,8 +118,19 @@ impl Done {
             }
         }
         if self.configuration == Configuration::Symposium {
-            keeper.file(Path::new("evidence/hook-trace.jsonl"), "hook-trace.jsonl")?;
-            keeper.tree(Path::new("evidence"), "evidence", |_| true)?;
+            keeper.file_bounded(
+                Path::new("evidence/hook-trace.jsonl"),
+                "hook-trace.jsonl",
+                MAX_LOG_BYTES,
+            )?;
+            keeper.tree(Path::new("evidence"), "evidence", |path| {
+                !path.starts_with("hook-trace.jsonl") && !path.starts_with("hook-records.jsonl")
+            })?;
+            keeper.file_bounded(
+                Path::new("evidence/hook-records.jsonl"),
+                "evidence/hook-records.jsonl",
+                MAX_LOG_BYTES,
+            )?;
             keeper.joined_logs(Path::new("home/.symposium/logs"), "symposium.log")?;
             if self.session.is_some() {
                 keeper.sync_records(Path::new("home/.symposium/cache/workspaces"))?;
@@ -252,18 +264,70 @@ impl<'a> Keeper<'a> {
         }
     }
 
+    /// Copies an optional agent-written file only when all its bytes fit within the
+    /// observation layer's bound.
+    fn file_bounded(&mut self, source: &Path, name: &str, limit: u64) -> Result<(), RetainError> {
+        match self.inspect(source, name) {
+            None => return Ok(()),
+            Some(EntryKind::File) => {}
+            Some(other) => {
+                self.skip(name, &other.to_string());
+                return Ok(());
+            }
+        }
+        let from = self.sources.path(source);
+        let input = match file::open(&from, limit) {
+            Ok(Some(input)) => input,
+            Ok(None) => {
+                self.skip(name, "changed before reading");
+                return Ok(());
+            }
+            Err(error) => {
+                self.skip(
+                    name,
+                    &format!("cannot read within the evidence bound: {error}"),
+                );
+                return Ok(());
+            }
+        };
+        let to = self.copy_destination(name)?;
+        let mut input = input.take(limit + 1);
+        let mut output = File::create_new(&to).map_err(|source| RetainError::Copy {
+            path: to.clone(),
+            source,
+        })?;
+        match copy_contents(&mut input, &mut output) {
+            Ok(copied) if copied <= limit => output
+                .flush()
+                .map_err(|source| RetainError::Copy { path: to, source }),
+            Ok(_) => {
+                drop(output);
+                remove_partial(&to)?;
+                self.skip(name, "grew beyond the evidence bound while being retained");
+                Ok(())
+            }
+            Err(CopyFailure::Source(source)) => {
+                drop(output);
+                remove_partial(&to)?;
+                self.skip(name, &format!("cannot read: {source}"));
+                Ok(())
+            }
+            Err(CopyFailure::Destination(source)) => Err(RetainError::Copy { path: to, source }),
+        }
+    }
+
     fn tree(
         &mut self,
         source: &Path,
         name: &str,
-        keep: impl Fn(&str) -> bool,
+        keep: impl Fn(&Path) -> bool,
     ) -> Result<(), RetainError> {
-        let Some(entries) = self.listing(source, name) else {
+        let Some(entries) = self.listing(source, name, keep) else {
             return Ok(());
         };
         let destination = self.staging_dir().join(name);
         fs::create_dir(&destination).map_err(|source| create(&destination, source))?;
-        for entry in entries.into_iter().filter(|entry| keep(&entry.path)) {
+        for entry in entries {
             let to = destination.join(&entry.path);
             match entry.kind {
                 EntryKind::Dir => fs::create_dir(&to).map_err(|source| create(&to, source))?,
@@ -278,7 +342,7 @@ impl<'a> Keeper<'a> {
     }
 
     fn joined_logs(&mut self, source: &Path, name: &str) -> Result<(), RetainError> {
-        let Some(entries) = self.listing(source, name) else {
+        let Some(entries) = self.listing(source, name, |_| true) else {
             return Ok(());
         };
         let joined = self.staging_dir().join(name);
@@ -413,7 +477,12 @@ impl<'a> Keeper<'a> {
         Ok(())
     }
 
-    fn listing(&mut self, source: &Path, name: &str) -> Option<Vec<TreeEntry>> {
+    fn listing(
+        &mut self,
+        source: &Path,
+        name: &str,
+        keep: impl Fn(&Path) -> bool,
+    ) -> Option<Vec<TreeEntry>> {
         match self.inspect(source, name)? {
             EntryKind::Dir => {}
             other => {
@@ -421,7 +490,7 @@ impl<'a> Keeper<'a> {
                 return None;
             }
         }
-        walk(&self.sources, source)
+        walk(&self.sources, source, keep)
             .inspect_err(|error| self.skip(name, &error.to_string()))
             .ok()
     }
@@ -492,18 +561,26 @@ impl<'a> Keeper<'a> {
     }
 }
 
-fn walk(sources: &Sources<'_>, root: &Path) -> Result<Vec<TreeEntry>, WalkError> {
+fn walk(
+    sources: &Sources<'_>,
+    root: &Path,
+    keep: impl Fn(&Path) -> bool,
+) -> Result<Vec<TreeEntry>, WalkError> {
     let mut entries = Vec::new();
-    walk_into(sources, root, Path::new(""), &mut entries)?;
+    walk_into(sources, root, Path::new(""), &keep, &mut entries)?;
     Ok(entries)
 }
 
-fn walk_into(
+fn walk_into<F>(
     sources: &Sources<'_>,
     root: &Path,
     prefix: &Path,
+    keep: &F,
     entries: &mut Vec<TreeEntry>,
-) -> Result<(), WalkError> {
+) -> Result<(), WalkError>
+where
+    F: Fn(&Path) -> bool,
+{
     let relative = root.join(prefix);
     let shown = show(prefix);
     sources
@@ -530,6 +607,9 @@ fn walk_into(
             path: show(&prefix.join(name.to_string_lossy().as_ref())),
         })?;
         let child = prefix.join(name);
+        if !keep(&child) {
+            continue;
+        }
         let child_relative = root.join(&child);
         let child_shown = show(&child);
         let kind = match sources
@@ -551,7 +631,7 @@ fn walk_into(
             kind,
         });
         if kind == EntryKind::Dir {
-            walk_into(sources, root, &child, entries)?;
+            walk_into(sources, root, &child, keep, entries)?;
         }
     }
     Ok(())
@@ -598,7 +678,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), CopyFailure> {
     destination.flush().map_err(CopyFailure::Destination)
 }
 
-fn copy_contents(source: &mut File, destination: &mut File) -> Result<u64, CopyFailure> {
+fn copy_contents(source: &mut impl Read, destination: &mut File) -> Result<u64, CopyFailure> {
     let mut copied = 0;
     let mut buffer = [0; 8 * 1024];
     loop {

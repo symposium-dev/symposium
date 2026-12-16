@@ -152,6 +152,118 @@ fn readable_sync_sources_name_the_raw_retained_files() {
 }
 
 #[test]
+fn hook_observation_sources_name_the_raw_retained_files() {
+    use crate::observe::hook;
+
+    let temp = TempDir::new().unwrap();
+    let root = finished_trial(temp.path());
+    fs::write(
+        root.join("evidence/hook-trace.jsonl"),
+        concat!(
+            r#"{"event":"SessionStart","agent":"claude","exit_code":0}"#,
+            "\nnot json",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("evidence/hook-records.jsonl"),
+        concat!(r#"{"hook":"format-on-stop","exit_code":0}"#, "\nnot json"),
+    )
+    .unwrap();
+    let trace = hook::trace(&root.join("evidence/hook-trace.jsonl"));
+    let records = hook::records(&root.join("evidence/hook-records.jsonl"));
+    let kept = temp.path().join("kept");
+
+    done(&root, Configuration::Symposium, true)
+        .retain(&kept)
+        .unwrap();
+
+    for source in trace
+        .observations()
+        .iter()
+        .map(|observation| &observation.source)
+        .chain(
+            records
+                .observations()
+                .iter()
+                .map(|observation| &observation.source),
+        )
+    {
+        assert!(kept.join(source.path()).is_file(), "{}", source.path());
+    }
+    for gap in trace
+        .completeness()
+        .gaps()
+        .chain(records.completeness().gaps())
+    {
+        assert_eq!(gap.reason, hook::GapReason::Malformed);
+        assert!(
+            kept.join(gap.source.path()).is_file(),
+            "{}",
+            gap.source.path()
+        );
+    }
+}
+
+#[test]
+fn reserved_hook_log_names_are_never_retained_as_trees() {
+    let temp = TempDir::new().unwrap();
+    let root = finished_trial(temp.path());
+    let evidence = root.join("evidence");
+    for log in ["hook-trace.jsonl", "hook-records.jsonl"] {
+        let path = evidence.join(log);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("forged"), "not a hook log").unwrap();
+    }
+    fs::write(evidence.join("other.txt"), "kept").unwrap();
+    let kept = temp.path().join("kept");
+
+    done(&root, Configuration::Symposium, true)
+        .retain(&kept)
+        .unwrap();
+
+    assert_eq!(read(&kept.join("evidence/other.txt")), "kept");
+    assert!(!kept.join("hook-trace.jsonl").exists());
+    assert!(!kept.join("evidence/hook-records.jsonl").exists());
+    assert_eq!(
+        read(&kept.join(SKIPPED_FILE)),
+        "hook-trace.jsonl: directory\n\
+         evidence/hook-records.jsonl: directory\n"
+    );
+}
+
+#[test]
+fn over_limit_hook_logs_are_not_retained() {
+    use crate::observe::hook::MAX_LOG_BYTES;
+
+    let temp = TempDir::new().unwrap();
+    let root = finished_trial(temp.path());
+    for path in [
+        root.join("evidence/hook-trace.jsonl"),
+        root.join("evidence/hook-records.jsonl"),
+    ] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(MAX_LOG_BYTES + 1)
+            .unwrap();
+    }
+    let kept = temp.path().join("kept");
+
+    done(&root, Configuration::Symposium, true)
+        .retain(&kept)
+        .unwrap();
+
+    assert!(!kept.join("hook-trace.jsonl").exists());
+    assert!(!kept.join("evidence/hook-records.jsonl").exists());
+    let skipped = read(&kept.join(SKIPPED_FILE));
+    assert!(skipped.contains("hook-trace.jsonl"), "{skipped}");
+    assert!(skipped.contains("evidence/hook-records.jsonl"), "{skipped}");
+}
+
+#[test]
 fn an_over_limit_sync_cache_retains_no_arbitrary_prefix() {
     let temp = TempDir::new().unwrap();
     let root = finished_trial(temp.path());
@@ -350,7 +462,6 @@ fn a_link_the_agent_left_is_never_followed() {
         read(&kept.join(SKIPPED_FILE)),
         "submission/src/key: symlink\n\
          hook-trace.jsonl: symlink\n\
-         evidence/hook-trace.jsonl: symlink\n\
          symposium.log: symposium-3.log: symlink\n"
     );
 }
