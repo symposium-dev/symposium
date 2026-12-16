@@ -5,3 +5,4 @@ pub(crate) mod hook;
 pub(crate) mod path;
 pub(crate) mod skill;
 pub(crate) mod sync;
+pub(crate) mod transcript;
