@@ -757,6 +757,41 @@ async fn a_registry_url_with_a_password_is_reported_and_keeps_its_skills() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn plugin_sync_fails_on_a_registry_it_cannot_fetch_and_still_fetches_the_others() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["unreadable-registry0", "workspace-empty0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            let url = commit_as_git_repository(&ctx.tempdir.join("ext"));
+            point_registry_at(&mut ctx, &format!("git = \"{url}-gone\""))?;
+            let config = ctx.sym.config_dir().join("config.toml");
+            let mut contents = std::fs::read_to_string(&config)?;
+            contents.push_str(&format!(
+                "\n[[registry]]\nname = \"healthy\"\ngit = \"{url}\"\n"
+            ));
+            std::fs::write(&config, contents)?;
+            ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+
+            let error = symposium::plugins::sync_registries(&ctx.sym, None)
+                .await
+                .unwrap_err();
+
+            assert!(format!("{error:#}").contains("`ext`"), "{error:#}");
+            let fetched = symposium_install::git::GitCacheManager::new(
+                &ctx.sym.install_context(),
+                symposium::config::REGISTRY_CACHE_SUBDIR,
+            )
+            .cache_path_for_registry_url(&url)?;
+            assert!(fetched.join("house-style/SKILL.md").is_file());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 fn point_registry_at(ctx: &mut symposium_testlib::TestContext, source: &str) -> anyhow::Result<()> {
     let config_dir = ctx.sym.config_dir().to_path_buf();
     let config = config_dir.join("config.toml");

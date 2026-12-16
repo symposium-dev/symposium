@@ -217,7 +217,7 @@ async fn handle_plugin_command(sym: &config::Symposium, command: PluginCommand) 
                     ExitCode::SUCCESS
                 }
                 Err(e) => {
-                    eprintln!("Sync failed: {e}");
+                    eprintln!("Sync failed: {e:#}");
                     ExitCode::FAILURE
                 }
             }
