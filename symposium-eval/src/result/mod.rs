@@ -159,8 +159,6 @@ pub(crate) enum ResultError {
         configuration: Configuration,
         expectations: bool,
     },
-    #[error("the session looked for {named} skills but showed {observed} loads")]
-    Loads { named: usize, observed: usize },
     #[error("a client that {} was {}", if *.launched { "launched" } else { "never launched" }, if *.launched { "left ungraded" } else { "graded" })]
     SessionPhase { launched: bool },
     #[error("a session with {} containment was recorded in the wrong phase", if *.certain { "proven" } else { "uncertain" })]
@@ -224,7 +222,7 @@ impl TrialResult {
             ),
             reached: ReachedRecord::from(reached),
             outcome: OutcomeRecord::from(reached.outcome(task)),
-            session: reached.session(task)?,
+            session: reached.session()?,
             code: reached.grading().map(CodeRecord::from),
             expectations: reached.expectations().map(ExpectationsRecord::from),
         })

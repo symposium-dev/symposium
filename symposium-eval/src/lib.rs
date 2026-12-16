@@ -13,6 +13,7 @@ mod evals;
 mod expect;
 mod grade;
 mod jsonl;
+mod observe;
 mod outcome;
 mod result;
 mod run;

@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::concern::ConcernRecord;
-use super::session::LoadRecord;
+use super::session::EvidenceGapRecord;
 use crate::client::HookEvent;
 use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::log::CallEvidence;
 use crate::expect::sync::SyncEvidence;
-use crate::expect::{SkillUse, UseAssertion, Verdict};
+use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
 
 #[derive(Debug, Serialize)]
 pub(super) struct ExpectationsRecord {
@@ -87,7 +87,33 @@ struct SkillRecord {
 #[derive(Debug, Serialize)]
 struct UseRecord {
     verdict: VerdictRecord,
-    observed_load: LoadRecord,
+    finding: SkillLoadFindingRecord,
+    sources: Vec<SkillUseSourceRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SkillLoadFindingRecord {
+    Loaded,
+    Attempted,
+    NotObserved,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SkillUseSourceRecord {
+    Attempt {
+        call_line: usize,
+        result_line: Option<usize>,
+    },
+    TranscriptEnd {
+        line: usize,
+    },
+    EvidenceGap {
+        #[serde(flatten)]
+        gap: EvidenceGapRecord,
+    },
 }
 
 impl From<&Expectations> for ExpectationsRecord {
@@ -170,7 +196,39 @@ impl From<&SkillUse> for UseRecord {
     fn from(used: &SkillUse) -> Self {
         Self {
             verdict: VerdictRecord::from(used.verdict),
-            observed_load: LoadRecord::from(used.load),
+            finding: SkillLoadFindingRecord::from(used.finding),
+            sources: used
+                .sources
+                .iter()
+                .copied()
+                .map(SkillUseSourceRecord::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<SkillUseSource> for SkillUseSourceRecord {
+    fn from(source: SkillUseSource) -> Self {
+        match source {
+            SkillUseSource::Attempt(span) => Self::Attempt {
+                call_line: span.call_line.get(),
+                result_line: span.result_line.map(std::num::NonZeroUsize::get),
+            },
+            SkillUseSource::TranscriptEnd { line } => Self::TranscriptEnd { line: line.get() },
+            SkillUseSource::EvidenceGap(gap) => Self::EvidenceGap {
+                gap: EvidenceGapRecord::from(gap),
+            },
+        }
+    }
+}
+
+impl From<SkillLoadFinding> for SkillLoadFindingRecord {
+    fn from(finding: SkillLoadFinding) -> Self {
+        match finding {
+            SkillLoadFinding::Loaded => Self::Loaded,
+            SkillLoadFinding::Attempted => Self::Attempted,
+            SkillLoadFinding::NotObserved => Self::NotObserved,
+            SkillLoadFinding::Unknown => Self::Unknown,
         }
     }
 }
