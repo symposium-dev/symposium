@@ -54,6 +54,16 @@ fn symposium_stop_hook_formats_the_submission_and_the_trial_passes() {
         .as_str()
         .expect("the sync finding names its retained source");
     assert!(trial.directory.join(source).is_file(), "{source}");
+    let trace = &result["expectations"]["sync"]["session_start"];
+    let source = trace["sources"][0]["source"]
+        .as_str()
+        .expect("the SessionStart finding names its retained source");
+    assert!(trial.directory.join(source).is_file(), "{source}");
+    let hook = &result["expectations"]["hooks"]["expectations"]["format-on-stop"];
+    let source = hook["sources"][0]["source"]
+        .as_str()
+        .expect("the plugin-hook finding names its retained source");
+    assert!(trial.directory.join(source).is_file(), "{source}");
 }
 
 #[test]

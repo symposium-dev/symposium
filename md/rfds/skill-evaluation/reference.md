@@ -352,9 +352,39 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
         }
       }
     },
-    "hooks": {},
+    "hooks": {
+      "observations": [],
+      "completeness": {
+        "status": "complete",
+        "source": "evidence/hook-records.jsonl"
+      },
+      "expectations": {}
+    },
     "sync": {
-      "session_start": { "verdict": "pass", "evidence": "succeeded", "evidence_verdict": "pass", "concerns": [] },
+      "hook_trace": {
+        "observations": [
+          {
+            "source": "hook-trace.jsonl",
+            "line": 1,
+            "event": "SessionStart",
+            "agent": "claude",
+            "exit_code": 0
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "hook-trace.jsonl"
+        }
+      },
+      "session_start": {
+        "verdict": "pass",
+        "finding": "succeeded",
+        "finding_verdict": "pass",
+        "sources": [
+          { "kind": "observation", "source": "hook-trace.jsonl", "line": 1 }
+        ],
+        "concerns": []
+      },
       "sync_recorded": {
         "verdict": "pass",
         "finding": "recorded",
@@ -378,6 +408,8 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 ```
 
 `session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. The expectation's `sources` then show the exact attempt, terminal line, or gaps from which its finding was derived.
+
+`hooks` and `sync.hook_trace` are the corresponding observations from the task plugins' record log and Symposium's hook trace. Each readable JSONL line retains its source and line number. Their completeness becomes incomplete, with ordered gaps, when a line or file cannot be read reliably or the structured-entry bound is reached. Hook expectations and `sync.session_start` then name the exact observations, complete scan, or gaps from which their findings were derived. The same parsed plugin record log supplies every hook expectation and the record count used by the transcript cross-check.
 
 `sync.sync_recorded` likewise separates the derived finding from the observations and completeness of the cache scan. Its source paths are relative to the retained trial result. Readable `state.json` files used by the finding are copied under `sync-records/`; gaps name either the attempted path there or that collection's root when no exact entry can be represented.
 

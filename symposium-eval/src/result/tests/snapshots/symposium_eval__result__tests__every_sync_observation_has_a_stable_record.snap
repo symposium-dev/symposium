@@ -104,26 +104,75 @@ expression: result
       }
     },
     "hooks": {
-      "format-on-stop": {
-        "verdict": "inconclusive",
-        "evidence": "succeeded",
-        "evidence_verdict": "pass",
-        "concerns": [
-          {
-            "kind": "contradiction",
-            "reason": "extra_hook_records",
-            "detail": "records: 2, runs of Stop: 1"
-          }
-        ],
-        "event": "Stop",
-        "records": 2
+      "observations": [
+        {
+          "source": "evidence/hook-records.jsonl",
+          "line": 1,
+          "hook": "format-on-stop",
+          "exit_code": 0
+        },
+        {
+          "source": "evidence/hook-records.jsonl",
+          "line": 2,
+          "hook": "format-on-stop",
+          "exit_code": 0
+        }
+      ],
+      "completeness": {
+        "status": "complete",
+        "source": "evidence/hook-records.jsonl"
+      },
+      "expectations": {
+        "format-on-stop": {
+          "verdict": "inconclusive",
+          "finding": "succeeded",
+          "finding_verdict": "pass",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "evidence/hook-records.jsonl",
+              "line": 1
+            }
+          ],
+          "concerns": [
+            {
+              "kind": "contradiction",
+              "reason": "extra_hook_records",
+              "detail": "records: 2, runs of Stop: 1"
+            }
+          ],
+          "event": "Stop",
+          "records": 2
+        }
       }
     },
     "sync": {
+      "hook_trace": {
+        "observations": [
+          {
+            "source": "hook-trace.jsonl",
+            "line": 1,
+            "event": "SessionStart",
+            "agent": "claude",
+            "exit_code": 0
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "hook-trace.jsonl"
+        }
+      },
       "session_start": {
         "verdict": "pass",
-        "evidence": "succeeded",
-        "evidence_verdict": "pass",
+        "finding": "succeeded",
+        "finding_verdict": "pass",
+        "sources": [
+          {
+            "kind": "observation",
+            "source": "hook-trace.jsonl",
+            "line": 1
+          }
+        ],
         "concerns": []
       },
       "sync_recorded": {
