@@ -38,7 +38,10 @@ names the repository by the git directory its worktrees share, and the
 workspace by its `path` inside the checkout (left out for a workspace at the
 checkout root), so a repository holding several workspaces keeps an entry to
 the one it was recorded in. An entry recorded in a worktree outlives that
-worktree. A submodule is a repository of its own.
+worktree. A submodule is a repository of its own. The repository is the one
+`git` finds from the workspace, so a workspace mounted from another filesystem
+beneath a repository is outside git, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM`
+is set.
 
 An entry recorded by an earlier version names the workspace by its directory.
 It applies in every worktree of that directory's repository too, without
