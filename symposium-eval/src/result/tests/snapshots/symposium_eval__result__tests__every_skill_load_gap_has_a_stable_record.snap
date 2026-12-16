@@ -124,8 +124,25 @@ expression: result
       },
       "sync_recorded": {
         "verdict": "pass",
-        "evidence": "recorded",
-        "evidence_verdict": "pass",
+        "finding": "recorded",
+        "finding_verdict": "pass",
+        "sources": [
+          {
+            "kind": "record",
+            "source": "sync-records/project-a/state.json"
+          }
+        ],
+        "observations": [
+          {
+            "kind": "successful",
+            "source": "sync-records/project-a/state.json",
+            "root": "/trial/project"
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "sync-records"
+        },
         "concerns": []
       }
     }

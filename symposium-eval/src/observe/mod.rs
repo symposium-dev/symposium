@@ -3,3 +3,4 @@
 pub(crate) mod file;
 pub(crate) mod path;
 pub(crate) mod skill;
+pub(crate) mod sync;

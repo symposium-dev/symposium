@@ -12,9 +12,11 @@ use super::config::ConfigChange;
 use super::crosscheck::{self, Concern, Extent, Protected, ProtectedRoot};
 use super::installed::{self, SkillInstall};
 use super::log::{CallEvidence, Counted};
-use super::sync::{self, SyncEvidence};
+use super::sync::{self, SyncAssessment};
 use super::{SkillUse, Verdict, hooks, trace};
 use crate::client::{HookEvent, HookEvidence, InstalledSkill, ToolActivity};
+use crate::observe::path::PathIdentity;
+use crate::observe::sync::{self as sync_observations, SyncRecords};
 use crate::run::client::Client;
 use crate::run::{Configuration, Trial};
 use crate::task::{ExpectedHook, SkillName, Task};
@@ -41,9 +43,9 @@ impl HasVerdict for CallEvidence {
     }
 }
 
-impl HasVerdict for SyncEvidence {
+impl HasVerdict for SyncAssessment {
     fn verdict(&self) -> Verdict {
-        SyncEvidence::verdict(*self)
+        SyncAssessment::verdict(self)
     }
 }
 
@@ -96,7 +98,7 @@ impl HasVerdict for HookExpectation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Facts {
     pub(crate) session_start: CallEvidence,
-    pub(crate) sync: SyncEvidence,
+    pub(crate) sync: SyncRecords,
     pub(crate) hooks: Vec<HookExpectation>,
     pub(crate) installs: Vec<SkillInstall>,
 }
@@ -113,7 +115,7 @@ pub(crate) struct Outside<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Expectations {
     pub(crate) session_start: Checked<CallEvidence>,
-    pub(crate) sync: Checked<SyncEvidence>,
+    pub(crate) sync: Checked<SyncAssessment>,
     pub(crate) hooks: Vec<Checked<HookExpectation>>,
     pub(crate) installs: Vec<Checked<SkillInstall>>,
     /// Decided from the transcript itself, so nothing can raise a concern about them.
@@ -150,7 +152,7 @@ pub(crate) fn gather(
         .collect();
     Facts {
         session_start: trace::session_start(&trial.hook_trace(), client.symposium_name()),
-        sync: sync::sync_record(&trial.home(), &trial.sync_records(), &trial.project()),
+        sync: sync_observations::read(&trial.home(), &trial.sync_records()),
         hooks: expected,
         installs: installed::skill_installs(
             &skills_dir(trial, client),
@@ -210,6 +212,7 @@ fn delivery_directory(trial: &Trial, client: Client, task: &Task, skill: &SkillN
 pub(crate) fn decide(
     SymposiumTrial(trial): SymposiumTrial<'_>,
     client: Client,
+    project: &PathIdentity,
     facts: Facts,
     outside: Outside<'_>,
     uses: Vec<SkillUse>,
@@ -232,14 +235,15 @@ pub(crate) fn decide(
         concerns,
     };
 
-    let mut concerns = crosscheck::sync_record(facts.sync, outside.hooks);
+    let sync_assessment = sync::sync_record(facts.sync, project);
+    let mut concerns = crosscheck::sync_record(sync_assessment.finding, outside.hooks);
     concerns.extend(protected(
         Protected::SyncRecords,
         Extent::Tree,
         &trial.sync_records(),
     ));
     let sync = Checked {
-        decided: facts.sync,
+        decided: sync_assessment,
         concerns,
     };
 
@@ -316,10 +320,17 @@ mod tests {
     }
 
     /// Facts whose evidence all passes.
-    fn passing() -> Facts {
+    fn passing(trial: &Trial) -> Facts {
+        let state = trial.sync_records().join("project-a/state.json");
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(
+            state,
+            serde_json::json!({ "last-sync": { "root": trial.project() } }).to_string(),
+        )
+        .unwrap();
         Facts {
             session_start: CallEvidence::Succeeded,
-            sync: SyncEvidence::Recorded,
+            sync: sync_observations::read(&trial.home(), &trial.sync_records()),
             hooks: vec![HookExpectation {
                 hook: on_stop(),
                 evidence: CallEvidence::Succeeded,
@@ -383,6 +394,7 @@ mod tests {
         decide(
             symposium(trial),
             Client::ClaudeCode,
+            &PathIdentity::before_launch(&trial.project()),
             facts,
             outside,
             Vec::new(),
@@ -402,7 +414,7 @@ mod tests {
     fn a_hook_record_beyond_the_runs_makes_the_hook_inconclusive() {
         let host = Host::new();
         let trial = trial(&host);
-        let mut facts = passing();
+        let mut facts = passing(&trial);
         // A record the agent wrote before the hook's own, through a script the transcript
         // does not show writing it.
         facts.hooks[0].records = 2;
@@ -433,7 +445,7 @@ mod tests {
     fn every_expectation_gives_its_reported_verdict() {
         let host = Host::new();
         let trial = trial(&host);
-        let mut facts = passing();
+        let mut facts = passing(&trial);
         facts.hooks[0].records = 2;
 
         let expectations = decided(&trial, facts, &both_ran(), &quiet(), &[]);
@@ -454,7 +466,7 @@ mod tests {
         let host = Host::new();
         let trial = trial(&host);
 
-        let expectations = decided(&trial, passing(), &both_ran(), &quiet(), &[]);
+        let expectations = decided(&trial, passing(&trial), &both_ran(), &quiet(), &[]);
 
         assert_eq!(verdicts(&expectations), [Verdict::Pass; 4]);
     }
@@ -463,7 +475,7 @@ mod tests {
     fn a_failure_with_no_concern_stays_a_failure() {
         let host = Host::new();
         let trial = trial(&host);
-        let mut facts = passing();
+        let mut facts = passing(&trial);
         facts.session_start = CallEvidence::Missing;
         let hooks = HookEvidence::Reported(HookRuns {
             runs: Vec::new(),
@@ -487,7 +499,7 @@ mod tests {
             complete: true,
         });
 
-        let expectations = decided(&trial, passing(), &hooks, &quiet(), &[]);
+        let expectations = decided(&trial, passing(&trial), &hooks, &quiet(), &[]);
         let session_start = &expectations.session_start;
 
         assert_eq!(session_start.evidence_verdict(), Verdict::Pass);
@@ -544,7 +556,7 @@ mod tests {
             ),
         ];
         for (path, expected) in cases {
-            let expectations = decided(&trial, passing(), &both_ran(), &wrote(&path), &[]);
+            let expectations = decided(&trial, passing(&trial), &both_ran(), &wrote(&path), &[]);
 
             assert_eq!(verdicts(&expectations), expected, "{}", path.display());
         }
@@ -562,14 +574,14 @@ mod tests {
 
         let client = decided(
             &trial,
-            passing(),
+            passing(&trial),
             &both_ran(),
             &quiet(),
             &[change(".claude/settings.json")],
         );
         let symposium = decided(
             &trial,
-            passing(),
+            passing(&trial),
             &both_ran(),
             &quiet(),
             &[change(SYMPOSIUM_CONFIG)],

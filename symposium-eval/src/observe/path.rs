@@ -16,6 +16,15 @@ pub(crate) struct PathIdentity {
 }
 
 impl PathIdentity {
+    /// Captures an existing absolute `path` before the agent starts.
+    pub(crate) fn before_launch(path: &Path) -> Self {
+        let primary = lexical(path).expect("a trusted trial path is absolute");
+        Self {
+            aliases: path_names(&primary),
+            primary,
+        }
+    }
+
     /// Captures `path` below `root` before the agent starts. `path` itself need not
     /// exist yet; only the runner-owned root is resolved through the filesystem.
     pub(crate) fn under(root: &Path, path: PathBuf) -> Self {
@@ -142,6 +151,15 @@ mod tests {
     #[test]
     fn dot_dot_at_the_root_stays_there() {
         assert_eq!(lexical(&root("../x")), Some(root("x")));
+    }
+
+    #[test]
+    fn a_path_matches_its_literal_name() {
+        let root = tempfile::TempDir::new().unwrap();
+        let identity = PathIdentity::before_launch(root.path());
+
+        assert_eq!(identity.primary(), root.path());
+        assert!(identity.matches(root.path()));
     }
 
     #[test]
