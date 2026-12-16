@@ -691,6 +691,134 @@ async fn sync_keeps_skills_of_a_registry_it_cannot_read() {
 }
 
 #[tokio::test]
+async fn sync_installs_skills_from_a_registry_on_any_git_host() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["unreadable-registry0", "workspace-empty0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            let ext = ctx.tempdir.join("ext");
+            let url = commit_as_git_repository(&ext);
+            point_registry_at(&mut ctx, &format!("git = \"{url}\""))?;
+
+            symposium::plugins::sync_registries(&ctx.sym, Some("ext")).await?;
+            std::fs::remove_dir_all(&ext)?;
+            ctx.symposium(&["sync"]).await?;
+
+            let skills = ctx.workspace_root.as_ref().unwrap().join(".agents/skills");
+            assert!(!find_installed_skills(&skills, "house-style").is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_registry_url_with_a_password_is_reported_and_keeps_its_skills() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["unreadable-registry0", "workspace-empty0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            ctx.symposium(&["sync"]).await?;
+            let skills = ctx.workspace_root.as_ref().unwrap().join(".agents/skills");
+            assert!(!find_installed_skills(&skills, "house-style").is_empty());
+
+            point_registry_at(
+                &mut ctx,
+                "git = \"https://oauth2:secret-token@gitlab.example.com/team/plugins.git\"",
+            )?;
+            let events = ctx.sync_with_report(tracing::Level::INFO).await?;
+
+            assert!(!find_installed_skills(&skills, "house-style").is_empty());
+            let warnings: Vec<&str> = events
+                .iter()
+                .filter(|e| e["kind"] == "warning")
+                .filter_map(|e| e["message"].as_str())
+                .collect();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|m| m.contains("`ext`") && m.contains("password")),
+                "{warnings:?}"
+            );
+            assert!(
+                warnings.iter().all(|m| !m.contains("secret-token")),
+                "{warnings:?}"
+            );
+            let listed = symposium::plugins::list_plugins(&ctx.sym).await;
+            let ext = listed.iter().find(|p| p.name == "ext").unwrap();
+            assert_eq!(ext.git_url.as_deref(), Some("<refused URL>"));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn point_registry_at(ctx: &mut symposium_testlib::TestContext, source: &str) -> anyhow::Result<()> {
+    let config_dir = ctx.sym.config_dir().to_path_buf();
+    let config = config_dir.join("config.toml");
+    let contents = std::fs::read_to_string(&config)?
+        .lines()
+        .map(|line| {
+            if line.starts_with("path = ") {
+                source
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&config, contents)?;
+    ctx.sym = symposium::config::Symposium::from_dir(&config_dir);
+    Ok(())
+}
+
+fn commit_as_git_repository(dir: &Path) -> String {
+    let empty_config = dir.with_extension("gitconfig");
+    std::fs::write(&empty_config, "").unwrap();
+    for args in [
+        &["init", "--quiet"][..],
+        &["add", "."],
+        &["commit", "--quiet", "-m", "plugins"],
+    ] {
+        let mut command = std::process::Command::new("git");
+        for name in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ] {
+            command.env_remove(name);
+        }
+        let output = command
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &empty_config)
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-C"])
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let path = dir.to_string_lossy().replace('\\', "/");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+#[tokio::test]
 async fn sync_cleans_up_without_a_user_plugins_directory() {
     with_fixture(
         TestMode::SimulationOnly,
@@ -856,6 +984,10 @@ async fn sync_keeps_skills_and_hooks_while_the_config_cannot_be_read() {
             .cache_path_for_url("https://github.com/symposium-dev/recommendations")
             .unwrap();
             std::fs::create_dir_all(&recommendations)?;
+            std::fs::write(
+                recommendations.join(symposium_install::git::CACHE_META_FILENAME),
+                r#"{"commit_sha":"0","fetched_at":"2000-01-01T00:00:00Z","source_url":""}"#,
+            )?;
 
             let config_dir = ctx.sym.config_dir().to_path_buf();
             let config = config_dir.join("config.toml");

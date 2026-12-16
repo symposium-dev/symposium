@@ -7,9 +7,9 @@
 //! git-specific part is [`refresh`](PackageManager::refresh): pulling the latest
 //! content — which is exactly the operation a [`PathPm`] has no work to do for.
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use symposium_install::UpdateLevel;
-use symposium_install::git::GitCacheManager;
+use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, PluginCacheMeta};
 
 use super::{
     FetchedPackage, PackageId, PackageManager, PathPm, PluginInfo, PluginListing, RegistrySource,
@@ -25,36 +25,44 @@ pub struct GitPm {
     /// Install context, used to build a [`GitCacheManager`] for refreshing.
     ctx: symposium_install::InstallContext,
     /// Reads delegate here — the cache directory the repository unpacks into.
-    inner: PathPm,
+    inner: std::result::Result<PathPm, String>,
 }
 
 impl GitPm {
     /// A git registry named `name` for `git_url`, cached under
-    /// [`REGISTRY_CACHE_SUBDIR`]. `None` if the URL can't be resolved to a
-    /// cache path (a malformed URL) — the caller skips it with a warning.
+    /// [`REGISTRY_CACHE_SUBDIR`].
     pub fn new(
         name: impl Into<String>,
         git_url: impl Into<String>,
         ctx: symposium_install::InstallContext,
-    ) -> Option<Self> {
+    ) -> Self {
         let name = name.into();
         let git_url = git_url.into();
-        let content_dir =
-            GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR).cache_path_for_url(&git_url)?;
-        let inner = PathPm::new(name.clone(), content_dir);
-        Some(Self {
+        let inner = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
+            .cache_path_for_registry_url(&git_url)
+            .map(|content_dir| PathPm::new(name.clone(), content_dir))
+            .map_err(|e| format!("{e:#}"));
+        Self {
             name,
             git_url,
             ctx,
             inner,
-        })
+        }
+    }
+
+    fn inner(&self) -> Result<&PathPm> {
+        self.inner
+            .as_ref()
+            .map_err(|e| anyhow!("registry `{}`: {e}", self.name))
     }
 
     /// Where this registry's content comes from, for `plugin list`.
     pub fn source(&self) -> RegistrySource {
-        RegistrySource::Git {
-            url: self.git_url.clone(),
-        }
+        let url = match &self.inner {
+            Ok(_) => self.git_url.clone(),
+            Err(_) => "<refused URL>".to_string(),
+        };
+        RegistrySource::Git { url }
     }
 }
 
@@ -68,12 +76,24 @@ impl PackageManager for GitPm {
     /// say what it offers, which is not the same as offering nothing.
     async fn active_plugins(&self, deps: &[PackageId]) -> Result<PluginListing> {
         let name = &self.name;
-        if !self.inner.dir.exists() {
+        let inner = self.inner()?;
+        let fetched_commit = || {
+            std::fs::read(inner.dir.join(CACHE_META_FILENAME))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<PluginCacheMeta>(&bytes).ok())
+                .map(|meta| meta.commit_sha)
+        };
+        let before = fetched_commit();
+        if before.is_none() {
             anyhow::bail!(
                 "registry `{name}` has not been fetched yet; run `symposium plugin sync {name}`"
             );
         }
-        self.inner.active_plugins(deps).await
+        let listing = inner.active_plugins(deps).await?;
+        if fetched_commit() != before {
+            anyhow::bail!("registry `{name}` was updated while it was read; run the command again");
+        }
+        Ok(listing)
     }
 
     async fn load_plugin(
@@ -81,21 +101,21 @@ impl PackageManager for GitPm {
         id: &PackageId,
         update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
-        self.inner.load_plugin(id, update).await
+        self.inner()?.load_plugin(id, update).await
     }
 
     async fn search(&self, query: &str) -> Result<Vec<PluginInfo>> {
-        self.inner.search(query).await
+        self.inner()?.search(query).await
     }
 
     async fn fetch(&self, id: &PackageId, update: UpdateLevel) -> Result<FetchedPackage> {
-        self.inner.fetch(id, update).await
+        self.inner()?.fetch(id, update).await
     }
 
     /// Pull the repository at `update`.
     async fn refresh(&self, update: UpdateLevel) -> Result<bool> {
         GitCacheManager::new(&self.ctx, REGISTRY_CACHE_SUBDIR)
-            .fetch_url(&self.git_url, update)
+            .fetch_registry_url(&self.git_url, update)
             .await?;
         Ok(true)
     }
@@ -113,8 +133,7 @@ mod tests {
             "symposium-recommendations",
             "https://github.com/symposium-dev/recommendations",
             ctx,
-        )
-        .expect("a well-formed URL resolves to a cache path");
+        );
         assert_eq!(pm.name(), "symposium-recommendations");
         match pm.source() {
             RegistrySource::Git { url } => {
@@ -122,5 +141,30 @@ mod tests {
             }
             RegistrySource::Path { .. } => panic!("expected a git registry source"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_cache_without_valid_metadata_reads_as_not_fetched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = symposium_install::InstallContext::new(tmp.path().to_path_buf());
+        let url = "git@gitlab.example.com:team/plugins.git";
+        let dir = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
+            .cache_path_for_registry_url(url)
+            .unwrap();
+        let pm = GitPm::new("team", url, ctx);
+        std::fs::create_dir_all(dir.join("plugin")).unwrap();
+        std::fs::write(dir.join("plugin/SKILL.md"), "---\nname: plugin\n---\n").unwrap();
+
+        assert!(pm.active_plugins(&[]).await.is_err());
+        for meta in ["", "{}"] {
+            std::fs::write(dir.join(CACHE_META_FILENAME), meta).unwrap();
+            assert!(pm.active_plugins(&[]).await.is_err(), "{meta:?}");
+        }
+        std::fs::write(
+            dir.join(CACHE_META_FILENAME),
+            r#"{"commit_sha":"0","fetched_at":"2000-01-01T00:00:00Z","source_url":""}"#,
+        )
+        .unwrap();
+        assert!(pm.active_plugins(&[]).await.is_ok());
     }
 }

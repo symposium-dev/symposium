@@ -18,6 +18,8 @@ symposium plugin sync [PROVIDER]
 
 Fetch or update git-based plugin sources. If a provider name is given, syncs only that provider (ignoring `auto-update` settings). If omitted, syncs all providers that have `auto-update = true`. The [audits list](./audits.md#where-audits-come-from), when it is on, is synced with them, or alone as `symposium-audits`.
 
+A registry outside GitHub is fetched with your own `git`, which may ask for a passphrase or a password here, as `git clone` would (see [Git registries](./configuration.md#git-registries)).
+
 ### `symposium plugin list`
 
 ```bash
