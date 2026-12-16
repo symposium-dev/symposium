@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::config::ConfigChange;
 use super::log::CallEvidence;
-use super::sync::SyncEvidence;
+use super::sync::SyncFinding;
 use crate::client::{
     CappedText, HookEvent, HookEvidence, HookResult, HookRuns, ObservedPath, ToolActivity,
     ToolResult,
@@ -271,10 +271,10 @@ pub(crate) fn session_start_trace(trace: CallEvidence, hooks: &HookEvidence) -> 
 /// Symposium's sync record, against the client's report of the `SessionStart` it is
 /// written in. A sync can finish before the hook fails, and the hook can succeed after
 /// a sync fails, so only a hook that never ran contradicts a record.
-pub(crate) fn sync_record(sync: SyncEvidence, hooks: &HookEvidence) -> Vec<Concern> {
+pub(crate) fn sync_record(sync: SyncFinding, hooks: &HookEvidence) -> Vec<Concern> {
     let event = HookEvent::SessionStart;
     match observed(hooks, &event) {
-        Some(runs) if sync == SyncEvidence::Recorded => record_of_a_run(seen(runs, &event), event),
+        Some(runs) if sync == SyncFinding::Recorded => record_of_a_run(seen(runs, &event), event),
         _ => Vec::new(),
     }
 }
@@ -528,8 +528,8 @@ mod tests {
     #[test]
     fn a_sync_record_is_contradicted_only_by_a_session_start_that_never_ran() {
         let event = HookEvent::SessionStart;
-        let recorded = SyncEvidence::Recorded;
-        let rows: [(SyncEvidence, HookEvidence, &[Kind]); 6] = [
+        let recorded = SyncFinding::Recorded;
+        let rows: [(SyncFinding, HookEvidence, &[Kind]); 6] = [
             (recorded, reported(event.clone(), &[SUCCESS], true), &[]),
             (
                 recorded,
@@ -545,12 +545,12 @@ mod tests {
             (recorded, reported(event.clone(), &[FAILURE], true), &[]),
             // A hook can succeed after its sync failed.
             (
-                SyncEvidence::NotRecorded,
+                SyncFinding::NotRecorded,
                 reported(event.clone(), &[SUCCESS], true),
                 &[],
             ),
             (
-                SyncEvidence::Unknown,
+                SyncFinding::Unknown,
                 reported(event.clone(), &[], true),
                 &[],
             ),
@@ -638,7 +638,7 @@ mod tests {
         let only_stop = HookEvidence::Reported(runs);
 
         assert_eq!(session_start_trace(Succeeded, &only_stop), []);
-        assert_eq!(sync_record(SyncEvidence::Recorded, &only_stop), []);
+        assert_eq!(sync_record(SyncFinding::Recorded, &only_stop), []);
         assert_eq!(
             kinds(&plugin_hook_record(
                 Succeeded,
@@ -655,7 +655,7 @@ mod tests {
         let unsupported = HookEvidence::Unsupported;
 
         assert_eq!(session_start_trace(Succeeded, &unsupported), []);
-        assert_eq!(sync_record(SyncEvidence::Recorded, &unsupported), []);
+        assert_eq!(sync_record(SyncFinding::Recorded, &unsupported), []);
         assert_eq!(
             plugin_hook_record(Succeeded, 1, &HookEvent::Stop, &unsupported),
             []

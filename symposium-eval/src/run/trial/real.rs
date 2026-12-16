@@ -48,6 +48,12 @@ fn symposium_stop_hook_formats_the_submission_and_the_trial_passes() {
         json!([]),
         "{result:#}"
     );
+    let sync = &result["expectations"]["sync"]["sync_recorded"];
+    assert_eq!(sync["finding"], "recorded", "{result:#}");
+    let source = sync["sources"][0]["source"]
+        .as_str()
+        .expect("the sync finding names its retained source");
+    assert!(trial.directory.join(source).is_file(), "{source}");
 }
 
 #[test]

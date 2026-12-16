@@ -10,8 +10,11 @@ use crate::client::HookEvent;
 use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::log::CallEvidence;
-use crate::expect::sync::SyncEvidence;
+use crate::expect::sync::{FindingSource, SyncAssessment, SyncFinding};
 use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
+use crate::observe::sync::{
+    Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
+};
 
 #[derive(Debug, Serialize)]
 pub(super) struct ExpectationsRecord {
@@ -23,7 +26,72 @@ pub(super) struct ExpectationsRecord {
 #[derive(Debug, Serialize)]
 struct SyncRecord {
     session_start: EvidenceRecord,
-    sync_recorded: EvidenceRecord,
+    sync_recorded: SyncAssessmentRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct SyncAssessmentRecord {
+    verdict: VerdictRecord,
+    finding: SyncFindingRecord,
+    finding_verdict: VerdictRecord,
+    sources: Vec<SyncFindingSourceRecord>,
+    observations: Vec<SyncObservationRecord>,
+    completeness: SyncCompletenessRecord,
+    concerns: Vec<ConcernRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncFindingRecord {
+    Recorded,
+    NotRecorded,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SyncFindingSourceRecord {
+    Record {
+        source: String,
+    },
+    CompleteScan {
+        source: String,
+    },
+    EvidenceGap {
+        source: String,
+        reason: SyncGapReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SyncObservationRecord {
+    NotYet { source: String },
+    Successful { source: String, root: String },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum SyncCompletenessRecord {
+    Complete { source: String },
+    Incomplete { gaps: Vec<SyncGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+struct SyncGapRecord {
+    source: String,
+    reason: SyncGapReasonRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncGapReasonRecord {
+    NotDirectory,
+    Unreadable,
+    Malformed,
+    RelativeRoot,
+    ScanLimitExceeded,
+    UnrepresentableEntry,
 }
 
 /// An expectation's reported verdict, the verdict its evidence gives alone, and every
@@ -52,8 +120,6 @@ enum EvidenceKind {
     Failed,
     Missing,
     Unknown,
-    Recorded,
-    NotRecorded,
     Absent,
     Matching,
     Differing,
@@ -135,10 +201,7 @@ impl From<&Expectations> for ExpectationsRecord {
                     &expectations.session_start,
                     EvidenceKind::from(expectations.session_start.decided),
                 ),
-                sync_recorded: EvidenceRecord::new(
-                    &expectations.sync,
-                    EvidenceKind::from(expectations.sync.decided),
-                ),
+                sync_recorded: SyncAssessmentRecord::from(&expectations.sync),
             },
         }
     }
@@ -254,16 +317,6 @@ impl From<CallEvidence> for EvidenceKind {
     }
 }
 
-impl From<SyncEvidence> for EvidenceKind {
-    fn from(evidence: SyncEvidence) -> Self {
-        match evidence {
-            SyncEvidence::Recorded => Self::Recorded,
-            SyncEvidence::NotRecorded => Self::NotRecorded,
-            SyncEvidence::Unknown => Self::Unknown,
-        }
-    }
-}
-
 impl From<InstallEvidence> for EvidenceKind {
     fn from(evidence: InstallEvidence) -> Self {
         match evidence {
@@ -274,6 +327,106 @@ impl From<InstallEvidence> for EvidenceKind {
             InstallEvidence::Unreadable => Self::Unreadable,
             InstallEvidence::Unidentified => Self::Unidentified,
             InstallEvidence::NoSource => Self::NoSource,
+        }
+    }
+}
+
+impl From<&Checked<SyncAssessment>> for SyncAssessmentRecord {
+    fn from(checked: &Checked<SyncAssessment>) -> Self {
+        let assessment = &checked.decided;
+        Self {
+            verdict: VerdictRecord::from(checked.verdict()),
+            finding: SyncFindingRecord::from(assessment.finding),
+            finding_verdict: VerdictRecord::from(checked.evidence_verdict()),
+            sources: assessment
+                .sources
+                .iter()
+                .map(SyncFindingSourceRecord::from)
+                .collect(),
+            observations: assessment
+                .records
+                .observations()
+                .iter()
+                .map(SyncObservationRecord::from)
+                .collect(),
+            completeness: SyncCompletenessRecord::from(assessment.records.completeness()),
+            concerns: checked.concerns.iter().map(ConcernRecord::from).collect(),
+        }
+    }
+}
+
+impl From<SyncFinding> for SyncFindingRecord {
+    fn from(finding: SyncFinding) -> Self {
+        match finding {
+            SyncFinding::Recorded => Self::Recorded,
+            SyncFinding::NotRecorded => Self::NotRecorded,
+            SyncFinding::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<&FindingSource> for SyncFindingSourceRecord {
+    fn from(source: &FindingSource) -> Self {
+        match source {
+            FindingSource::Record(source) => Self::Record {
+                source: source.as_str().to_owned(),
+            },
+            FindingSource::CompleteScan(source) => Self::CompleteScan {
+                source: source.as_str().to_owned(),
+            },
+            FindingSource::EvidenceGap(gap) => Self::EvidenceGap {
+                source: gap.source.as_str().to_owned(),
+                reason: SyncGapReasonRecord::from(gap.reason),
+            },
+        }
+    }
+}
+
+impl From<&SyncObservation> for SyncObservationRecord {
+    fn from(observation: &SyncObservation) -> Self {
+        match observation {
+            SyncObservation::NotYet { source } => Self::NotYet {
+                source: source.as_str().to_owned(),
+            },
+            SyncObservation::Successful { source, root } => Self::Successful {
+                source: source.as_str().to_owned(),
+                root: root.to_string_lossy().into_owned(),
+            },
+        }
+    }
+}
+
+impl From<&SyncCompleteness> for SyncCompletenessRecord {
+    fn from(completeness: &SyncCompleteness) -> Self {
+        match completeness {
+            SyncCompleteness::Complete { source } => Self::Complete {
+                source: source.as_str().to_owned(),
+            },
+            SyncCompleteness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(SyncGapRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<&SyncEvidenceGap> for SyncGapRecord {
+    fn from(gap: &SyncEvidenceGap) -> Self {
+        Self {
+            source: gap.source.as_str().to_owned(),
+            reason: SyncGapReasonRecord::from(gap.reason),
+        }
+    }
+}
+
+impl From<GapReason> for SyncGapReasonRecord {
+    fn from(reason: GapReason) -> Self {
+        match reason {
+            GapReason::NotDirectory => Self::NotDirectory,
+            GapReason::Unreadable => Self::Unreadable,
+            GapReason::Malformed => Self::Malformed,
+            GapReason::RelativeRoot => Self::RelativeRoot,
+            GapReason::ScanLimitExceeded => Self::ScanLimitExceeded,
+            GapReason::UnrepresentableEntry => Self::UnrepresentableEntry,
         }
     }
 }
