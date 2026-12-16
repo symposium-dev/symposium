@@ -71,12 +71,23 @@ expression: result
         "SessionStart",
         "Stop"
       ],
+      "completeness": {
+        "status": "incomplete",
+        "gaps": [
+          {
+            "reason": "transcript_damaged"
+          }
+        ]
+      },
       "runs": [
         {
           "event": "SessionStart",
           "result": {
             "status": "succeeded",
             "exit_code": 0
+          },
+          "source": {
+            "response_line": 1
           }
         },
         {
@@ -84,6 +95,9 @@ expression: result
           "result": {
             "status": "failed",
             "exit_code": 2
+          },
+          "source": {
+            "response_line": 2
           }
         },
         {
@@ -91,12 +105,18 @@ expression: result
           "result": {
             "status": "cancelled",
             "exit_code": null
+          },
+          "source": {
+            "response_line": 3
           }
         },
         {
           "event": "Stop",
           "result": {
             "status": "no_response"
+          },
+          "source": {
+            "response_line": 4
           }
         },
         {
@@ -105,10 +125,12 @@ expression: result
             "status": "other",
             "outcome": "deferred",
             "exit_code": 7
+          },
+          "source": {
+            "response_line": 5
           }
         }
-      ],
-      "complete": false
+      ]
     }
   },
   "code": {

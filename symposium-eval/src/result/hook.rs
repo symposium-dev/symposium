@@ -3,9 +3,13 @@
 //! These are observations, not claims. The expectation records separately retain the
 //! proof that interprets them.
 
+use std::num::NonZeroUsize;
+
 use serde::Serialize;
 
-use crate::client::{HookEvent, HookEvidence, HookResult, HookRun, HookRuns};
+use crate::observe::client_hook::{
+    ClientHooks, Completeness, EvidenceGap, HookEvent, HookResult, HookRun,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -13,15 +17,43 @@ pub(super) enum TranscriptHookEvidenceRecord {
     Unsupported,
     Reported {
         observed_events: Vec<String>,
-        runs: Vec<TranscriptHookRunRecord>,
-        complete: bool,
+        completeness: CompletenessRecord,
+        runs: Vec<HookRunRecord>,
     },
 }
 
 #[derive(Debug, Serialize)]
-pub(super) struct TranscriptHookRunRecord {
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum CompletenessRecord {
+    Complete { ending_line: usize },
+    Incomplete { gaps: Vec<EvidenceGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct EvidenceGapRecord {
+    reason: EvidenceGapReasonRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum EvidenceGapReasonRecord {
+    SourceUnavailable,
+    TranscriptDamaged,
+    ProvenanceMismatch,
+    SessionEndMissing,
+    UnattributedRun,
+    UnpairedResponse,
+    UnreadableRun,
+    ObservationLimit,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct HookRunRecord {
     event: String,
     result: HookResultRecord,
+    source: HookSourceRecord,
 }
 
 #[derive(Debug, Serialize)]
@@ -43,39 +75,85 @@ pub(super) enum HookResultRecord {
     },
 }
 
-impl From<&HookEvidence> for TranscriptHookEvidenceRecord {
-    fn from(evidence: &HookEvidence) -> Self {
-        match evidence {
-            HookEvidence::Unsupported => Self::Unsupported,
-            HookEvidence::Reported(runs) => Self::from(runs),
+#[derive(Debug, Serialize)]
+pub(super) struct HookSourceRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_line: Option<usize>,
+}
+
+impl From<&ClientHooks> for TranscriptHookEvidenceRecord {
+    fn from(hooks: &ClientHooks) -> Self {
+        match hooks {
+            ClientHooks::Unsupported => Self::Unsupported,
+            ClientHooks::Reported(runs) => Self::Reported {
+                observed_events: runs
+                    .observed()
+                    .iter()
+                    .map(event_name)
+                    .map(str::to_owned)
+                    .collect(),
+                completeness: CompletenessRecord::from(runs.completeness()),
+                runs: runs.runs().iter().map(HookRunRecord::from).collect(),
+            },
         }
     }
 }
 
-impl From<&HookRuns> for TranscriptHookEvidenceRecord {
-    fn from(hooks: &HookRuns) -> Self {
-        Self::Reported {
-            observed_events: hooks
-                .observed
-                .iter()
-                .map(event_name)
-                .map(str::to_owned)
-                .collect(),
-            runs: hooks
-                .runs
-                .iter()
-                .map(TranscriptHookRunRecord::from)
-                .collect(),
-            complete: hooks.complete,
+impl From<&Completeness> for CompletenessRecord {
+    fn from(completeness: &Completeness) -> Self {
+        match completeness {
+            Completeness::Complete { ending_line } => Self::Complete {
+                ending_line: ending_line.get(),
+            },
+            Completeness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(EvidenceGapRecord::from).collect(),
+            },
         }
     }
 }
 
-impl From<&HookRun> for TranscriptHookRunRecord {
+impl From<EvidenceGap> for EvidenceGapRecord {
+    fn from(gap: EvidenceGap) -> Self {
+        let (reason, line) = match gap {
+            EvidenceGap::SourceUnavailable => (EvidenceGapReasonRecord::SourceUnavailable, None),
+            EvidenceGap::TranscriptDamaged { line } => {
+                (EvidenceGapReasonRecord::TranscriptDamaged, line)
+            }
+            EvidenceGap::ProvenanceMismatch { line } => {
+                (EvidenceGapReasonRecord::ProvenanceMismatch, line)
+            }
+            EvidenceGap::SessionEndMissing => (EvidenceGapReasonRecord::SessionEndMissing, None),
+            EvidenceGap::UnattributedRun { line } => {
+                (EvidenceGapReasonRecord::UnattributedRun, Some(line))
+            }
+            EvidenceGap::UnpairedResponse { line } => {
+                (EvidenceGapReasonRecord::UnpairedResponse, Some(line))
+            }
+            EvidenceGap::UnreadableRun { line } => {
+                (EvidenceGapReasonRecord::UnreadableRun, Some(line))
+            }
+            EvidenceGap::ObservationLimit { line } => {
+                (EvidenceGapReasonRecord::ObservationLimit, line)
+            }
+        };
+        Self {
+            reason,
+            line: line.map(NonZeroUsize::get),
+        }
+    }
+}
+
+impl From<&HookRun> for HookRunRecord {
     fn from(run: &HookRun) -> Self {
         Self {
-            event: event_name(&run.event).to_owned(),
+            event: super::capped_copy(event_name(&run.event)),
             result: HookResultRecord::from(&run.result),
+            source: HookSourceRecord {
+                started_line: run.source.started_line().map(NonZeroUsize::get),
+                response_line: run.source.response_line().map(NonZeroUsize::get),
+            },
         }
     }
 }
@@ -94,7 +172,7 @@ impl From<&HookResult> for HookResultRecord {
             },
             HookResult::NoResponse => Self::NoResponse,
             HookResult::Other { outcome, exit_code } => Self::Other {
-                outcome: outcome.clone(),
+                outcome: super::capped_copy(outcome),
                 exit_code: *exit_code,
             },
         }
@@ -103,9 +181,5 @@ impl From<&HookResult> for HookResultRecord {
 
 /// An event by Symposium's name for it.
 pub(super) fn event_name(event: &HookEvent) -> &str {
-    match event {
-        HookEvent::SessionStart => "SessionStart",
-        HookEvent::Stop => "Stop",
-        HookEvent::Other(name) => name,
-    }
+    event.name()
 }

@@ -244,10 +244,24 @@ fn sanitized(error: &dyn std::error::Error) -> String {
 
 /// `text`, cut on a character boundary to at most [`MAX_ERROR`] bytes, marker included.
 fn capped(mut text: String) -> String {
-    if text.len() > MAX_ERROR {
-        let end = text.floor_char_boundary(MAX_ERROR - CUT.len());
+    if let Some(end) = cap_at(&text) {
         text.truncate(end);
         text.push_str(CUT);
     }
     text
+}
+
+/// A bounded copy of client-owned text.
+fn capped_copy(text: &str) -> String {
+    let Some(end) = cap_at(text) else {
+        return text.to_owned();
+    };
+    let mut copy = String::with_capacity(MAX_ERROR);
+    copy.push_str(&text[..end]);
+    copy.push_str(CUT);
+    copy
+}
+
+fn cap_at(text: &str) -> Option<usize> {
+    (text.len() > MAX_ERROR).then(|| text.floor_char_boundary(MAX_ERROR - CUT.len()))
 }

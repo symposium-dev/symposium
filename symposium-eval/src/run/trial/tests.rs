@@ -15,11 +15,11 @@ use serde_json::Value;
 
 use super::*;
 use crate::client::{
-    Completion, HookEvidence, InstalledSkill, Reading, SessionIntroduction, Summary, ToolActivity,
-    Usage,
+    Completion, InstalledSkill, Reading, SessionIntroduction, Summary, ToolActivity, Usage,
 };
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation, Local};
+use crate::observe::client_hook::ClientHooks;
 use crate::observe::skill::SkillLoads;
 use crate::result::{Deadlines, IsolationMode, SymposiumBuild};
 use crate::run::client::Client;
@@ -287,14 +287,14 @@ impl ClientRunner for Stub {
                 Completion::Missing
             }),
             skill_loads: SkillLoads::unread(),
-            hooks: HookEvidence::Unsupported,
+            hooks: ClientHooks::Unsupported,
             activity: ToolActivity::unread(),
             summary: Summary::unread(Usage::Unsupported),
         }
     }
 
-    fn unread_hooks(&self) -> HookEvidence {
-        HookEvidence::Unsupported
+    fn unread_hooks(&self) -> ClientHooks {
+        ClientHooks::Unsupported
     }
 
     fn unread_usage(&self) -> Usage {

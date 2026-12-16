@@ -13,9 +13,8 @@ use insta::assert_json_snapshot;
 
 use super::*;
 use crate::client::{
-    CappedText, ClientError, Ended, Execution, FileMutation, HookEvent,
-    HookEvidence as ClientHookEvidence, HookResult, HookRun, HookRuns, ObservedPath, ShellCommand,
-    Summary, Tokens, ToolActivity, ToolResult, Usage,
+    CappedText, ClientError, Ended, Execution, FileMutation, ObservedPath, ShellCommand, Summary,
+    Tokens, ToolActivity, ToolResult, Usage,
 };
 use crate::expect::config::{Change as ConfigChangeKind, ConfigChange, Root as ConfigRoot};
 use crate::expect::crosscheck::{Extent, Protected, ProtectedRoot};
@@ -27,6 +26,11 @@ use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::sync::{self, SyncAssessment, SyncEvidence, SyncFinding, SyncRecorded};
 use crate::expect::{Verdict, skill_use};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
+use crate::observe::client_hook::{
+    ClientHooks, Completeness as ClientHookCompleteness, EvidenceGap as ClientHookGap, HookEvent,
+    HookResult as ClientHookResult, HookRun as ClientHookRun, HookRuns as ClientHookRuns,
+    TranscriptSpan as ClientHookSource,
+};
 use crate::observe::hook::{
     Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
     HookLog, HookObservation, HookSource, PluginCall, TraceCall,
@@ -76,7 +80,7 @@ pub(super) fn execution(ended: Ended, usage: Usage) -> Execution {
                 ending_line: NonZeroUsize::new(8).unwrap(),
             },
         ),
-        hooks: ClientHookEvidence::Unsupported,
+        hooks: ClientHooks::Unsupported,
         activity: ToolActivity::unread(),
         summary: Summary {
             model: Some("claude-haiku-5-5".to_owned()),
@@ -175,6 +179,29 @@ fn expected_hook(name: &str, event: HookEvent) -> ExpectedHook {
     }
 }
 
+fn client_hook_run(event: HookEvent, result: ClientHookResult, line: usize) -> ClientHookRun {
+    ClientHookRun {
+        event,
+        result,
+        source: ClientHookSource::responded(None, NonZeroUsize::new(line).unwrap()),
+    }
+}
+
+fn client_hooks(
+    runs: Vec<ClientHookRun>,
+    observed: &'static [HookEvent],
+    complete: bool,
+) -> ClientHooks {
+    let completeness = if complete {
+        ClientHookCompleteness::Complete {
+            ending_line: NonZeroUsize::new(runs.len() + 1).unwrap(),
+        }
+    } else {
+        ClientHookCompleteness::incomplete(ClientHookGap::TranscriptDamaged { line: None })
+    };
+    ClientHooks::Reported(ClientHookRuns::new(runs, observed, completeness))
+}
+
 fn hook_finding<C>(
     claim: C,
     finding: HookFinding,
@@ -212,14 +239,15 @@ pub(super) fn expectations() -> Expectations {
                 HookFinding::Succeeded,
                 2,
                 &HookEvent::Stop,
-                &ClientHookEvidence::Reported(HookRuns {
-                    runs: vec![HookRun {
-                        event: HookEvent::Stop,
-                        result: HookResult::Succeeded { exit_code: Some(0) },
-                    }],
-                    observed: &[HookEvent::Stop],
-                    complete: true,
-                }),
+                &client_hooks(
+                    vec![client_hook_run(
+                        HookEvent::Stop,
+                        ClientHookResult::Succeeded { exit_code: Some(0) },
+                        1,
+                    )],
+                    &[HookEvent::Stop],
+                    true,
+                ),
             ),
         ),
         records: 2,
@@ -338,28 +366,37 @@ fn a_graded_symposium_trial() {
 fn every_transcript_hook_fact_has_a_stable_record() {
     const OBSERVED: &[HookEvent] = &[HookEvent::SessionStart, HookEvent::Stop];
 
-    let run = |event, result| HookRun { event, result };
     let mut execution = execution(Ended::Completed, Usage::Unknown);
-    execution.hooks = ClientHookEvidence::Reported(HookRuns {
-        runs: vec![
-            run(
+    execution.hooks = client_hooks(
+        vec![
+            client_hook_run(
                 HookEvent::SessionStart,
-                HookResult::Succeeded { exit_code: Some(0) },
+                ClientHookResult::Succeeded { exit_code: Some(0) },
+                1,
             ),
-            run(HookEvent::Stop, HookResult::Failed { exit_code: Some(2) }),
-            run(HookEvent::Stop, HookResult::Cancelled { exit_code: None }),
-            run(HookEvent::Stop, HookResult::NoResponse),
-            run(
+            client_hook_run(
+                HookEvent::Stop,
+                ClientHookResult::Failed { exit_code: Some(2) },
+                2,
+            ),
+            client_hook_run(
+                HookEvent::Stop,
+                ClientHookResult::Cancelled { exit_code: None },
+                3,
+            ),
+            client_hook_run(HookEvent::Stop, ClientHookResult::NoResponse, 4),
+            client_hook_run(
                 HookEvent::Other("Notification".to_owned()),
-                HookResult::Other {
+                ClientHookResult::Other {
                     outcome: "deferred".to_owned(),
                     exit_code: Some(7),
                 },
+                5,
             ),
         ],
-        observed: OBSERVED,
-        complete: false,
-    });
+        OBSERVED,
+        false,
+    );
     let grading = passing();
 
     let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
@@ -589,11 +626,7 @@ fn every_hook_gap_has_a_stable_record() {
 #[test]
 fn every_hook_crosscheck_source_has_a_stable_record() {
     let mut expectations = expectations();
-    let transcript_hooks = ClientHookEvidence::Reported(HookRuns {
-        runs: Vec::new(),
-        observed: &[HookEvent::Stop],
-        complete: false,
-    });
+    let transcript_hooks = client_hooks(Vec::new(), &[HookEvent::Stop], false);
     let host = Host::new();
     let batch = host.batch();
     let hook_records = batch
@@ -755,11 +788,7 @@ fn a_sync_crosscheck_has_a_stable_proof_record() {
             },
         ),
     );
-    let hooks = ClientHookEvidence::Reported(HookRuns {
-        runs: Vec::new(),
-        observed: &[HookEvent::SessionStart],
-        complete: true,
-    });
+    let hooks = client_hooks(Vec::new(), &[HookEvent::SessionStart], true);
     expectations.sync = sync::decide(
         assessment,
         crate::expect::crosscheck::sync_record(SyncFinding::Recorded, &hooks),
@@ -792,11 +821,7 @@ fn every_sync_crosscheck_source_has_a_stable_record() {
             },
         ),
     );
-    let hooks = ClientHookEvidence::Reported(HookRuns {
-        runs: Vec::new(),
-        observed: &[HookEvent::SessionStart],
-        complete: false,
-    });
+    let hooks = client_hooks(Vec::new(), &[HookEvent::SessionStart], false);
     let mutation = FileMutation {
         path: ObservedPath::Readable {
             reported: "state.json".to_owned(),
@@ -879,6 +904,131 @@ fn a_trial_whose_client_never_launched() {
 #[test]
 fn a_baseline_trial_whose_usage_is_unknown() {
     let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_client_hook_observation_has_a_stable_record() {
+    let source = |started, response| match (NonZeroUsize::new(started), NonZeroUsize::new(response))
+    {
+        (started, Some(response)) => ClientHookSource::responded(started, response),
+        (Some(started), None) => ClientHookSource::unanswered(started),
+        (None, None) => unreachable!("the test always names a source line"),
+    };
+    let run = |event, result, source| ClientHookRun {
+        event,
+        result,
+        source,
+    };
+    let runs = vec![
+        run(
+            HookEvent::SessionStart,
+            ClientHookResult::Succeeded { exit_code: Some(0) },
+            source(2, 3),
+        ),
+        run(
+            HookEvent::Stop,
+            ClientHookResult::Failed { exit_code: Some(2) },
+            source(4, 5),
+        ),
+        run(
+            HookEvent::Stop,
+            ClientHookResult::Cancelled { exit_code: None },
+            source(6, 7),
+        ),
+        run(HookEvent::Stop, ClientHookResult::NoResponse, source(8, 0)),
+        run(
+            HookEvent::Other("Notification".to_owned()),
+            ClientHookResult::Other {
+                outcome: "future".to_owned(),
+                exit_code: Some(3),
+            },
+            source(0, 9),
+        ),
+    ];
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.hooks = ClientHooks::Reported(ClientHookRuns::new(
+        runs,
+        &[HookEvent::SessionStart, HookEvent::Stop],
+        ClientHookCompleteness::Complete {
+            ending_line: NonZeroUsize::new(10).unwrap(),
+        },
+    ));
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn unknown_client_hook_text_is_bounded_in_the_result() {
+    let long = "é".repeat(MAX_ERROR);
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.hooks = ClientHooks::Reported(ClientHookRuns::new(
+        vec![ClientHookRun {
+            event: HookEvent::Other(long.clone()),
+            result: ClientHookResult::Other {
+                outcome: long,
+                exit_code: None,
+            },
+            source: ClientHookSource::responded(None, NonZeroUsize::MIN),
+        }],
+        &[HookEvent::SessionStart, HookEvent::Stop],
+        ClientHookCompleteness::Complete {
+            ending_line: NonZeroUsize::MIN,
+        },
+    ));
+    let grading = passing();
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    let json = serde_json::to_value(result).unwrap();
+    let run = &json["session"]["hooks"]["runs"][0];
+    for text in [run["event"].as_str(), run["result"]["outcome"].as_str()] {
+        let text = text.unwrap();
+        assert_eq!(text.len(), MAX_ERROR);
+        assert!(text.ends_with(CUT));
+    }
+}
+
+#[test]
+fn every_client_hook_gap_has_a_stable_record() {
+    let line = |number| NonZeroUsize::new(number).unwrap();
+    let gaps = vec![
+        ClientHookGap::SourceUnavailable,
+        ClientHookGap::TranscriptDamaged { line: None },
+        ClientHookGap::TranscriptDamaged {
+            line: Some(line(2)),
+        },
+        ClientHookGap::ProvenanceMismatch { line: None },
+        ClientHookGap::ProvenanceMismatch {
+            line: Some(line(3)),
+        },
+        ClientHookGap::SessionEndMissing,
+        ClientHookGap::UnattributedRun { line: line(4) },
+        ClientHookGap::UnpairedResponse { line: line(5) },
+        ClientHookGap::UnreadableRun { line: line(6) },
+        ClientHookGap::ObservationLimit { line: None },
+        ClientHookGap::ObservationLimit {
+            line: Some(line(7)),
+        },
+    ];
+    let mut execution = execution(
+        Ended::Unreadable(crate::client::TranscriptError::Malformed {
+            line: 2,
+            problem: crate::client::Malformation::Shape { column: 1 },
+        }),
+        Usage::Unknown,
+    );
+    execution.hooks = ClientHooks::Reported(ClientHookRuns::new(
+        Vec::new(),
+        &[HookEvent::SessionStart, HookEvent::Stop],
+        ClientHookCompleteness::from_gaps(gaps),
+    ));
     let grading = passing();
 
     let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));

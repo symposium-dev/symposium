@@ -276,8 +276,8 @@ fn complete_source<T>(log: &HookLog<T>) -> HookEvidence {
 
 #[cfg(test)]
 mod tests {
-    use crate::client::HookEvent;
     use crate::expect::crosscheck::{Reason, Source as CrosscheckSource};
+    use crate::observe::client_hook::HookEvent;
     use crate::observe::hook::{GapReason, HookObservation, PluginCall};
 
     use super::*;

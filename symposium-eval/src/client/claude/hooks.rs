@@ -7,11 +7,15 @@
 //! pairs with a response by its ID, event and name together, and a repeated ID damages
 //! nothing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
+use std::num::NonZeroUsize;
 
 use serde_json::value::RawValue;
 
-use crate::client::{HookEvent, HookEvidence, HookResult, HookRun, HookRuns};
+use crate::observe::client_hook::{
+    ClientHooks, Completeness, EvidenceGap, HookEvent, HookResult, HookRun, HookRuns,
+    TranscriptSpan,
+};
 
 /// The events whose every run Claude Code reports, `SessionStart` before `init` and
 /// `Stop` before `result`.
@@ -19,6 +23,11 @@ pub(super) const OBSERVED: &[HookEvent] = &[HookEvent::SessionStart, HookEvent::
 
 /// Larger than the hook runs of any session; past it, runs are no longer kept.
 const MAX_KEPT: usize = 64 * 1024 * 1024;
+
+/// Enough to diagnose a damaged transcript without allowing malformed events to grow
+/// the observation record without bound. The last slot records that the limit itself
+/// was reached.
+const MAX_GAPS: usize = 1024;
 
 /// A hook event's fields, raw from its line. Its output is skipped unread: it can be
 /// large, and nothing reads it.
@@ -38,15 +47,14 @@ type Key = (String, String, String);
 #[derive(Debug)]
 pub(super) struct Hooks {
     runs: Vec<HookRun>,
-    /// Starts awaiting their response, counted.
-    open: HashMap<Key, usize>,
+    /// Starts awaiting their response, in transcript order.
+    open: HashMap<Key, VecDeque<NonZeroUsize>>,
     /// The bytes of what is kept, at most `limit`.
     kept: usize,
     limit: usize,
-    /// Whether something that could hide a run was unreadable, not this session's, or
-    /// too much to keep.
-    damaged: bool,
-    finished: bool,
+    exhausted: bool,
+    gaps: Vec<EvidenceGap>,
+    ending_line: Option<NonZeroUsize>,
 }
 
 impl Hooks {
@@ -60,15 +68,16 @@ impl Hooks {
             open: HashMap::new(),
             kept: 0,
             limit,
-            damaged: false,
-            finished: false,
+            exhausted: false,
+            gaps: Vec::new(),
+            ending_line: None,
         }
     }
 
     /// Reads a hook event of `subtype`. A `hook_started` or `hook_response` that cannot
     /// be read could hide a run; other hook events, such as `hook_progress`, say nothing
     /// about how one ended.
-    pub(super) fn event(&mut self, subtype: &str, fields: &HookFields<'_>) {
+    pub(super) fn event(&mut self, subtype: &str, fields: &HookFields<'_>, line: NonZeroUsize) {
         let text = |raw: Option<&RawValue>| serde_json::from_str::<String>(raw?.get()).ok();
         let (id, name, event) = (
             text(fields.hook_id),
@@ -77,8 +86,8 @@ impl Hooks {
         );
         match subtype {
             "hook_started" => match (id, name, event) {
-                (Some(id), Some(name), Some(event)) => self.started((id, name, event)),
-                _ => self.damage(),
+                (Some(id), Some(name), Some(event)) => self.started((id, name, event), line),
+                _ => self.gap(EvidenceGap::UnreadableRun { line }),
             },
             "hook_response" => match (event, text(fields.outcome)) {
                 (Some(event), Some(outcome)) => {
@@ -87,54 +96,67 @@ impl Hooks {
                         .exit_code
                         .and_then(|raw| serde_json::from_str(raw.get()).ok());
                     let key = id.zip(name).map(|(id, name)| (id, name, event.clone()));
-                    self.responded(key, &event, &outcome, exit_code);
+                    self.responded(key, &event, &outcome, exit_code, line);
                 }
-                _ => self.damage(),
+                _ => self.gap(EvidenceGap::UnreadableRun { line }),
             },
             _ => {}
         }
     }
 
-    fn started(&mut self, key: Key) {
+    fn started(&mut self, key: Key, line: NonZeroUsize) {
         // An entry costs its size even when its fields are empty.
-        let bytes = size_of::<(Key, usize)>() + key.0.len() + key.1.len() + key.2.len();
-        if self.keep(bytes) {
-            *self.open.entry(key).or_default() += 1;
+        let bytes = size_of::<(Key, NonZeroUsize)>() + key.0.len() + key.1.len() + key.2.len();
+        if self.keep(bytes, line) {
+            self.open.entry(key).or_default().push_back(line);
         }
     }
 
     /// A response, paired with a start by `key` when its ID and name could be read.
-    fn responded(&mut self, key: Option<Key>, event: &str, outcome: &str, exit_code: Option<i32>) {
-        if let Some(key) = key
-            && let Some(open) = self.open.get_mut(&key)
-        {
-            *open -= 1;
-            if *open == 0 {
-                self.open.remove(&key);
-            }
-        }
-        if !self.keep(size_of::<HookRun>() + event.len() + outcome.len()) {
+    fn responded(
+        &mut self,
+        key: Option<Key>,
+        event: &str,
+        outcome: &str,
+        exit_code: Option<i32>,
+        line: NonZeroUsize,
+    ) {
+        if !self.keep(size_of::<HookRun>() + event.len() + outcome.len(), line) {
             return;
         }
-        let result = match outcome {
-            "success" => HookResult::Succeeded { exit_code },
-            "error" => HookResult::Failed { exit_code },
-            "cancelled" => HookResult::Cancelled { exit_code },
-            other => HookResult::Other {
-                outcome: other.to_owned(),
-                exit_code,
-            },
+        let started_line = match key {
+            Some(key) => self.take_start(key),
+            None => {
+                self.gap(EvidenceGap::UnpairedResponse { line });
+                None
+            }
         };
         self.runs.push(HookRun {
             event: HookEvent::named(event),
-            result,
+            result: HookResult::reported(outcome, exit_code),
+            source: TranscriptSpan::responded(started_line, line),
         });
     }
 
+    fn take_start(&mut self, key: Key) -> Option<NonZeroUsize> {
+        let Entry::Occupied(mut open) = self.open.entry(key) else {
+            return None;
+        };
+        let started = open.get_mut().pop_front();
+        if open.get().is_empty() {
+            open.remove();
+        }
+        started
+    }
+
     /// Whether `bytes` more can be kept. Past the limit, the record is damaged.
-    fn keep(&mut self, bytes: usize) -> bool {
+    fn keep(&mut self, bytes: usize, line: NonZeroUsize) -> bool {
+        if self.exhausted {
+            return false;
+        }
         if self.kept + bytes > self.limit {
-            self.damaged = true;
+            self.exhausted = true;
+            self.gap(EvidenceGap::ObservationLimit { line: Some(line) });
             return false;
         }
         self.kept += bytes;
@@ -142,31 +164,58 @@ impl Hooks {
     }
 
     /// This session's `result` arrived.
-    pub(super) fn finish(&mut self) {
-        self.finished = true;
+    pub(super) fn finish_at(&mut self, line: NonZeroUsize) {
+        self.ending_line = Some(line);
     }
 
-    /// Something in the transcript could hide a run.
-    pub(super) fn damage(&mut self) {
-        self.damaged = true;
+    pub(super) fn transcript_damaged(&mut self, line: Option<NonZeroUsize>) {
+        self.gap(EvidenceGap::TranscriptDamaged { line });
     }
 
-    pub(super) fn evidence(mut self) -> HookEvidence {
-        let mut unanswered: Vec<_> = self.open.into_iter().collect();
-        // A map's order is arbitrary; the runs should not be.
-        unanswered.sort();
-        for ((_, _, event), count) in unanswered {
-            let run = HookRun {
-                event: HookEvent::named(&event),
-                result: HookResult::NoResponse,
+    pub(super) fn provenance_mismatch(&mut self, line: Option<NonZeroUsize>) {
+        self.gap(EvidenceGap::ProvenanceMismatch { line });
+    }
+
+    pub(super) fn unattributed(&mut self, line: NonZeroUsize) {
+        self.gap(EvidenceGap::UnattributedRun { line });
+    }
+
+    fn gap(&mut self, gap: EvidenceGap) {
+        if self.gaps.len() < MAX_GAPS - 1 {
+            self.gaps.push(gap);
+        } else if self.gaps.len() == MAX_GAPS - 1 {
+            let line = match gap {
+                EvidenceGap::TranscriptDamaged { line }
+                | EvidenceGap::ProvenanceMismatch { line } => line,
+                EvidenceGap::UnattributedRun { line }
+                | EvidenceGap::UnpairedResponse { line }
+                | EvidenceGap::UnreadableRun { line } => Some(line),
+                EvidenceGap::ObservationLimit { line } => line,
+                EvidenceGap::SourceUnavailable | EvidenceGap::SessionEndMissing => None,
             };
-            self.runs.extend(std::iter::repeat_n(run, count));
+            self.gaps.push(EvidenceGap::ObservationLimit { line });
         }
-        HookEvidence::Reported(HookRuns {
-            runs: self.runs,
-            observed: OBSERVED,
-            complete: self.finished && !self.damaged,
-        })
+    }
+
+    pub(super) fn evidence(mut self) -> ClientHooks {
+        let open = std::mem::take(&mut self.open);
+        for ((_, _, event), starts) in open {
+            self.runs
+                .extend(starts.into_iter().map(|started_line| HookRun {
+                    event: HookEvent::named(&event),
+                    result: HookResult::NoResponse,
+                    source: TranscriptSpan::unanswered(started_line),
+                }));
+        }
+        self.runs.sort_by_key(|run| run.source.first_line());
+        if self.ending_line.is_none() {
+            self.gap(EvidenceGap::SessionEndMissing);
+        }
+        let completeness = match (self.ending_line, self.gaps.is_empty()) {
+            (Some(ending_line), true) => Completeness::Complete { ending_line },
+            _ => Completeness::from_gaps(self.gaps),
+        };
+        ClientHooks::Reported(HookRuns::new(self.runs, OBSERVED, completeness))
     }
 }
 
@@ -184,35 +233,39 @@ mod tests {
     }
 
     fn read(hooks: &mut Hooks, lines: &[Line]) {
-        for line in lines {
+        for (index, line) in lines.iter().enumerate() {
+            let source = NonZeroUsize::new(index + 1).unwrap();
             match *line {
-                Line::Started(id, event) => hooks.started(key(id, event)),
+                Line::Started(id, event) => hooks.started(key(id, event), source),
                 Line::Response(id, event, outcome) => {
-                    hooks.responded(Some(key(id, event)), event, outcome, Some(0));
+                    hooks.responded(Some(key(id, event)), event, outcome, Some(0), source);
                 }
             }
         }
     }
 
     fn reported(hooks: Hooks) -> HookRuns {
-        let HookEvidence::Reported(runs) = hooks.evidence() else {
+        let ClientHooks::Reported(runs) = hooks.evidence() else {
             unreachable!("Claude Code reports hooks");
         };
         runs
     }
 
     /// The runs `lines` show, read to the session's end.
-    fn runs(lines: &[Line]) -> Vec<HookRun> {
+    fn runs(lines: &[Line]) -> Vec<(HookEvent, HookResult)> {
         let mut hooks = Hooks::new();
         read(&mut hooks, lines);
-        hooks.finish();
+        hooks.finish_at(NonZeroUsize::new(lines.len() + 1).unwrap());
         let runs = reported(hooks);
-        assert!(runs.complete);
-        runs.runs
+        assert!(matches!(runs.completeness(), Completeness::Complete { .. }));
+        runs.runs()
+            .iter()
+            .map(|run| (run.event.clone(), run.result.clone()))
+            .collect()
     }
 
-    fn run(event: HookEvent, result: HookResult) -> HookRun {
-        HookRun { event, result }
+    fn run(event: HookEvent, result: HookResult) -> (HookEvent, HookResult) {
+        (event, result)
     }
 
     const SUCCEEDED: HookResult = HookResult::Succeeded { exit_code: Some(0) };
@@ -271,35 +324,46 @@ mod tests {
         assert_eq!(
             runs(&lines),
             [
-                run(HookEvent::SessionStart, SUCCEEDED),
-                run(HookEvent::Stop, HookResult::NoResponse)
+                run(HookEvent::Stop, HookResult::NoResponse),
+                run(HookEvent::SessionStart, SUCCEEDED)
             ]
         );
     }
 
     #[test]
-    fn a_response_that_cannot_pair_is_still_a_run() {
+    fn an_unpairable_response_is_kept_without_claiming_an_exact_run_count() {
         let mut hooks = Hooks::new();
-        hooks.started(key("1", "Stop"));
-        hooks.responded(None, "Stop", "success", None);
-        hooks.finish();
+        hooks.started(key("1", "Stop"), NonZeroUsize::new(1).unwrap());
+        hooks.responded(None, "Stop", "success", None, NonZeroUsize::new(2).unwrap());
+        hooks.finish_at(NonZeroUsize::new(3).unwrap());
 
+        let hooks = reported(hooks);
         assert_eq!(
-            reported(hooks).runs,
+            hooks
+                .runs()
+                .iter()
+                .map(|run| (run.event.clone(), run.result.clone()))
+                .collect::<Vec<_>>(),
             [
-                run(HookEvent::Stop, HookResult::Succeeded { exit_code: None }),
-                run(HookEvent::Stop, HookResult::NoResponse)
+                run(HookEvent::Stop, HookResult::NoResponse),
+                run(HookEvent::Stop, HookResult::Succeeded { exit_code: None })
             ]
+        );
+        assert!(matches!(
+            hooks.completeness(),
+            Completeness::Incomplete { .. }
+        ));
+        assert_eq!(
+            hooks.completeness().gaps().collect::<Vec<_>>(),
+            [EvidenceGap::UnpairedResponse {
+                line: NonZeroUsize::new(2).unwrap()
+            }]
         );
     }
 
     #[test]
     fn each_outcome_is_kept_and_an_unknown_one_decides_nothing() {
-        let result_of = |outcome| {
-            runs(&[Line::Response("1", "Stop", outcome)])[0]
-                .result
-                .clone()
-        };
+        let result_of = |outcome| runs(&[Line::Response("1", "Stop", outcome)])[0].1.clone();
         let exit_code = Some(0);
 
         assert_eq!(result_of("error"), HookResult::Failed { exit_code });
@@ -320,11 +384,11 @@ mod tests {
             &mut hooks,
             &[Line::Response("1", "Notification", "success")],
         );
-        hooks.finish();
+        hooks.finish_at(NonZeroUsize::new(2).unwrap());
         let runs = reported(hooks);
         let notification = HookEvent::Other("Notification".to_owned());
 
-        assert_eq!(runs.runs[0].event, notification);
+        assert_eq!(runs.runs()[0].event, notification);
         assert!(!runs.observes(&notification));
         assert!(runs.observes(&HookEvent::Stop));
     }
@@ -332,11 +396,14 @@ mod tests {
     #[test]
     fn damage_or_no_ending_leaves_the_record_incomplete() {
         let mut damaged = Hooks::new();
-        damaged.damage();
-        damaged.finish();
+        damaged.transcript_damaged(Some(NonZeroUsize::new(1).unwrap()));
+        damaged.finish_at(NonZeroUsize::new(2).unwrap());
 
         for hooks in [damaged, Hooks::new()] {
-            assert!(!reported(hooks).complete);
+            assert!(matches!(
+                reported(hooks).completeness(),
+                Completeness::Incomplete { .. }
+            ));
         }
     }
 
@@ -349,41 +416,135 @@ mod tests {
             &mut starts,
             &[Line::Started("1", "Stop"), Line::Started("2", "Stop")],
         );
-        starts.finish();
+        starts.finish_at(NonZeroUsize::new(3).unwrap());
         let mut responses = Hooks::keeping(size_of::<HookRun>() + 11);
         let lines = [
             Line::Response("1", "Stop", "success"),
             Line::Response("2", "Stop", "success"),
+            // Small enough by itself, but the record stays closed after the limit.
+            Line::Response("3", "", ""),
         ];
         read(&mut responses, &lines);
-        responses.finish();
+        responses.finish_at(NonZeroUsize::new(3).unwrap());
 
         let starts = reported(starts);
-        assert_eq!(starts.runs, [run(HookEvent::Stop, HookResult::NoResponse)]);
-        assert!(!starts.complete);
+        assert_eq!(
+            starts
+                .runs()
+                .iter()
+                .map(|run| (run.event.clone(), run.result.clone()))
+                .collect::<Vec<_>>(),
+            [run(HookEvent::Stop, HookResult::NoResponse)]
+        );
+        assert!(matches!(
+            starts.completeness(),
+            Completeness::Incomplete { .. }
+        ));
         // The success already kept still stands.
         let responses = reported(responses);
-        assert_eq!(responses.runs, [run(HookEvent::Stop, SUCCEEDED)]);
-        assert!(!responses.complete);
+        assert_eq!(
+            responses
+                .runs()
+                .iter()
+                .map(|run| (run.event.clone(), run.result.clone()))
+                .collect::<Vec<_>>(),
+            [run(HookEvent::Stop, SUCCEEDED)]
+        );
+        assert!(matches!(
+            responses.completeness(),
+            Completeness::Incomplete { .. }
+        ));
     }
+
     #[test]
-    fn entries_with_empty_fields_still_use_up_the_limit() {
+    fn a_response_past_the_limit_does_not_erase_its_retained_start() {
+        let key = key("1", "Stop");
+        let one_start = size_of::<(Key, NonZeroUsize)>() + key.0.len() + key.1.len() + key.2.len();
+        let mut hooks = Hooks::keeping(one_start);
+        hooks.started(key.clone(), NonZeroUsize::new(1).unwrap());
+        hooks.responded(
+            Some(key),
+            "Stop",
+            "success",
+            Some(0),
+            NonZeroUsize::new(2).unwrap(),
+        );
+        hooks.finish_at(NonZeroUsize::new(3).unwrap());
+
+        let hooks = reported(hooks);
+
+        assert_eq!(hooks.runs()[0].result, HookResult::NoResponse);
+        assert!(matches!(
+            hooks.completeness().gaps().next(),
+            Some(EvidenceGap::ObservationLimit { line: Some(line) })
+                if line == NonZeroUsize::new(2).unwrap()
+        ));
+    }
+
+    #[test]
+    fn responses_with_empty_fields_still_use_up_the_limit() {
         let mut hooks = Hooks::keeping(size_of::<HookRun>());
-        for _ in 0..3 {
-            hooks.started((String::new(), String::new(), String::new()));
-            hooks.responded(None, "", "", None);
+        for number in 1..=3 {
+            let line = NonZeroUsize::new(number).unwrap();
+            hooks.responded(None, "", "", None, line);
         }
-        hooks.finish();
+        hooks.finish_at(NonZeroUsize::new(4).unwrap());
 
         let runs = reported(hooks);
-        assert_eq!(runs.runs.len(), 1);
-        assert!(!runs.complete);
+        assert_eq!(runs.runs().len(), 1);
+        assert!(matches!(
+            runs.completeness(),
+            Completeness::Incomplete { .. }
+        ));
+    }
+
+    #[test]
+    fn too_many_gaps_are_bounded_without_inventing_a_source_line() {
+        let mut hooks = Hooks::new();
+        for number in 1..MAX_GAPS {
+            hooks.unattributed(NonZeroUsize::new(number).unwrap());
+        }
+
+        let hooks = reported(hooks);
+        let gaps = hooks.completeness().gaps().collect::<Vec<_>>();
+
+        assert_eq!(gaps.len(), MAX_GAPS);
+        assert_eq!(
+            gaps.last(),
+            Some(&EvidenceGap::ObservationLimit { line: None })
+        );
+    }
+
+    #[test]
+    fn a_response_keeps_both_source_lines_and_an_unanswered_start_keeps_its_line() {
+        let mut paired = Hooks::new();
+        read(
+            &mut paired,
+            &[
+                Line::Started("1", "Stop"),
+                Line::Response("1", "Stop", "success"),
+            ],
+        );
+        paired.finish_at(NonZeroUsize::new(3).unwrap());
+        let paired = reported(paired);
+        let run = &paired.runs()[0];
+
+        assert_eq!(run.source.started_line(), NonZeroUsize::new(1));
+        assert_eq!(run.source.response_line(), NonZeroUsize::new(2));
+
+        let mut unanswered = Hooks::new();
+        read(&mut unanswered, &[Line::Started("1", "Stop")]);
+        let unanswered = reported(unanswered);
+        let run = &unanswered.runs()[0];
+        assert_eq!(run.source.started_line(), NonZeroUsize::new(1));
+        assert_eq!(run.source.response_line(), None);
     }
 }
 
 /// Hook events read from whole transcripts, beside the events they share a stream with.
 #[cfg(test)]
 mod reading {
+    use std::num::NonZeroUsize;
     use std::path::Path;
 
     use serde_json::json;
@@ -392,7 +553,10 @@ mod reading {
     use crate::client::claude::fixtures::{FINISHED, SESSION, before, from, recorded_session};
     use crate::client::claude::transcript::read_text;
     use crate::client::claude::version;
-    use crate::client::{Completion, HookEvent, HookEvidence, HookResult, HookRun, Reading};
+    use crate::client::{Completion, Reading};
+    use crate::observe::client_hook::{
+        ClientHooks, Completeness, EvidenceGap, HookEvent, HookResult, HookRuns, TranscriptSpan,
+    };
 
     fn read(transcript: &str) -> Reading {
         read_text(
@@ -430,39 +594,54 @@ mod reading {
         )
     }
 
-    fn hooks(reading: &Reading) -> (&[HookRun], bool) {
-        let HookEvidence::Reported(runs) = &reading.hooks else {
+    fn hooks(reading: &Reading) -> (Vec<(HookEvent, HookResult)>, bool) {
+        let runs = reported(reading);
+        let observations = runs
+            .runs()
+            .iter()
+            .map(|run| (run.event.clone(), run.result.clone()))
+            .collect();
+        let complete = matches!(runs.completeness(), Completeness::Complete { .. });
+        (observations, complete)
+    }
+
+    fn reported(reading: &Reading) -> &HookRuns {
+        let ClientHooks::Reported(runs) = &reading.hooks else {
             panic!("Claude Code reports hooks");
         };
-        (&runs.runs, runs.complete)
+        runs
     }
 
     fn finished(reading: &Reading) -> bool {
         matches!(reading.completion, Ok(Completion::Finished))
     }
 
-    const SESSION_START: HookRun = HookRun {
-        event: HookEvent::SessionStart,
-        result: HookResult::Succeeded { exit_code: Some(0) },
-    };
+    const SESSION_START: (HookEvent, HookResult) = (
+        HookEvent::SessionStart,
+        HookResult::Succeeded { exit_code: Some(0) },
+    );
 
-    const STOP: HookRun = HookRun {
-        event: HookEvent::Stop,
-        result: HookResult::Succeeded { exit_code: Some(0) },
-    };
+    const STOP: (HookEvent, HookResult) = (
+        HookEvent::Stop,
+        HookResult::Succeeded { exit_code: Some(0) },
+    );
 
     #[test]
     fn the_recorded_session_start_hook_is_a_complete_record() {
         let reading = read(FINISHED);
 
-        assert_eq!(hooks(&reading), (&[SESSION_START][..], true));
+        assert_eq!(hooks(&reading), (vec![SESSION_START], true));
+        assert_eq!(
+            reported(&reading).runs()[0].source,
+            TranscriptSpan::responded(NonZeroUsize::new(1), NonZeroUsize::new(2).unwrap())
+        );
     }
 
     #[test]
     fn a_stop_hook_before_the_result_is_read() {
         let reading = read(&with(&[stop_response("success")]));
 
-        assert_eq!(hooks(&reading), (&[SESSION_START, STOP][..], true));
+        assert_eq!(hooks(&reading), (vec![SESSION_START, STOP], true));
     }
 
     #[test]
@@ -475,7 +654,7 @@ mod reading {
         let reading = read(&with(&[unscoped, foreign]));
 
         assert!(finished(&reading));
-        assert_eq!(hooks(&reading), (&[SESSION_START][..], true));
+        assert_eq!(hooks(&reading), (vec![SESSION_START], true));
     }
 
     #[test]
@@ -489,7 +668,7 @@ mod reading {
         let reading = read(&with(&[progress, odd]));
 
         assert!(finished(&reading));
-        assert_eq!(hooks(&reading), (&[SESSION_START][..], true));
+        assert_eq!(hooks(&reading), (vec![SESSION_START], true));
     }
 
     #[test]
@@ -499,34 +678,43 @@ mod reading {
 
         let reading = read(&with(&[response]));
 
-        let stop = HookRun {
-            event: HookEvent::Stop,
-            result: HookResult::Succeeded { exit_code: None },
-        };
-        assert_eq!(hooks(&reading), (&[SESSION_START, stop][..], true));
+        let stop = (HookEvent::Stop, HookResult::Succeeded { exit_code: None });
+        assert_eq!(hooks(&reading), (vec![SESSION_START, stop], true));
     }
 
     #[test]
     fn a_hook_line_that_cannot_be_read_damages_only_the_hook_record() {
         let mut broken = stop_response("success");
         broken.as_object_mut().unwrap().remove("outcome");
+        let line = NonZeroUsize::new(before(FINISHED, "result").lines().count() + 1).unwrap();
 
         let reading = read(&with(&[broken]));
 
         assert!(finished(&reading));
         // A success already read still stands beside the damage.
-        assert_eq!(hooks(&reading), (&[SESSION_START][..], false));
+        assert_eq!(hooks(&reading), (vec![SESSION_START], false));
+        assert_eq!(
+            reported(&reading).completeness().gaps().collect::<Vec<_>>(),
+            [EvidenceGap::UnreadableRun { line }]
+        );
     }
 
     #[test]
     fn another_sessions_hook_line_is_a_mismatch() {
         let mut foreign = stop_response("success");
         foreign["session_id"] = Uuid::new_v4().to_string().into();
+        let line = NonZeroUsize::new(before(FINISHED, "result").lines().count() + 1).unwrap();
 
         let reading = read(&with(&[foreign]));
 
         assert!(reading.completion.is_err());
         assert!(!hooks(&reading).1);
+        assert!(
+            reported(&reading)
+                .completeness()
+                .gaps()
+                .any(|gap| gap == EvidenceGap::ProvenanceMismatch { line: Some(line) })
+        );
     }
 
     #[test]
@@ -539,10 +727,30 @@ mod reading {
 
         let reading = read(&unfinished);
 
-        let stop = HookRun {
-            event: HookEvent::Stop,
-            result: HookResult::NoResponse,
-        };
-        assert_eq!(hooks(&reading), (&[SESSION_START, stop][..], false));
+        let stop = (HookEvent::Stop, HookResult::NoResponse);
+        assert_eq!(hooks(&reading), (vec![SESSION_START, stop], false));
+        assert!(
+            reported(&reading)
+                .completeness()
+                .gaps()
+                .any(|gap| gap == EvidenceGap::SessionEndMissing)
+        );
+    }
+
+    #[test]
+    fn an_unattributed_hook_run_is_an_explicit_gap() {
+        let mut response = stop_response("success");
+        response.as_object_mut().unwrap().remove("session_id");
+        let line = NonZeroUsize::new(before(FINISHED, "result").lines().count() + 1).unwrap();
+
+        let reading = read(&with(&[response]));
+
+        assert!(finished(&reading));
+        assert!(
+            reported(&reading)
+                .completeness()
+                .gaps()
+                .any(|gap| gap == EvidenceGap::UnattributedRun { line })
+        );
     }
 }
