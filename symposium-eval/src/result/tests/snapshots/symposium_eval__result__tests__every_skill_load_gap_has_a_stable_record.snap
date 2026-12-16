@@ -73,6 +73,9 @@ expression: result
         ]
       },
       "attempts": []
+    },
+    "client_hooks": {
+      "status": "unsupported"
     }
   },
   "code": {

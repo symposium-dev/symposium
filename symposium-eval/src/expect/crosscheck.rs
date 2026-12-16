@@ -20,13 +20,14 @@
 
 use std::path::{Path, PathBuf};
 
+use super::client_hooks::{
+    Assessment as ClientHookAssessment, Finding as ClientHookFinding, assess,
+};
 use super::config::ConfigChange;
 use super::hooks::HookFinding;
 use super::sync::SyncFinding;
-use crate::client::{
-    CappedText, HookEvent, HookEvidence, HookResult, HookRuns, ObservedPath, ToolActivity,
-    ToolResult,
-};
+use crate::client::{CappedText, ObservedPath, ToolActivity, ToolResult};
+use crate::observe::client_hook::{ClientHooks, HookEvent, HookResult};
 use crate::run::Batch;
 
 /// A reason to distrust a piece of evidence.
@@ -65,7 +66,7 @@ pub(crate) enum Reason {
         records: usize,
         runs: usize,
     },
-    /// The transcript shows only outcomes the adapter does not know.
+    /// No run is known to have succeeded, and at least one outcome is unknown.
     HookOutcomeUnknown {
         event: HookEvent,
     },
@@ -197,68 +198,31 @@ impl ProtectedRoot {
     }
 }
 
-/// What the transcript shows for one hook event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Seen {
-    Succeeded,
-    /// It may have run, unseen.
-    Incomplete,
-    Absent,
-    /// It ran, with only outcomes the adapter does not know.
-    Unknown,
-    NotSucceeded(Vec<HookResult>),
-}
-
-fn seen(runs: &HookRuns, event: &HookEvent) -> Seen {
-    let results: Vec<HookResult> = runs
-        .runs
-        .iter()
-        .filter(|run| &run.event == event)
-        .map(|run| run.result.clone())
-        .collect();
-    if results
-        .iter()
-        .any(|result| matches!(result, HookResult::Succeeded { .. }))
-    {
-        Seen::Succeeded
-    } else if !runs.complete {
-        Seen::Incomplete
-    } else if results.is_empty() {
-        Seen::Absent
-    } else if results
-        .iter()
-        .any(|result| matches!(result, HookResult::Other { .. }))
-    {
-        Seen::Unknown
-    } else {
-        Seen::NotSucceeded(results)
-    }
-}
-
 /// The `SessionStart` call in the hook trace, against the client's own report of it:
 /// the two describe the same invocation, so each can contradict the other. A missing or
 /// failed trace stands unless the transcript shows the hook succeeding.
-pub(crate) fn session_start_trace(trace: HookFinding, hooks: &HookEvidence) -> Vec<Concern> {
+pub(crate) fn session_start_trace(trace: HookFinding, hooks: &ClientHooks) -> Vec<Concern> {
     let event = HookEvent::SessionStart;
-    let Some(runs) = observed(hooks, &event) else {
+    let Some(assessment) = assess(hooks, &event) else {
         return Vec::new();
     };
-    let concern = match (trace, seen(runs, &event)) {
-        (HookFinding::Succeeded, Seen::Succeeded) => return Vec::new(),
-        (HookFinding::Succeeded, Seen::Absent) => {
+    let concern = match (trace, assessment.finding) {
+        (HookFinding::Succeeded, ClientHookFinding::Succeeded) => return Vec::new(),
+        (HookFinding::Succeeded, ClientHookFinding::Absent) => {
             Concern::Contradiction(Reason::HookAbsent { event })
         }
-        (HookFinding::Succeeded, Seen::NotSucceeded(results)) => {
+        (HookFinding::Succeeded, ClientHookFinding::NotSucceeded) => {
+            let results = assessment.results().cloned().collect();
             Concern::Contradiction(Reason::HookDidNotSucceed { event, results })
         }
-        (HookFinding::Succeeded, Seen::Incomplete) => {
+        (HookFinding::Succeeded, ClientHookFinding::Incomplete) => {
             Concern::Uncertainty(Reason::HookRecordIncomplete { event })
         }
-        (HookFinding::Succeeded, Seen::Unknown) => {
+        (HookFinding::Succeeded, ClientHookFinding::Unknown) => {
             Concern::Uncertainty(Reason::HookOutcomeUnknown { event })
         }
         // A call that responded leaves a trace line, so a missing one was removed.
-        (HookFinding::Failed | HookFinding::NotObserved, Seen::Succeeded) => {
+        (HookFinding::Failed | HookFinding::NotObserved, ClientHookFinding::Succeeded) => {
             Concern::Contradiction(Reason::HookSucceeded { event })
         }
         (HookFinding::Failed | HookFinding::NotObserved | HookFinding::Unknown, _) => {
@@ -271,10 +235,10 @@ pub(crate) fn session_start_trace(trace: HookFinding, hooks: &HookEvidence) -> V
 /// Symposium's sync record, against the client's report of the `SessionStart` it is
 /// written in. A sync can finish before the hook fails, and the hook can succeed after
 /// a sync fails, so only a hook that never ran contradicts a record.
-pub(crate) fn sync_record(sync: SyncFinding, hooks: &HookEvidence) -> Vec<Concern> {
+pub(crate) fn sync_record(sync: SyncFinding, hooks: &ClientHooks) -> Vec<Concern> {
     let event = HookEvent::SessionStart;
-    match observed(hooks, &event) {
-        Some(runs) if sync == SyncFinding::Recorded => record_of_a_run(seen(runs, &event), event),
+    match assess(hooks, &event) {
+        Some(assessment) if sync == SyncFinding::Recorded => record_of_a_run(&assessment, event),
         _ => Vec::new(),
     }
 }
@@ -289,21 +253,21 @@ pub(crate) fn plugin_hook_record(
     record: HookFinding,
     records: usize,
     event: &HookEvent,
-    hooks: &HookEvidence,
+    hooks: &ClientHooks,
 ) -> Vec<Concern> {
-    let Some(runs) = observed(hooks, event) else {
+    let Some(assessment) = assess(hooks, event) else {
         return Vec::new();
     };
     if record == HookFinding::Succeeded {
-        let concerns = record_of_a_run(seen(runs, event), event.clone());
+        let concerns = record_of_a_run(&assessment, event.clone());
         // Already a contradiction, or a transcript too incomplete to count runs in.
         if !concerns.is_empty() {
             return concerns;
         }
     }
-    let ran = runs.runs.iter().filter(|run| run.event == *event).count();
+    let ran = assessment.run_count();
     let mut concerns = Vec::new();
-    if runs.complete && records > ran {
+    if assessment.is_complete() && records > ran {
         concerns.push(Concern::Contradiction(Reason::ExtraHookRecords {
             event: event.clone(),
             records,
@@ -313,21 +277,18 @@ pub(crate) fn plugin_hook_record(
     concerns
 }
 
-/// The runs, when the client reports every run of `event`. Otherwise its absence
-/// decides nothing.
-fn observed<'a>(hooks: &'a HookEvidence, event: &HookEvent) -> Option<&'a HookRuns> {
-    match hooks {
-        HookEvidence::Reported(runs) if runs.observes(event) => Some(runs),
-        HookEvidence::Reported(_) | HookEvidence::Unsupported => None,
-    }
-}
-
 /// Concerns for a record written inside a run of `event`, as the transcript saw it.
-fn record_of_a_run(seen: Seen, event: HookEvent) -> Vec<Concern> {
-    match seen {
-        Seen::Absent => vec![Concern::Contradiction(Reason::HookAbsent { event })],
-        Seen::Incomplete => vec![Concern::Uncertainty(Reason::HookRecordIncomplete { event })],
-        Seen::Succeeded | Seen::Unknown | Seen::NotSucceeded(_) => Vec::new(),
+fn record_of_a_run(assessment: &ClientHookAssessment<'_>, event: HookEvent) -> Vec<Concern> {
+    match assessment.finding {
+        ClientHookFinding::Absent => {
+            vec![Concern::Contradiction(Reason::HookAbsent { event })]
+        }
+        ClientHookFinding::Incomplete => {
+            vec![Concern::Uncertainty(Reason::HookRecordIncomplete { event })]
+        }
+        ClientHookFinding::Succeeded
+        | ClientHookFinding::Unknown
+        | ClientHookFinding::NotSucceeded => Vec::new(),
     }
 }
 
@@ -427,8 +388,14 @@ pub(crate) fn config(changes: &[ConfigChange]) -> Vec<Concern> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{FileMutation, HookRun, ShellCommand};
+    use std::num::NonZeroUsize;
+
+    use crate::client::{FileMutation, ShellCommand};
     use crate::expect::config::{Change, Root};
+    use crate::observe::client_hook::{
+        ClientHooks, Completeness as ClientHookCompleteness, EvidenceGap as ClientHookGap, HookRun,
+        HookRuns, TranscriptSpan,
+    };
     use crate::run::setup::SYMPOSIUM_CONFIG;
     use crate::run::test_support::Host;
 
@@ -444,19 +411,26 @@ mod tests {
     }
 
     /// A transcript reporting `results` for `event`.
-    fn reported(event: HookEvent, results: &[HookResult], complete: bool) -> HookEvidence {
+    fn reported(event: HookEvent, results: &[HookResult], complete: bool) -> ClientHooks {
         let runs = results
             .iter()
-            .map(|result| HookRun {
+            .enumerate()
+            .map(|(index, result)| HookRun {
                 event: event.clone(),
                 result: result.clone(),
+                source: TranscriptSpan::responded(None, NonZeroUsize::new(index + 1).unwrap()),
             })
             .collect();
-        HookEvidence::Reported(HookRuns {
-            runs,
-            observed: OBSERVED,
-            complete,
-        })
+        let completeness = if complete {
+            ClientHookCompleteness::Complete {
+                ending_line: NonZeroUsize::new(results.len() + 1).unwrap(),
+            }
+        } else {
+            ClientHookCompleteness::incomplete(ClientHookGap::TranscriptDamaged {
+                line: NonZeroUsize::new(1),
+            })
+        };
+        ClientHooks::Reported(HookRuns::new(runs, OBSERVED, completeness))
     }
 
     /// The kind of each concern, for tables.
@@ -482,7 +456,7 @@ mod tests {
     #[test]
     fn the_trace_is_checked_against_claude_codes_session_start() {
         let event = HookEvent::SessionStart;
-        let rows: [(HookFinding, HookEvidence, &[Kind]); 9] = [
+        let rows: [(HookFinding, ClientHooks, &[Kind]); 9] = [
             (Succeeded, reported(event.clone(), &[SUCCESS], true), &[]),
             (
                 Succeeded,
@@ -529,7 +503,7 @@ mod tests {
     fn a_sync_record_is_contradicted_only_by_a_session_start_that_never_ran() {
         let event = HookEvent::SessionStart;
         let recorded = SyncFinding::Recorded;
-        let rows: [(SyncFinding, HookEvidence, &[Kind]); 6] = [
+        let rows: [(SyncFinding, ClientHooks, &[Kind]); 6] = [
             (recorded, reported(event.clone(), &[SUCCESS], true), &[]),
             (
                 recorded,
@@ -565,7 +539,7 @@ mod tests {
     #[test]
     fn a_plugin_hook_record_is_contradicted_only_by_an_event_that_never_ran() {
         let stop = HookEvent::Stop;
-        let rows: [(HookFinding, HookEvidence, &[Kind]); 5] = [
+        let rows: [(HookFinding, ClientHooks, &[Kind]); 5] = [
             (Succeeded, reported(stop.clone(), &[SUCCESS], true), &[]),
             (
                 Succeeded,
@@ -631,11 +605,13 @@ mod tests {
 
     #[test]
     fn an_adapter_decides_which_events_it_observes() {
-        let HookEvidence::Reported(mut runs) = reported(HookEvent::Stop, &[], true) else {
-            unreachable!();
-        };
-        runs.observed = &[HookEvent::Stop];
-        let only_stop = HookEvidence::Reported(runs);
+        let only_stop = ClientHooks::Reported(HookRuns::new(
+            Vec::new(),
+            &[HookEvent::Stop],
+            ClientHookCompleteness::Complete {
+                ending_line: NonZeroUsize::MIN,
+            },
+        ));
 
         assert_eq!(session_start_trace(Succeeded, &only_stop), []);
         assert_eq!(sync_record(SyncFinding::Recorded, &only_stop), []);
@@ -652,7 +628,7 @@ mod tests {
 
     #[test]
     fn a_client_that_does_not_report_hooks_raises_no_concern() {
-        let unsupported = HookEvidence::Unsupported;
+        let unsupported = ClientHooks::Unsupported;
 
         assert_eq!(session_start_trace(Succeeded, &unsupported), []);
         assert_eq!(sync_record(SyncFinding::Recorded, &unsupported), []);

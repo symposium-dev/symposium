@@ -12,9 +12,7 @@ use std::time::Duration;
 use insta::assert_json_snapshot;
 
 use super::*;
-use crate::client::{
-    ClientError, Ended, Execution, HookEvent, HookEvidence, Summary, Tokens, ToolActivity, Usage,
-};
+use crate::client::{ClientError, Ended, Execution, Summary, Tokens, ToolActivity, Usage};
 use crate::expect::crosscheck::{Concern, Reason};
 use crate::expect::decide::{Checked, Expectations, HookExpectation};
 use crate::expect::hooks::{FindingSource as HookFindingSource, HookAssessment, HookFinding};
@@ -22,6 +20,11 @@ use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::sync::{FindingSource, SyncAssessment, SyncFinding};
 use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
+use crate::observe::client_hook::{
+    ClientHooks, Completeness as ClientHookCompleteness, EvidenceGap as ClientHookGap, HookEvent,
+    HookResult as ClientHookResult, HookRun as ClientHookRun, HookRuns as ClientHookRuns,
+    TranscriptSpan as ClientHookSource,
+};
 use crate::observe::hook::{
     Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
     HookLog, HookObservation, HookSource, PluginCall, TraceCall,
@@ -72,7 +75,7 @@ pub(super) fn execution(ended: Ended, usage: Usage) -> Execution {
                 ending_line: NonZeroUsize::new(8).unwrap(),
             },
         ),
-        hooks: HookEvidence::Unsupported,
+        hooks: ClientHooks::Unsupported,
         activity: ToolActivity::unread(),
         summary: Summary {
             model: Some("claude-haiku-5-5".to_owned()),
@@ -626,6 +629,131 @@ fn a_trial_whose_client_never_launched() {
 #[test]
 fn a_baseline_trial_whose_usage_is_unknown() {
     let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_client_hook_observation_has_a_stable_record() {
+    let source = |started, response| match (NonZeroUsize::new(started), NonZeroUsize::new(response))
+    {
+        (started, Some(response)) => ClientHookSource::responded(started, response),
+        (Some(started), None) => ClientHookSource::unanswered(started),
+        (None, None) => unreachable!("the test always names a source line"),
+    };
+    let run = |event, result, source| ClientHookRun {
+        event,
+        result,
+        source,
+    };
+    let runs = vec![
+        run(
+            HookEvent::SessionStart,
+            ClientHookResult::Succeeded { exit_code: Some(0) },
+            source(2, 3),
+        ),
+        run(
+            HookEvent::Stop,
+            ClientHookResult::Failed { exit_code: Some(2) },
+            source(4, 5),
+        ),
+        run(
+            HookEvent::Stop,
+            ClientHookResult::Cancelled { exit_code: None },
+            source(6, 7),
+        ),
+        run(HookEvent::Stop, ClientHookResult::NoResponse, source(8, 0)),
+        run(
+            HookEvent::Other("Notification".to_owned()),
+            ClientHookResult::Other {
+                outcome: "future".to_owned(),
+                exit_code: Some(3),
+            },
+            source(0, 9),
+        ),
+    ];
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.hooks = ClientHooks::Reported(ClientHookRuns::new(
+        runs,
+        &[HookEvent::SessionStart, HookEvent::Stop],
+        ClientHookCompleteness::Complete {
+            ending_line: NonZeroUsize::new(10).unwrap(),
+        },
+    ));
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn unknown_client_hook_text_is_bounded_in_the_result() {
+    let long = "é".repeat(MAX_ERROR);
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.hooks = ClientHooks::Reported(ClientHookRuns::new(
+        vec![ClientHookRun {
+            event: HookEvent::Other(long.clone()),
+            result: ClientHookResult::Other {
+                outcome: long,
+                exit_code: None,
+            },
+            source: ClientHookSource::responded(None, NonZeroUsize::MIN),
+        }],
+        &[HookEvent::SessionStart, HookEvent::Stop],
+        ClientHookCompleteness::Complete {
+            ending_line: NonZeroUsize::MIN,
+        },
+    ));
+    let grading = passing();
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    let json = serde_json::to_value(result).unwrap();
+    let run = &json["session"]["client_hooks"]["runs"][0];
+    for text in [run["event"].as_str(), run["result"]["outcome"].as_str()] {
+        let text = text.unwrap();
+        assert_eq!(text.len(), MAX_ERROR);
+        assert!(text.ends_with(CUT));
+    }
+}
+
+#[test]
+fn every_client_hook_gap_has_a_stable_record() {
+    let line = |number| NonZeroUsize::new(number).unwrap();
+    let gaps = vec![
+        ClientHookGap::SourceUnavailable,
+        ClientHookGap::TranscriptDamaged { line: None },
+        ClientHookGap::TranscriptDamaged {
+            line: Some(line(2)),
+        },
+        ClientHookGap::ProvenanceMismatch { line: None },
+        ClientHookGap::ProvenanceMismatch {
+            line: Some(line(3)),
+        },
+        ClientHookGap::SessionEndMissing,
+        ClientHookGap::UnattributedRun { line: line(4) },
+        ClientHookGap::UnpairedResponse { line: line(5) },
+        ClientHookGap::UnreadableRun { line: line(6) },
+        ClientHookGap::ObservationLimit { line: None },
+        ClientHookGap::ObservationLimit {
+            line: Some(line(7)),
+        },
+    ];
+    let mut execution = execution(
+        Ended::Unreadable(crate::client::TranscriptError::Malformed {
+            line: 2,
+            problem: crate::client::Malformation::Shape { column: 1 },
+        }),
+        Usage::Unknown,
+    );
+    execution.hooks = ClientHooks::Reported(ClientHookRuns::new(
+        Vec::new(),
+        &[HookEvent::SessionStart, HookEvent::Stop],
+        ClientHookCompleteness::from_gaps(gaps),
+    ));
     let grading = passing();
 
     let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));

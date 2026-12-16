@@ -62,6 +62,9 @@ expression: "result_of(Configuration::Symposium, reached)"
         ]
       },
       "attempts": []
+    },
+    "client_hooks": {
+      "status": "unsupported"
     }
   },
   "code": null,

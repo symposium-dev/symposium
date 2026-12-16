@@ -7,7 +7,7 @@
 
 use super::manifest::{Plugin, RawHook};
 use super::{HookName, PluginName, TaskError, distinct};
-use crate::client::HookEvent;
+use crate::observe::client_hook::HookEvent;
 
 /// An expected plugin hook, with the event its plugin declares it on.
 #[derive(Debug, Clone, PartialEq, Eq)]

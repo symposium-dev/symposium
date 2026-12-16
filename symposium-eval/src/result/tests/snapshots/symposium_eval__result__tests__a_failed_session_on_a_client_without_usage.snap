@@ -65,6 +65,9 @@ expression: result
           }
         }
       ]
+    },
+    "client_hooks": {
+      "status": "unsupported"
     }
   },
   "code": {

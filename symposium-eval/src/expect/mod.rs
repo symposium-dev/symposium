@@ -2,6 +2,7 @@
 //! "Expectations"). Evidence that cannot decide an assertion makes it
 //! [`Verdict::Inconclusive`], never quietly a pass or a fail.
 
+pub(crate) mod client_hooks;
 pub(crate) mod config;
 pub(crate) mod crosscheck;
 pub(crate) mod decide;

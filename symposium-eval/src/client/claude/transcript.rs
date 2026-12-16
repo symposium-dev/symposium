@@ -214,7 +214,7 @@ impl<'a> Reader<'a> {
                 match subtype {
                     Some(Ok(subtype)) if subtype == "init" => {
                         self.introduced = true;
-                        self.init(parse(line, number)?);
+                        self.init(parse(line, number)?, source_line);
                     }
                     // Other hook events, such as `hook_progress`, say nothing about how
                     // a run ended.
@@ -226,7 +226,7 @@ impl<'a> Reader<'a> {
                             outcome: event.outcome,
                             exit_code: event.exit_code,
                         };
-                        self.hook(&subtype, event.session_id, &fields);
+                        self.hook(&subtype, event.session_id, &fields, source_line);
                     }
                     _ => {}
                 }
@@ -240,31 +240,31 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    fn init(&mut self, init: Init) {
+    fn init(&mut self, init: Init, line: NonZeroUsize) {
         if let Some(cwd) = &init.cwd {
             self.calls.ran_in(cwd);
         }
         match init.check(&self.session, self.version) {
             Ok(()) => self.model = init.model,
-            Err(error) => self.mismatched(error),
+            Err(error) => self.mismatched(error, Some(line)),
         }
         if self.ended_before_introduction {
-            self.mismatched(ProvenanceError::Unstated);
+            self.mismatched(ProvenanceError::Unstated, Some(line));
         }
     }
 
     fn ending(&mut self, ending: Ending<'_>, line: NonZeroUsize) {
-        if !self.is_ours(&ending.session_id) {
+        if !self.is_ours(&ending.session_id, line) {
             return;
         }
         if !self.introduced {
             self.ended_before_introduction = true;
-            self.damage();
+            self.damage(Some(line));
         } else {
             self.usage = ending.usage();
             (self.completion, self.response) = ending.completion();
             self.calls.finish_at(line);
-            self.hooks.finish();
+            self.hooks.finish_at(line);
         }
     }
 
@@ -284,7 +284,7 @@ impl<'a> Reader<'a> {
         };
         match (session_id, kind) {
             (Some(session_id), _) => {
-                if self.is_ours(&session_id) {
+                if self.is_ours(&session_id, line) {
                     self.calls.message_at(payload, Scope::Session, line);
                 }
             }
@@ -295,52 +295,66 @@ impl<'a> Reader<'a> {
     }
 
     /// Hands a hook event of `subtype` to the hook evidence, if it is this session's.
-    fn hook(&mut self, subtype: &str, session_id: Option<&RawValue>, fields: &HookFields<'_>) {
+    fn hook(
+        &mut self,
+        subtype: &str,
+        session_id: Option<&RawValue>,
+        fields: &HookFields<'_>,
+        line: NonZeroUsize,
+    ) {
         let session_id = session_id.map(|raw| serde_json::from_str::<String>(raw.get()));
         let Some(Ok(session_id)) = session_id else {
             // Nothing says whose run this is.
-            return self.hooks.damage();
+            return self.hooks.unattributed(line);
         };
-        if self.is_ours(&session_id) {
-            self.hooks.event(subtype, fields);
+        if self.is_ours(&session_id, line) {
+            self.hooks.event(subtype, fields, line);
         }
     }
 
     /// Whether an event of `session_id` is this session's; another session's is a
     /// mismatch.
-    fn is_ours(&mut self, session_id: &str) -> bool {
+    fn is_ours(&mut self, session_id: &str, line: NonZeroUsize) -> bool {
         let ours = session_id == self.session;
         if !ours {
-            self.mismatched(ProvenanceError::Session {
-                requested: self.session.clone(),
-                found: session_id.to_owned(),
-            });
+            self.mismatched(
+                ProvenanceError::Session {
+                    requested: self.session.clone(),
+                    found: session_id.to_owned(),
+                },
+                Some(line),
+            );
         }
         ours
     }
 
     /// The transcript is not this session's: it decides over any malformed line.
-    fn mismatched(&mut self, error: ProvenanceError) {
+    fn mismatched(&mut self, error: ProvenanceError, line: Option<NonZeroUsize>) {
         if !matches!(self.unusable, Some(Unusable::Provenance(_))) {
             self.unusable = Some(error.into());
         }
-        self.damage();
+        self.calls.damage();
+        self.hooks.provenance_mismatch(line);
     }
 
     /// Part of the transcript cannot be read; the first such problem is kept. An
     /// earlier ending's usage and response may no longer be the last, so a later one
     /// must restate them.
     fn unreadable(&mut self, error: TranscriptError) {
+        let line = match &error {
+            TranscriptError::Malformed { line, .. } => NonZeroUsize::new(*line),
+            TranscriptError::Read { .. } => None,
+        };
         self.unusable.get_or_insert(error.into());
         self.usage = Usage::Unknown;
         self.response = None;
-        self.damage();
+        self.damage(line);
     }
 
     /// Something in the transcript could hide any evidence.
-    fn damage(&mut self) {
+    fn damage(&mut self, line: Option<NonZeroUsize>) {
         self.calls.damage();
-        self.hooks.damage();
+        self.hooks.transcript_damaged(line);
     }
 
     fn reading(self) -> Reading {

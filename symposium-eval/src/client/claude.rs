@@ -19,8 +19,9 @@ use std::path::Path;
 use uuid::Uuid;
 
 use self::version::Version;
-use super::{ClientRunner, HookEvidence, HookRuns, InstalledSkill, Reading, Usage};
+use super::{ClientRunner, InstalledSkill, Reading, Usage};
 use crate::grade::process::Invocation;
+use crate::observe::client_hook::{ClientHooks, HookRuns};
 use crate::run::client::Client;
 use crate::run::{Machine, RunError, Trial};
 
@@ -126,8 +127,8 @@ impl ClientRunner for Claude {
         }
     }
 
-    fn unread_hooks(&self) -> HookEvidence {
-        HookEvidence::Reported(HookRuns::unread(hooks::OBSERVED))
+    fn unread_hooks(&self) -> ClientHooks {
+        ClientHooks::Reported(HookRuns::unread(hooks::OBSERVED))
     }
 
     fn unread_usage(&self) -> Usage {
