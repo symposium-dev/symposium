@@ -329,6 +329,18 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
           "source": { "call_line": 17, "result_line": 18 }
         }
       ]
+    },
+    "client_hooks": {
+      "status": "reported",
+      "observed_events": ["SessionStart", "Stop"],
+      "completeness": { "status": "complete", "ending_line": 22 },
+      "runs": [
+        {
+          "event": "SessionStart",
+          "result": { "status": "succeeded", "exit_code": 0 },
+          "source": { "started_line": 1, "response_line": 2 }
+        }
+      ]
     }
   },
   "code": {
@@ -408,6 +420,8 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 ```
 
 `session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. The expectation's `sources` then show the exact attempt, terminal line, or gaps from which its finding was derived.
+
+`session.client_hooks` is the corresponding client-owned record of hook dispatch. A client that cannot report hooks records `unsupported`. A reporting client names the events for which it promises complete coverage, retains each run's start and response lines, and records ordered gaps instead of collapsing damaged or unfinished output into a boolean. Stable gap reasons distinguish unavailable or damaged input, a provenance mismatch, a missing session end, an unattributed, unpaired, or unreadable run, and the observation limit. The evaluator derives one finding per event from this record; filesystem hook traces, sync records, and plugin records consume that finding as a cross-check. Unknown event names and outcomes are retained for diagnosis within a fixed bound.
 
 `hooks` and `sync.hook_trace` are the corresponding observations from the task plugins' record log and Symposium's hook trace. Each readable JSONL line retains its source and line number. Their completeness becomes incomplete, with ordered gaps, when a line or file cannot be read reliably or the structured-entry bound is reached. Hook expectations and `sync.session_start` then name the exact observations, complete scan, or gaps from which their findings were derived. The same parsed plugin record log supplies every hook expectation and the record count used by the transcript cross-check.
 
