@@ -14,7 +14,8 @@ use super::hooks::{Counted, HookAssessment};
 use super::installed::{self, SkillInstall};
 use super::sync::{self, SyncAssessment};
 use super::{SkillUse, Verdict, hooks};
-use crate::client::{HookEvent, HookEvidence, InstalledSkill, ToolActivity};
+use crate::client::{InstalledSkill, ToolActivity};
+use crate::observe::client_hook::{ClientHooks, HookEvent};
 use crate::observe::hook::{self as hook_observations, HookLog, PluginCall, TraceCall};
 use crate::observe::path::PathIdentity;
 use crate::observe::sync::{self as sync_observations, SyncRecords};
@@ -108,7 +109,7 @@ pub(crate) struct Facts {
 /// What the transcript and config snapshot say, from outside the trial.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Outside<'a> {
-    pub(crate) hooks: &'a HookEvidence,
+    pub(crate) hooks: &'a ClientHooks,
     pub(crate) activity: &'a ToolActivity,
     pub(crate) changes: &'a [ConfigChange],
 }
@@ -304,12 +305,17 @@ pub(crate) fn decide(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::num::NonZeroUsize;
 
     use super::*;
-    use crate::client::{FileMutation, HookRun, HookRuns, ObservedPath, ToolResult};
+    use crate::client::{FileMutation, ObservedPath, ToolResult};
     use crate::expect::config::{Change, Root};
     use crate::expect::crosscheck::Reason;
     use crate::expect::installed::{InstallAssertion, InstallEvidence};
+    use crate::observe::client_hook::{
+        ClientHooks, Completeness as ClientHookCompleteness, HookResult, HookRun, HookRuns,
+        TranscriptSpan,
+    };
     use crate::observe::hook::{Completeness as HookCompleteness, HookObservation, HookSource};
     use crate::run::setup::SYMPOSIUM_CONFIG;
     use crate::run::test_support::{self, Host};
@@ -404,16 +410,26 @@ mod tests {
     }
 
     /// A complete transcript in which `SessionStart` and `Stop` each succeeded once.
-    fn both_ran() -> HookEvidence {
-        let ran = |event| HookRun {
+    fn both_ran() -> ClientHooks {
+        let ran = |event, line| HookRun {
             event,
-            result: crate::client::HookResult::Succeeded { exit_code: Some(0) },
+            result: HookResult::Succeeded { exit_code: Some(0) },
+            source: TranscriptSpan::responded(None, NonZeroUsize::new(line).unwrap()),
         };
-        HookEvidence::Reported(HookRuns {
-            runs: vec![ran(HookEvent::SessionStart), ran(HookEvent::Stop)],
-            observed: OBSERVED,
-            complete: true,
-        })
+        complete_hooks(vec![
+            ran(HookEvent::SessionStart, 1),
+            ran(HookEvent::Stop, 2),
+        ])
+    }
+
+    fn complete_hooks(runs: Vec<HookRun>) -> ClientHooks {
+        ClientHooks::Reported(HookRuns::new(
+            runs,
+            OBSERVED,
+            ClientHookCompleteness::Complete {
+                ending_line: NonZeroUsize::new(3).unwrap(),
+            },
+        ))
     }
 
     fn quiet() -> ToolActivity {
@@ -439,7 +455,7 @@ mod tests {
     fn decided(
         trial: &Trial,
         facts: Facts,
-        hooks: &HookEvidence,
+        hooks: &ClientHooks,
         activity: &ToolActivity,
         changes: &[ConfigChange],
     ) -> Expectations {
@@ -534,11 +550,7 @@ mod tests {
         let trial = trial(&host);
         let mut facts = passing(&trial);
         facts.hook_trace = trace_log(Vec::new());
-        let hooks = HookEvidence::Reported(HookRuns {
-            runs: Vec::new(),
-            observed: OBSERVED,
-            complete: true,
-        });
+        let hooks = complete_hooks(Vec::new());
 
         let expectations = decided(&trial, facts, &hooks, &quiet(), &[]);
 
@@ -550,11 +562,7 @@ mod tests {
     fn a_concern_makes_a_pass_inconclusive_and_keeps_the_evidence_verdict() {
         let host = Host::new();
         let trial = trial(&host);
-        let hooks = HookEvidence::Reported(HookRuns {
-            runs: Vec::new(),
-            observed: OBSERVED,
-            complete: true,
-        });
+        let hooks = complete_hooks(Vec::new());
 
         let expectations = decided(&trial, passing(&trial), &hooks, &quiet(), &[]);
         let session_start = &expectations.session_start;

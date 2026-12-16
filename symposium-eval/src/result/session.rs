@@ -1,9 +1,15 @@
 //! What a result records of the client's session.
 
+use std::num::NonZeroUsize;
+
 use serde::Serialize;
 
 use super::sanitized;
 use crate::client::{Ended, Execution, Usage};
+use crate::observe::client_hook::{
+    ClientHooks, Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, HookResult,
+    HookRun,
+};
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
     TranscriptSpan,
@@ -16,6 +22,8 @@ pub(super) struct SessionRecord {
     usage: UsageRecord,
     /// Attributable attempts retained from the transcript, before claims interpret them.
     skill_loads: SkillLoadsRecord,
+    /// Hook runs retained from the client transcript, before cross-checks interpret them.
+    client_hooks: ClientHooksRecord,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,6 +118,78 @@ struct TranscriptSpanRecord {
     result_line: Option<usize>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ClientHooksRecord {
+    Reported {
+        observed_events: Vec<String>,
+        completeness: HookCompletenessRecord,
+        runs: Vec<HookRunRecord>,
+    },
+    Unsupported,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HookCompletenessRecord {
+    Complete { ending_line: usize },
+    Incomplete { gaps: Vec<HookGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+struct HookGapRecord {
+    reason: HookGapReasonRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HookGapReasonRecord {
+    SourceUnavailable,
+    TranscriptDamaged,
+    ProvenanceMismatch,
+    SessionEndMissing,
+    UnattributedRun,
+    UnpairedResponse,
+    UnreadableRun,
+    ObservationLimit,
+}
+
+#[derive(Debug, Serialize)]
+struct HookRunRecord {
+    event: String,
+    result: HookResultRecord,
+    source: HookSourceRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HookResultRecord {
+    Succeeded {
+        exit_code: Option<i32>,
+    },
+    Failed {
+        exit_code: Option<i32>,
+    },
+    Cancelled {
+        exit_code: Option<i32>,
+    },
+    NoResponse,
+    Other {
+        outcome: String,
+        exit_code: Option<i32>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct HookSourceRecord {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    response_line: Option<usize>,
+}
+
 impl SessionRecord {
     pub(super) fn new(execution: &Execution) -> Self {
         Self {
@@ -117,6 +197,7 @@ impl SessionRecord {
             elapsed_secs: execution.elapsed.as_secs_f64(),
             usage: UsageRecord::from(execution.summary.usage),
             skill_loads: SkillLoadsRecord::from(&execution.skill_loads),
+            client_hooks: ClientHooksRecord::from(&execution.hooks),
         }
     }
 }
@@ -240,6 +321,101 @@ impl From<TranscriptSpan> for TranscriptSpanRecord {
         Self {
             call_line: span.call_line.get(),
             result_line: span.result_line.map(std::num::NonZeroUsize::get),
+        }
+    }
+}
+
+impl From<&ClientHooks> for ClientHooksRecord {
+    fn from(hooks: &ClientHooks) -> Self {
+        match hooks {
+            ClientHooks::Unsupported => Self::Unsupported,
+            ClientHooks::Reported(runs) => Self::Reported {
+                observed_events: runs
+                    .observed()
+                    .iter()
+                    .map(|event| event.name().to_owned())
+                    .collect(),
+                completeness: HookCompletenessRecord::from(runs.completeness()),
+                runs: runs.runs().iter().map(HookRunRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<&HookCompleteness> for HookCompletenessRecord {
+    fn from(completeness: &HookCompleteness) -> Self {
+        match completeness {
+            HookCompleteness::Complete { ending_line } => Self::Complete {
+                ending_line: ending_line.get(),
+            },
+            HookCompleteness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(HookGapRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<HookEvidenceGap> for HookGapRecord {
+    fn from(gap: HookEvidenceGap) -> Self {
+        let (reason, line) = match gap {
+            HookEvidenceGap::SourceUnavailable => (HookGapReasonRecord::SourceUnavailable, None),
+            HookEvidenceGap::TranscriptDamaged { line } => {
+                (HookGapReasonRecord::TranscriptDamaged, line)
+            }
+            HookEvidenceGap::ProvenanceMismatch { line } => {
+                (HookGapReasonRecord::ProvenanceMismatch, line)
+            }
+            HookEvidenceGap::SessionEndMissing => (HookGapReasonRecord::SessionEndMissing, None),
+            HookEvidenceGap::UnattributedRun { line } => {
+                (HookGapReasonRecord::UnattributedRun, Some(line))
+            }
+            HookEvidenceGap::UnpairedResponse { line } => {
+                (HookGapReasonRecord::UnpairedResponse, Some(line))
+            }
+            HookEvidenceGap::UnreadableRun { line } => {
+                (HookGapReasonRecord::UnreadableRun, Some(line))
+            }
+            HookEvidenceGap::ObservationLimit { line } => {
+                (HookGapReasonRecord::ObservationLimit, line)
+            }
+        };
+        Self {
+            reason,
+            line: line.map(NonZeroUsize::get),
+        }
+    }
+}
+
+impl From<&HookRun> for HookRunRecord {
+    fn from(run: &HookRun) -> Self {
+        Self {
+            event: super::capped_copy(run.event.name()),
+            result: HookResultRecord::from(&run.result),
+            source: HookSourceRecord {
+                started_line: run.source.started_line().map(NonZeroUsize::get),
+                response_line: run.source.response_line().map(NonZeroUsize::get),
+            },
+        }
+    }
+}
+
+impl From<&HookResult> for HookResultRecord {
+    fn from(result: &HookResult) -> Self {
+        match result {
+            HookResult::Succeeded { exit_code } => Self::Succeeded {
+                exit_code: *exit_code,
+            },
+            HookResult::Failed { exit_code } => Self::Failed {
+                exit_code: *exit_code,
+            },
+            HookResult::Cancelled { exit_code } => Self::Cancelled {
+                exit_code: *exit_code,
+            },
+            HookResult::NoResponse => Self::NoResponse,
+            HookResult::Other { outcome, exit_code } => Self::Other {
+                outcome: super::capped_copy(outcome),
+                exit_code: *exit_code,
+            },
         }
     }
 }

@@ -6,12 +6,12 @@ use serde::Serialize;
 
 use super::concern::ConcernRecord;
 use super::session::EvidenceGapRecord;
-use crate::client::HookEvent;
 use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
 use crate::expect::hooks::{FindingSource as HookFindingSource, HookAssessment, HookFinding};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::sync::{FindingSource, SyncAssessment, SyncFinding};
 use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
+use crate::observe::client_hook::HookEvent;
 use crate::observe::hook::{
     Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
     HookLog, HookObservation, PluginCall, TraceCall,
@@ -667,9 +667,5 @@ impl From<GapReason> for SyncGapReasonRecord {
 
 /// An event by Symposium's name for it.
 pub(super) fn event_name(event: &HookEvent) -> &str {
-    match event {
-        HookEvent::SessionStart => "SessionStart",
-        HookEvent::Stop => "Stop",
-        HookEvent::Other(name) => name,
-    }
+    event.name()
 }
