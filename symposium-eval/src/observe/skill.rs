@@ -4,6 +4,8 @@ use std::num::NonZeroUsize;
 
 use crate::task::SkillName;
 
+pub(crate) type Completeness = super::transcript::Completeness<EvidenceGap>;
+
 /// Every attributable attempt to load a task skill, and whether absence is meaningful.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SkillLoads {
@@ -33,46 +35,6 @@ impl SkillLoads {
 
     pub(crate) fn completeness(&self) -> &Completeness {
         &self.completeness
-    }
-}
-
-/// Whether the transcript was complete enough for an absent load to be evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Completeness {
-    Complete {
-        ending_line: NonZeroUsize,
-    },
-    Incomplete {
-        first: EvidenceGap,
-        additional: Vec<EvidenceGap>,
-    },
-}
-
-impl Completeness {
-    pub(crate) fn incomplete(first: EvidenceGap) -> Self {
-        Self::Incomplete {
-            first,
-            additional: Vec::new(),
-        }
-    }
-
-    pub(crate) fn from_gaps(gaps: Vec<EvidenceGap>) -> Self {
-        let mut gaps = gaps.into_iter();
-        let first = gaps
-            .next()
-            .expect("an incomplete record has at least one evidence gap");
-        Self::Incomplete {
-            first,
-            additional: gaps.collect(),
-        }
-    }
-
-    pub(crate) fn gaps(&self) -> impl Iterator<Item = EvidenceGap> + '_ {
-        let (first, additional) = match self {
-            Self::Complete { .. } => (None, &[][..]),
-            Self::Incomplete { first, additional } => (Some(*first), additional.as_slice()),
-        };
-        first.into_iter().chain(additional.iter().copied())
     }
 }
 
