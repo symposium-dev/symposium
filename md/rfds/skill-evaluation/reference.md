@@ -297,6 +297,12 @@ results/store-durability/claude/<batch>/
     symposium.log
 ```
 
+The two hook JSONL files are retained with the same 64 MiB bound used by their
+observers. An unsafe, unreadable, or over-bound optional log is omitted and named in
+`retention-skipped.txt`; retention never follows it through a link. This keeps the raw
+bytes needed to explain malformed-line gaps without letting agent-written evidence
+make result collection unbounded.
+
 A trial's `result.json`. `schema_version` changes only when a field is removed or changes meaning; new fields are added without it, so a reader ignores fields it does not know. What a trial always has is always present. A phase's output (`session`, `code`, `expectations`) is `null` exactly when the trial stopped before it, and `reached` says where it stopped and, before launch, why (`{"phase": "prelaunch", "error": "..."}`). A value a phase reached but could not know has its own variant, such as `"usage": {"status": "unknown"}`, never `null`. A concern's `reason` is a stable code; its `detail` is for people. `order` arrives with repeated trials and `audit_findings` with the escape audit, each an added field.
 
 ```json
@@ -329,6 +335,21 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
           "source": { "call_line": 17, "result_line": 18 }
         }
       ]
+    },
+    "hooks": {
+      "status": "reported",
+      "observed_events": ["SessionStart", "Stop"],
+      "runs": [
+        {
+          "event": "SessionStart",
+          "result": { "status": "succeeded", "exit_code": 0 }
+        },
+        {
+          "event": "Stop",
+          "result": { "status": "succeeded", "exit_code": 0 }
+        }
+      ],
+      "complete": true
     }
   },
   "code": {
@@ -371,9 +392,56 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
         }
       }
     },
-    "hooks": {},
+    "hooks": {
+      "observations": [],
+      "completeness": {
+        "status": "complete",
+        "source": "evidence/hook-records.jsonl"
+      },
+      "expectations": {}
+    },
     "sync": {
-      "session_start": { "verdict": "pass", "evidence": "succeeded", "evidence_verdict": "pass", "concerns": [] },
+      "hook_trace": {
+        "observations": [
+          {
+            "source": "hook-trace.jsonl",
+            "line": 1,
+            "event": "SessionStart",
+            "agent": "claude",
+            "exit_code": 0
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "hook-trace.jsonl"
+        }
+      },
+      "session_start": {
+        "status": "satisfied",
+        "ruleset_version": 1,
+        "proof": {
+          "status": "satisfied",
+          "kind": "rule",
+          "rule": "successful_call_satisfies_hook",
+          "premises": [
+            {
+              "status": "satisfied",
+              "kind": "log_finding",
+              "finding": "succeeded",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "observation",
+                    "source": "hook-trace.jsonl",
+                    "line": 1
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
       "sync_recorded": {
         "status": "satisfied",
         "ruleset_version": 1,
@@ -412,7 +480,9 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 }
 ```
 
-`session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. A skill-use expectation's proof then retains the rule, derived load finding, and exact attempt, terminal line, or gaps behind that finding. Only derivation steps have statuses; evidence is a known, status-free leaf, even when it explains why a step's result is unknown. An `attempted` finding cites both the failed attempt and the terminal line, because the latter proves that no later successful load was hidden.
+`session.skill_loads` and `session.hooks` are adapter observations, before an expectation interprets them. A complete skill-load record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. Hook evidence records whether the client supports reporting hooks, which events its adapter observes completely, every reported run and outcome, and whether anything could have hidden another observed run. Matching hook facts are retained even when they raise no integrity concern; they are not positive proof for an agent-writable hook log.
+
+A claim proof retains the deciding rule, its domain finding, and the exact observations or gaps behind that finding. Only derivation steps have statuses; evidence is a known, status-free leaf, even when it explains why a step's result is unknown. An `attempted` skill finding cites both the failed attempt and terminal line, because the latter proves no later successful load was hidden. Hook proofs likewise retain the exact hook-log observation, complete scan, or ordered gaps, followed by any outside integrity checks. The expected hook itself is the finding's claim; its report key and event are derived from that claim rather than parallel metadata, so a proof cannot be relabelled after derivation.
 
 `sync.sync_recorded` likewise keeps the cache observations separate from the claim derived from them. Its proof retains the rule, the inferred cache finding, and the record, complete scan, or evidence gaps supporting that finding. If an outside observation contradicts or weakens the agent-writable cache evidence, the same proof retains an `evidence_integrity` step and leaves the claim `unknown`; the step names the derived reason, and its status-free leaf keeps the hook record, tool activity, or config change from which that reason was inferred. There is no second concern-based verdict beside the proof. Source paths are relative to the retained trial result. Readable `state.json` files used by the finding are copied under `sync-records/`; gaps name either the attempted path there or that collection's root when no exact entry can be represented.
 
