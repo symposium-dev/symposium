@@ -921,6 +921,47 @@ async fn sync_warns_when_the_previous_scopes_hooks_cannot_be_removed() {
     .unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn init_warns_when_the_global_hooks_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    use symposium::report::{ReportLayer, ReportMode};
+    use tracing_subscriber::layer::SubscriberExt;
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugins0", "workspace0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude", "--hook-scope", "global"])
+                .await?;
+            let claude_dir = ctx.sym.home_dir().join(".claude");
+            let set_mode =
+                |mode| std::fs::set_permissions(&claude_dir, std::fs::Permissions::from_mode(mode));
+
+            symposium_testlib::install_tracing_baseline();
+            let (layer, handle) = ReportLayer::new(ReportMode::Json, tracing::Level::INFO);
+            let guard =
+                tracing::subscriber::set_default(tracing_subscriber::registry().with(layer));
+            set_mode(0o555)?;
+            let result = ctx.symposium(&["init", "--hook-scope", "project"]).await;
+            set_mode(0o755)?;
+            drop(guard);
+            result?;
+
+            let events = handle.drain();
+            assert!(
+                events.iter().any(|e| e
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.contains("failed to remove hooks for claude"))),
+                "{events:?}"
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn sync_at_project_hook_scope_removes_the_global_hooks() {
     with_fixture(
