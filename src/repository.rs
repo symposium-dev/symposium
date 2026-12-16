@@ -12,8 +12,16 @@ pub struct RepoPath {
 
 impl RepoPath {
     pub fn of(dir: &Path) -> Option<Self> {
+        Self::find(dir, discovery_across_filesystem())
+    }
+
+    fn find(dir: &Path, across_filesystem: bool) -> Option<Self> {
         let dir = fs::canonicalize(dir).ok()?;
+        let start_device = device(&dir)?;
         for top in dir.ancestors() {
+            if !across_filesystem && top != dir && device(top)? != start_device {
+                return None;
+            }
             let dot_git = top.join(".git");
             let repository = if dot_git.is_dir() {
                 if !is_valid_head(&dot_git.join("HEAD")) {
@@ -43,6 +51,24 @@ impl RepoPath {
         }
         None
     }
+}
+
+fn discovery_across_filesystem() -> bool {
+    std::env::var("GIT_DISCOVERY_ACROSS_FILESYSTEM").is_ok_and(|value| {
+        matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "on")
+            || value.trim().parse::<i64>().is_ok_and(|n| n != 0)
+    })
+}
+
+#[cfg(unix)]
+fn device(dir: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(dir).ok().map(|metadata| metadata.dev())
+}
+
+#[cfg(not(unix))]
+fn device(_dir: &Path) -> Option<u64> {
+    Some(0)
 }
 
 fn has_objects_and_refs(common_dir: &Path) -> bool {
@@ -135,7 +161,23 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = git_output(dir, args, false);
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
+    }
+
+    fn git_output(dir: &Path, args: &[&str], across_filesystem: bool) -> std::process::Output {
+        let mut command = Command::new("git");
+        if across_filesystem {
+            command.env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1");
+        } else {
+            command.env_remove("GIT_DISCOVERY_ACROSS_FILESYSTEM");
+        }
+        command
             .args([
                 "-c",
                 "user.name=Test",
@@ -152,13 +194,7 @@ mod tests {
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_COMMON_DIR")
             .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?} failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
+            .unwrap()
     }
 
     fn as_git_finds_it(dir: &Path) -> RepoPath {
@@ -219,6 +255,73 @@ mod tests {
                 dir.display()
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn stops_at_the_filesystem_boundary_git_stops_at() {
+        struct Detach(PathBuf);
+        impl Drop for Detach {
+            fn drop(&mut self) {
+                let _ = Command::new("hdiutil")
+                    .args(["detach", "-quiet", "-force"])
+                    .arg(&self.0)
+                    .status();
+            }
+        }
+        fn hdiutil(args: &[&std::ffi::OsStr]) {
+            let status = Command::new("hdiutil").args(args).status().unwrap();
+            assert!(status.success(), "hdiutil {args:?} failed");
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("main");
+        let mount = main.join("mounted");
+        fs::create_dir_all(&mount).unwrap();
+        git(&main, &["init", "-q"]);
+        let image = tmp.path().join("other-filesystem.dmg");
+        hdiutil(&[
+            "create".as_ref(),
+            "-quiet".as_ref(),
+            "-size".as_ref(),
+            "2m".as_ref(),
+            "-fs".as_ref(),
+            "HFS+".as_ref(),
+            image.as_os_str(),
+        ]);
+        hdiutil(&[
+            "attach".as_ref(),
+            "-quiet".as_ref(),
+            "-nobrowse".as_ref(),
+            "-mountpoint".as_ref(),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ]);
+        let _detach = Detach(mount.clone());
+        let workspace = mount.join("crates/server");
+        fs::create_dir_all(&workspace).unwrap();
+
+        let stops = git_output(&workspace, &["rev-parse", "--git-common-dir"], false);
+        assert!(!stops.status.success());
+        assert_eq!(RepoPath::find(&workspace, false), None);
+
+        let across = |args: &[&str]| {
+            let output = git_output(&workspace, args, true);
+            assert!(output.status.success());
+            without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
+        };
+        assert_eq!(
+            RepoPath::find(&workspace, true),
+            Some(RepoPath {
+                repository: fs::canonicalize(across(&[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-common-dir",
+                ]))
+                .unwrap(),
+                path: PathBuf::from(across(&["rev-parse", "--show-prefix"])),
+            })
+        );
     }
 
     #[test]
