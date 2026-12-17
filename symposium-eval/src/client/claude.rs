@@ -10,6 +10,7 @@ mod calls;
 mod fixtures;
 mod hooks;
 mod loads;
+mod tools;
 mod transcript;
 pub(crate) mod version;
 

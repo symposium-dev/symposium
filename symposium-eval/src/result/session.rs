@@ -1,19 +1,24 @@
 //! What a result records of the client's session.
 
 use std::num::NonZeroUsize;
+use std::path::Path;
 
 use serde::Serialize;
 
 use super::sanitized;
 use crate::client::{Ended, Execution, Usage};
+use crate::observe::activity::{
+    CappedText, Completeness as ActivityCompleteness, EvidenceGap as ActivityEvidenceGap,
+    ObservedPath, ToolActivity, ToolObservation, ToolResult,
+};
 use crate::observe::client_hook::{
     ClientHooks, Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, HookResult,
     HookRun,
 };
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
-    TranscriptSpan,
 };
+use crate::observe::transcript::CallSpan;
 
 #[derive(Debug, Serialize)]
 pub(super) struct SessionRecord {
@@ -24,6 +29,9 @@ pub(super) struct SessionRecord {
     skill_loads: SkillLoadsRecord,
     /// Hook runs retained from the client transcript, before cross-checks interpret them.
     client_hooks: ClientHooksRecord,
+    /// Relevant tool calls retained from the transcript, before cross-checks interpret
+    /// them.
+    tool_activity: ToolActivityRecord,
 }
 
 #[derive(Debug, Serialize)]
@@ -87,6 +95,8 @@ enum EvidenceGapReasonRecord {
     SessionEndMissing,
     UnattributedAttempt,
     UnreadableAttempt,
+    OpaqueTool,
+    UnrecognizedTool,
 }
 
 #[derive(Debug, Serialize)]
@@ -116,6 +126,78 @@ enum AttemptResultRecord {
 struct TranscriptSpanRecord {
     call_line: usize,
     result_line: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+struct ToolActivityRecord {
+    completeness: ActivityCompletenessRecord,
+    observations: Vec<ToolObservationRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ActivityCompletenessRecord {
+    Complete { ending_line: usize },
+    Incomplete { gaps: Vec<ActivityGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+struct ActivityGapRecord {
+    reason: ActivityGapReasonRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_line: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ActivityGapReasonRecord {
+    SourceUnavailable,
+    TranscriptDamaged,
+    SessionEndMissing,
+    UnattributedActivity,
+    UnreadableCommand,
+    OpaqueTool,
+    UnrecognizedTool,
+    ObservationLimit,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ToolObservationRecord {
+    FileMutation {
+        path: ObservedPathRecord,
+        result: ToolResultRecord,
+        source: TranscriptSpanRecord,
+    },
+    ShellCommand {
+        command: CappedTextRecord,
+        result: ToolResultRecord,
+        source: TranscriptSpanRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum ObservedPathRecord {
+    Readable {
+        reported: String,
+        resolved: Option<String>,
+    },
+    Unreadable,
+}
+
+#[derive(Debug, Serialize)]
+struct CappedTextRecord {
+    prefix: String,
+    original_bytes: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ToolResultRecord {
+    Succeeded,
+    Failed,
+    Missing,
 }
 
 #[derive(Debug, Serialize)]
@@ -198,6 +280,7 @@ impl SessionRecord {
             usage: UsageRecord::from(execution.summary.usage),
             skill_loads: SkillLoadsRecord::from(&execution.skill_loads),
             client_hooks: ClientHooksRecord::from(&execution.hooks),
+            tool_activity: ToolActivityRecord::from(&execution.activity),
         }
     }
 }
@@ -311,16 +394,136 @@ impl From<EvidenceGap> for EvidenceGapRecord {
                 EvidenceGapReasonRecord::UnreadableAttempt,
                 Some(call_line.get()),
             ),
+            EvidenceGap::OpaqueTool { call_line } => {
+                (EvidenceGapReasonRecord::OpaqueTool, Some(call_line.get()))
+            }
+            EvidenceGap::UnrecognizedTool { call_line } => (
+                EvidenceGapReasonRecord::UnrecognizedTool,
+                Some(call_line.get()),
+            ),
         };
         Self { reason, line }
     }
 }
 
-impl From<TranscriptSpan> for TranscriptSpanRecord {
-    fn from(span: TranscriptSpan) -> Self {
+impl From<CallSpan> for TranscriptSpanRecord {
+    fn from(span: CallSpan) -> Self {
         Self {
-            call_line: span.call_line.get(),
-            result_line: span.result_line.map(std::num::NonZeroUsize::get),
+            call_line: span.call_line().get(),
+            result_line: span.result_line().map(std::num::NonZeroUsize::get),
+        }
+    }
+}
+
+impl From<&ToolActivity> for ToolActivityRecord {
+    fn from(activity: &ToolActivity) -> Self {
+        Self {
+            completeness: ActivityCompletenessRecord::from(activity.completeness()),
+            observations: activity
+                .observations()
+                .iter()
+                .map(ToolObservationRecord::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&ActivityCompleteness> for ActivityCompletenessRecord {
+    fn from(completeness: &ActivityCompleteness) -> Self {
+        match completeness {
+            ActivityCompleteness::Complete { ending_line } => Self::Complete {
+                ending_line: ending_line.get(),
+            },
+            ActivityCompleteness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(ActivityGapRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<ActivityEvidenceGap> for ActivityGapRecord {
+    fn from(gap: ActivityEvidenceGap) -> Self {
+        let (reason, call_line) = match gap {
+            ActivityEvidenceGap::SourceUnavailable => {
+                (ActivityGapReasonRecord::SourceUnavailable, None)
+            }
+            ActivityEvidenceGap::TranscriptDamaged => {
+                (ActivityGapReasonRecord::TranscriptDamaged, None)
+            }
+            ActivityEvidenceGap::SessionEndMissing => {
+                (ActivityGapReasonRecord::SessionEndMissing, None)
+            }
+            ActivityEvidenceGap::UnattributedActivity { call_line } => (
+                ActivityGapReasonRecord::UnattributedActivity,
+                Some(call_line.get()),
+            ),
+            ActivityEvidenceGap::UnreadableCommand { call_line } => (
+                ActivityGapReasonRecord::UnreadableCommand,
+                Some(call_line.get()),
+            ),
+            ActivityEvidenceGap::OpaqueTool { call_line } => {
+                (ActivityGapReasonRecord::OpaqueTool, Some(call_line.get()))
+            }
+            ActivityEvidenceGap::UnrecognizedTool { call_line } => (
+                ActivityGapReasonRecord::UnrecognizedTool,
+                Some(call_line.get()),
+            ),
+            ActivityEvidenceGap::ObservationLimit { call_line } => (
+                ActivityGapReasonRecord::ObservationLimit,
+                call_line.map(NonZeroUsize::get),
+            ),
+        };
+        Self { reason, call_line }
+    }
+}
+
+impl From<&ToolObservation> for ToolObservationRecord {
+    fn from(observation: &ToolObservation) -> Self {
+        match observation {
+            ToolObservation::FileMutation(mutation) => Self::FileMutation {
+                path: ObservedPathRecord::from(&mutation.path),
+                result: ToolResultRecord::from(mutation.result),
+                source: TranscriptSpanRecord::from(mutation.source),
+            },
+            ToolObservation::ShellCommand(command) => Self::ShellCommand {
+                command: CappedTextRecord::from(&command.text),
+                result: ToolResultRecord::from(command.result),
+                source: TranscriptSpanRecord::from(command.source),
+            },
+        }
+    }
+}
+
+impl From<&ObservedPath> for ObservedPathRecord {
+    fn from(path: &ObservedPath) -> Self {
+        match path {
+            ObservedPath::Readable { reported, resolved } => Self::Readable {
+                reported: super::capped_copy(reported),
+                resolved: resolved
+                    .as_deref()
+                    .map(Path::to_string_lossy)
+                    .map(|path| super::capped_copy(&path)),
+            },
+            ObservedPath::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+impl From<&CappedText> for CappedTextRecord {
+    fn from(text: &CappedText) -> Self {
+        Self {
+            prefix: super::capped_copy(&text.prefix),
+            original_bytes: text.original_bytes,
+        }
+    }
+}
+
+impl From<ToolResult> for ToolResultRecord {
+    fn from(result: ToolResult) -> Self {
+        match result {
+            ToolResult::Succeeded => Self::Succeeded,
+            ToolResult::Failed => Self::Failed,
+            ToolResult::Missing => Self::Missing,
         }
     }
 }

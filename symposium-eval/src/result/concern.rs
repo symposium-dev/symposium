@@ -6,6 +6,7 @@ use serde::Serialize;
 use super::capped;
 use super::expectations::event_name;
 use crate::expect::crosscheck::{Concern, Reason};
+use crate::observe::activity::EvidenceGap as ActivityGap;
 
 #[derive(Debug, Serialize)]
 pub(super) struct ConcernRecord {
@@ -67,7 +68,7 @@ impl From<&Reason> for ReasonCode {
             Reason::MutationUnsettled { .. } => Self::MutationUnsettled,
             Reason::UnplacedMutation { .. } => Self::UnplacedMutation,
             Reason::CaseOnlyMatch { .. } => Self::CaseOnlyMatch,
-            Reason::ActivityIncomplete => Self::ActivityIncomplete,
+            Reason::ActivityIncomplete { .. } => Self::ActivityIncomplete,
             Reason::CommandNamesProtected { .. } => Self::CommandNamesProtected,
             Reason::CommandTruncated { .. } => Self::CommandTruncated,
             Reason::ConfigChanged(_) => Self::ConfigChanged,
@@ -90,34 +91,148 @@ fn detail(reason: &Reason) -> String {
             records,
             runs,
         } => format!("records: {records}, runs of {}: {runs}", event_name(event)),
-        Reason::Mutated { protected, path } => format!("{protected:?} at {}", path.display()),
+        Reason::Mutated {
+            protected,
+            path,
+            source,
+        } => format!(
+            "{protected:?} at {} ({})",
+            path.display(),
+            transcript_source(*source)
+        ),
         Reason::MutationUnsettled {
             protected,
             path,
             result,
+            source,
         }
         | Reason::CaseOnlyMatch {
             protected,
             path,
             result,
-        } => format!("{protected:?} at {} ({result:?})", path.display()),
-        Reason::UnplacedMutation { reported, result } => {
+            source,
+        } => format!(
+            "{protected:?} at {} ({result:?}, {})",
+            path.display(),
+            transcript_source(*source)
+        ),
+        Reason::UnplacedMutation {
+            reported,
+            result,
+            source,
+        } => {
             let path = reported.as_deref().unwrap_or("an unreadable path");
-            format!("{path} ({result:?})")
+            format!("{path} ({result:?}, {})", transcript_source(*source))
         }
-        Reason::ActivityIncomplete => String::new(),
+        Reason::ActivityIncomplete { gap } => activity_gap(*gap),
         Reason::CommandNamesProtected {
             protected,
             command,
             result,
-        } => format!("{protected:?}: {} ({result:?})", command.prefix),
-        Reason::CommandTruncated { command, result } => format!(
-            "{} of {} bytes kept ({result:?})",
+            source,
+        } => format!(
+            "{protected:?}: {} ({result:?}, {})",
+            command.prefix,
+            transcript_source(*source)
+        ),
+        Reason::CommandTruncated {
+            command,
+            result,
+            source,
+        } => format!(
+            "{} of {} bytes kept ({result:?}, {})",
             command.prefix.len(),
-            command.original_bytes
+            command.original_bytes,
+            transcript_source(*source)
         ),
         Reason::ConfigChanged(change) => {
             format!("{:?} {} {:?}", change.root, change.file, change.change)
+        }
+    }
+}
+
+fn activity_gap(gap: ActivityGap) -> String {
+    match gap {
+        ActivityGap::SourceUnavailable => "activity source unavailable".to_owned(),
+        ActivityGap::TranscriptDamaged => "transcript was damaged".to_owned(),
+        ActivityGap::SessionEndMissing => "session ending was not observed".to_owned(),
+        ActivityGap::UnattributedActivity { call_line } => {
+            format!("activity at transcript line {call_line} named no session")
+        }
+        ActivityGap::UnreadableCommand { call_line } => {
+            format!("command at transcript line {call_line} could not be read")
+        }
+        ActivityGap::OpaqueTool { call_line } => {
+            format!("opaque tool at transcript line {call_line} may hide activity")
+        }
+        ActivityGap::UnrecognizedTool { call_line } => {
+            format!("unrecognized tool at transcript line {call_line} may hide activity")
+        }
+        ActivityGap::ObservationLimit { call_line } => match call_line {
+            Some(call_line) => {
+                format!("activity gap limit reached at transcript line {call_line}")
+            }
+            None => "activity gap limit reached".to_owned(),
+        },
+    }
+}
+
+fn transcript_source(source: crate::observe::transcript::CallSpan) -> String {
+    match source.result_line() {
+        Some(result) => format!("transcript lines {} and {}", source.call_line(), result),
+        None => format!("transcript line {}", source.call_line()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+
+    use super::*;
+
+    #[test]
+    fn activity_gap_details_are_written_for_people() {
+        let line = NonZeroUsize::MIN;
+        let cases = [
+            (
+                ActivityGap::SourceUnavailable,
+                "activity source unavailable",
+            ),
+            (ActivityGap::TranscriptDamaged, "transcript was damaged"),
+            (
+                ActivityGap::SessionEndMissing,
+                "session ending was not observed",
+            ),
+            (
+                ActivityGap::UnattributedActivity { call_line: line },
+                "activity at transcript line 1 named no session",
+            ),
+            (
+                ActivityGap::UnreadableCommand { call_line: line },
+                "command at transcript line 1 could not be read",
+            ),
+            (
+                ActivityGap::OpaqueTool { call_line: line },
+                "opaque tool at transcript line 1 may hide activity",
+            ),
+            (
+                ActivityGap::UnrecognizedTool { call_line: line },
+                "unrecognized tool at transcript line 1 may hide activity",
+            ),
+            (
+                ActivityGap::ObservationLimit { call_line: None },
+                "activity gap limit reached",
+            ),
+            (
+                ActivityGap::ObservationLimit {
+                    call_line: Some(line),
+                },
+                "activity gap limit reached at transcript line 1",
+            ),
+        ];
+
+        for (gap, expected) in cases {
+            assert_eq!(activity_gap(gap), expected);
         }
     }
 }

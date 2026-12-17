@@ -4,14 +4,16 @@
 //! This adapter recognizes an exact `Skill` identifier or a `Read` of a trusted
 //! installed `SKILL.md`. It retains the call, its result, and any gap that makes
 //! absence unknowable; [`crate::expect::skill_use`] interprets those facts. Shell
-//! commands such as `cat SKILL.md` are not detected. Subagent calls count. Pairing
-//! calls with results is [`super::calls`]' responsibility.
+//! commands such as `cat SKILL.md` are not detected. Visible subagent calls count;
+//! opaque delegation makes absence unknowable. Pairing calls with results is
+//! [`super::calls`]' responsibility.
 
 use std::path::Path;
 
 use serde::Deserialize;
 
-use super::calls::{CallResult, ToolCall};
+use super::calls::{CallResult, Scope, ToolCall};
+use super::tools::{Visibility, visibility};
 use crate::client::InstalledSkill;
 use crate::observe::path;
 use crate::observe::skill::{
@@ -75,7 +77,24 @@ impl<'a> Skills<'a> {
                         call_line: call.call_line,
                     });
                 }
-                (Ok(None), _) => {}
+                (Ok(None), scope) => match (visibility(&call.name), scope) {
+                    (Visibility::Observable, _) => {}
+                    (Visibility::Opaque, super::calls::Scope::Session) => {
+                        gaps.push(EvidenceGap::OpaqueTool {
+                            call_line: call.call_line,
+                        });
+                    }
+                    (Visibility::Unrecognized, super::calls::Scope::Session) => {
+                        gaps.push(EvidenceGap::UnrecognizedTool {
+                            call_line: call.call_line,
+                        });
+                    }
+                    (Visibility::Opaque | Visibility::Unrecognized, Scope::Unscoped) => {
+                        gaps.push(EvidenceGap::UnattributedAttempt {
+                            call_line: call.call_line,
+                        });
+                    }
+                },
             }
         }
         let completeness = match calls.ending_line() {
@@ -671,8 +690,8 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_with_an_unfamiliar_input_is_ignored() {
-        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_future","name":"FutureTool","input":[1,"two"]}]},"session_id":"00000000-0000-4000-8000-000000000000"}"#;
+    fn an_irrelevant_tools_unfamiliar_input_is_not_decoded() {
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_future","name":"ToolSearch","input":[1,"two"]}]},"session_id":"00000000-0000-4000-8000-000000000000"}"#;
         let answer = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_future","content":"ok"}]},"session_id":"00000000-0000-4000-8000-000000000000"}"#;
         let transcript = format!("{call}\n{answer}\n{FINISHED}");
 
@@ -727,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn a_subagents_skill_load_counts() {
+    fn a_visible_subagents_skill_load_counts() {
         let transcript = replaced(
             SKILL_LOADED,
             r#""parent_tool_use_id":null"#,
@@ -735,6 +754,40 @@ mod tests {
         );
 
         assert_greeting(&transcript, &[ObservedResult::Succeeded], true);
+    }
+
+    #[test]
+    fn opaque_delegation_keeps_a_load_but_makes_absence_unknown() {
+        let call = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_agent","name":"Agent","input":{"prompt":"inspect"}}]},"session_id":"00000000-0000-4000-8000-000000000000"}"#;
+        let result = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_agent","content":"done"}]},"session_id":"00000000-0000-4000-8000-000000000000"}"#;
+        let transcript = format!(
+            "{}{call}\n{result}\n{}",
+            before(SKILL_LOADED, "result"),
+            from(SKILL_LOADED, "result"),
+        );
+
+        assert_eq!(
+            results_for(&observations_in(&transcript, &[greeting()]), &greeting()),
+            [ObservedResult::Succeeded]
+        );
+        assert_eq!(
+            gaps_in(&transcript),
+            [EvidenceGap::OpaqueTool {
+                call_line: line_of(&transcript, r#""name":"Agent""#),
+            }]
+        );
+    }
+
+    #[test]
+    fn an_unrecognized_tool_makes_an_absent_skill_load_unknown() {
+        let transcript = replaced(SKILL_LOADED, r#""name":"Skill""#, r#""name":"FutureTool""#);
+
+        assert_eq!(
+            gaps_in(&transcript),
+            [EvidenceGap::UnrecognizedTool {
+                call_line: line_of(&transcript, r#""name":"FutureTool""#),
+            }]
+        );
     }
 
     #[test]
