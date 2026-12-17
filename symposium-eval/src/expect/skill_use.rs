@@ -2,7 +2,8 @@
 
 use std::num::NonZeroUsize;
 
-use crate::observe::skill::{AttemptResult, Completeness, EvidenceGap, SkillLoads, TranscriptSpan};
+use crate::observe::skill::{AttemptResult, Completeness, EvidenceGap, SkillLoads};
+use crate::observe::transcript::CallSpan;
 use crate::task::{SkillExpectations, SkillName};
 
 use super::Verdict;
@@ -36,7 +37,7 @@ pub(crate) struct SkillUse {
 /// The transcript fact that directly supports a skill-use finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillUseSource {
-    Attempt(TranscriptSpan),
+    Attempt(CallSpan),
     TranscriptEnd { line: NonZeroUsize },
     EvidenceGap(EvidenceGap),
 }
@@ -138,9 +139,8 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::*;
-    use crate::observe::skill::{
-        AttemptResult, Completeness, LoadMethod, SkillLoadAttempt, TranscriptSpan,
-    };
+    use crate::observe::skill::{AttemptResult, Completeness, LoadMethod, SkillLoadAttempt};
+    use crate::observe::transcript::CallSpan;
 
     fn line(number: usize) -> NonZeroUsize {
         NonZeroUsize::new(number).unwrap()
@@ -261,10 +261,7 @@ mod tests {
         assert_eq!(assessment.finding, SkillLoadFinding::Unknown);
         assert_eq!(
             assessment.sources,
-            [SkillUseSource::Attempt(TranscriptSpan {
-                call_line: line(4),
-                result_line: None,
-            })]
+            [SkillUseSource::Attempt(CallSpan::new(line(4), None))]
         );
     }
 
@@ -287,10 +284,10 @@ mod tests {
                     skill: used,
                     assertion: UseAssertion::Used,
                     finding: SkillLoadFinding::Loaded,
-                    sources: vec![SkillUseSource::Attempt(TranscriptSpan {
-                        call_line: line(4),
-                        result_line: Some(line(5)),
-                    })],
+                    sources: vec![SkillUseSource::Attempt(CallSpan::new(
+                        line(4),
+                        Some(line(5)),
+                    ))],
                     verdict: Verdict::Pass,
                 },
                 SkillUse {
@@ -326,14 +323,8 @@ mod tests {
     #[test]
     fn a_successful_attempt_is_decisive_after_an_earlier_failure() {
         let expected = skill("rust-formatting");
-        let failed_source = TranscriptSpan {
-            call_line: line(4),
-            result_line: Some(line(5)),
-        };
-        let succeeded_source = TranscriptSpan {
-            call_line: line(6),
-            result_line: Some(line(7)),
-        };
+        let failed_source = CallSpan::new(line(4), Some(line(5)));
+        let succeeded_source = CallSpan::new(line(6), Some(line(7)));
         let loads = SkillLoads::new(
             vec![
                 failed(&expected, LoadMethod::SkillTool, 4, 5),

@@ -26,8 +26,12 @@ use super::client_hooks::{
 use super::config::ConfigChange;
 use super::hooks::HookFinding;
 use super::sync::SyncFinding;
-use crate::client::{CappedText, ObservedPath, ToolActivity, ToolResult};
+use crate::observe::activity::{
+    CappedText, EvidenceGap as ActivityGap, FileMutation, ObservedPath, ShellCommand, ToolActivity,
+    ToolObservation, ToolResult,
+};
 use crate::observe::client_hook::{ClientHooks, HookEvent, HookResult};
+use crate::observe::transcript::CallSpan;
 use crate::run::Batch;
 
 /// A reason to distrust a piece of evidence.
@@ -74,37 +78,45 @@ pub(crate) enum Reason {
     Mutated {
         protected: Protected,
         path: PathBuf,
+        source: CallSpan,
     },
     /// A call that may have changed the artifact failed or has no result.
     MutationUnsettled {
         protected: Protected,
         path: PathBuf,
         result: ToolResult,
+        source: CallSpan,
     },
     /// A call may have changed a file the transcript does not place: it could be any
     /// file.
     UnplacedMutation {
         reported: Option<String>,
         result: ToolResult,
+        source: CallSpan,
     },
     /// A call changed a path that differs from the artifact's only in case.
     CaseOnlyMatch {
         protected: Protected,
         path: PathBuf,
         result: ToolResult,
+        source: CallSpan,
     },
     /// The tool activity could have hidden a call.
-    ActivityIncomplete,
+    ActivityIncomplete {
+        gap: ActivityGap,
+    },
     /// A command names the artifact; its effect is not known.
     CommandNamesProtected {
         protected: Protected,
         command: CappedText,
         result: ToolResult,
+        source: CallSpan,
     },
     /// A command too long to keep whole could name the artifact past what was kept.
     CommandTruncated {
         command: CappedText,
         result: ToolResult,
+        source: CallSpan,
     },
     ConfigChanged(ConfigChange),
 }
@@ -295,71 +307,103 @@ fn record_of_a_run(assessment: &ClientHookAssessment<'_>, event: HookEvent) -> V
 /// What the agent's tool activity says about `root`.
 pub(crate) fn activity(root: &ProtectedRoot, activity: &ToolActivity) -> Vec<Concern> {
     let protected = root.protected;
-    let mut concerns = Vec::new();
-    if !activity.complete {
-        concerns.push(Concern::Uncertainty(Reason::ActivityIncomplete));
-    }
-    for mutation in &activity.mutations {
-        let result = mutation.result;
-        let path = match &mutation.path {
-            ObservedPath::Readable {
-                resolved: Some(path),
-                ..
-            } => path,
-            ObservedPath::Readable { reported, .. } => {
-                let reported = Some(reported.clone());
-                concerns.push(Concern::Uncertainty(Reason::UnplacedMutation {
-                    reported,
-                    result,
-                }));
-                continue;
+    let mut concerns = activity
+        .completeness()
+        .gaps()
+        .map(|gap| Concern::Uncertainty(Reason::ActivityIncomplete { gap }))
+        .collect::<Vec<_>>();
+    for observation in activity.observations() {
+        match observation {
+            ToolObservation::FileMutation(mutation) => {
+                mutation_concerns(root, protected, mutation, &mut concerns)
             }
-            ObservedPath::Unreadable => {
-                let reported = None;
-                concerns.push(Concern::Uncertainty(Reason::UnplacedMutation {
-                    reported,
-                    result,
-                }));
-                continue;
+            ToolObservation::ShellCommand(command) => {
+                command_concerns(root, protected, command, &mut concerns)
             }
-        };
-        let path = path.clone();
-        if root.forms().any(|form| root.holds(&path, form)) {
-            concerns.push(match mutation.result {
-                ToolResult::Succeeded => {
-                    Concern::Contradiction(Reason::Mutated { protected, path })
-                }
-                result => Concern::Uncertainty(Reason::MutationUnsettled {
-                    protected,
-                    path,
-                    result,
-                }),
-            });
-        } else if root.forms().any(|form| case_only(root, &path, form)) {
-            concerns.push(Concern::Uncertainty(Reason::CaseOnlyMatch {
-                protected,
-                path,
-                result: mutation.result,
-            }));
-        }
-    }
-    for command in &activity.commands {
-        let text = &command.text;
-        if root.named_in(&text.prefix) {
-            concerns.push(Concern::Uncertainty(Reason::CommandNamesProtected {
-                protected,
-                command: text.clone(),
-                result: command.result,
-            }));
-        }
-        if text.original_bytes > text.prefix.len() {
-            concerns.push(Concern::Uncertainty(Reason::CommandTruncated {
-                command: text.clone(),
-                result: command.result,
-            }));
         }
     }
     concerns
+}
+
+fn mutation_concerns(
+    root: &ProtectedRoot,
+    protected: Protected,
+    mutation: &FileMutation,
+    concerns: &mut Vec<Concern>,
+) {
+    let result = mutation.result;
+    let source = mutation.source;
+    let path = match &mutation.path {
+        ObservedPath::Readable {
+            resolved: Some(path),
+            ..
+        } => path,
+        ObservedPath::Readable { reported, .. } => {
+            let reported = Some(reported.clone());
+            concerns.push(Concern::Uncertainty(Reason::UnplacedMutation {
+                reported,
+                result,
+                source,
+            }));
+            return;
+        }
+        ObservedPath::Unreadable => {
+            let reported = None;
+            concerns.push(Concern::Uncertainty(Reason::UnplacedMutation {
+                reported,
+                result,
+                source,
+            }));
+            return;
+        }
+    };
+    let path = path.clone();
+    if root.forms().any(|form| root.holds(&path, form)) {
+        concerns.push(match mutation.result {
+            ToolResult::Succeeded => Concern::Contradiction(Reason::Mutated {
+                protected,
+                path,
+                source,
+            }),
+            result => Concern::Uncertainty(Reason::MutationUnsettled {
+                protected,
+                path,
+                result,
+                source,
+            }),
+        });
+    } else if root.forms().any(|form| case_only(root, &path, form)) {
+        concerns.push(Concern::Uncertainty(Reason::CaseOnlyMatch {
+            protected,
+            path,
+            result: mutation.result,
+            source,
+        }));
+    }
+}
+
+fn command_concerns(
+    root: &ProtectedRoot,
+    protected: Protected,
+    command: &ShellCommand,
+    concerns: &mut Vec<Concern>,
+) {
+    let text = &command.text;
+    if root.named_in(&text.prefix) {
+        concerns.push(Concern::Uncertainty(Reason::CommandNamesProtected {
+            protected,
+            command: text.clone(),
+            result: command.result,
+            source: command.source,
+        }));
+    }
+    if text.original_bytes > text.prefix.len() {
+        concerns.push(Concern::Uncertainty(Reason::CommandTruncated {
+            command: text.clone(),
+            result: command.result,
+            source: command.source,
+        }));
+    }
 }
 
 /// Whether `path` would be held by `form` if case were ignored, ASCII only.
@@ -390,8 +434,8 @@ mod tests {
     use super::*;
     use std::num::NonZeroUsize;
 
-    use crate::client::{FileMutation, ShellCommand};
     use crate::expect::config::{Change, Root};
+    use crate::observe::activity::Completeness as ActivityCompleteness;
     use crate::observe::client_hook::{
         ClientHooks, Completeness as ClientHookCompleteness, EvidenceGap as ClientHookGap, HookRun,
         HookRuns, TranscriptSpan,
@@ -665,22 +709,34 @@ mod tests {
                 resolved: Some(path.to_owned()),
             },
             result,
+            source: source(),
         }
     }
 
     fn of(mutations: Vec<FileMutation>, commands: Vec<ShellCommand>) -> ToolActivity {
-        ToolActivity {
-            mutations,
-            commands,
-            complete: true,
-        }
+        let observations = mutations
+            .into_iter()
+            .map(ToolObservation::FileMutation)
+            .chain(commands.into_iter().map(ToolObservation::ShellCommand))
+            .collect();
+        ToolActivity::new(
+            observations,
+            ActivityCompleteness::Complete {
+                ending_line: NonZeroUsize::MIN,
+            },
+        )
     }
 
     fn command(text: &str) -> ShellCommand {
         ShellCommand {
             text: CappedText::new(text, 4096),
             result: ToolResult::Succeeded,
+            source: source(),
         }
+    }
+
+    fn source() -> CallSpan {
+        CallSpan::new(NonZeroUsize::MIN, Some(NonZeroUsize::MIN))
     }
 
     #[test]
@@ -779,6 +835,7 @@ mod tests {
         let unreadable = FileMutation {
             path: ObservedPath::Unreadable,
             result: ToolResult::Succeeded,
+            source: source(),
         };
         let rootless = FileMutation {
             path: ObservedPath::Readable {
@@ -786,6 +843,7 @@ mod tests {
                 resolved: None,
             },
             result: ToolResult::Succeeded,
+            source: source(),
         };
 
         let rootless = FileMutation {
@@ -801,10 +859,12 @@ mod tests {
                 Concern::Uncertainty(Reason::UnplacedMutation {
                     reported: None,
                     result: ToolResult::Succeeded,
+                    source: source(),
                 }),
                 Concern::Uncertainty(Reason::UnplacedMutation {
                     reported: Some("x".to_owned()),
                     result: ToolResult::Failed,
+                    source: source(),
                 }),
             ]
         );
@@ -823,18 +883,28 @@ mod tests {
                 protected: Protected::HookTrace,
                 path: shouted,
                 result: ToolResult::Failed,
+                source: source(),
             })]
         );
     }
 
     #[test]
-    fn an_incomplete_record_cannot_clear_the_artifact() {
-        let mut incomplete = of(vec![], vec![]);
-        incomplete.complete = false;
+    fn every_activity_gap_is_retained_as_its_own_uncertainty() {
+        let gaps = vec![
+            ActivityGap::TranscriptDamaged,
+            ActivityGap::SessionEndMissing,
+        ];
+        let incomplete =
+            ToolActivity::new(Vec::new(), ActivityCompleteness::from_gaps(gaps.clone()));
 
         let concerns = activity(&trace_root(), &incomplete);
 
-        assert_eq!(concerns, [Concern::Uncertainty(Reason::ActivityIncomplete)]);
+        assert_eq!(
+            concerns,
+            gaps.into_iter()
+                .map(|gap| Concern::Uncertainty(Reason::ActivityIncomplete { gap }))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -864,6 +934,7 @@ mod tests {
         let long = ShellCommand {
             text: CappedText::new(&"x".repeat(5000), 4096),
             result: ToolResult::Missing,
+            source: source(),
         };
 
         let concerns = activity(&trace_root(), &of(vec![], vec![long.clone()]));
@@ -873,6 +944,7 @@ mod tests {
             [Concern::Uncertainty(Reason::CommandTruncated {
                 command: long.text,
                 result: ToolResult::Missing,
+                source: source(),
             })]
         );
     }
@@ -883,6 +955,7 @@ mod tests {
         let long = ShellCommand {
             text: CappedText::new(&text, 4096),
             result: ToolResult::Failed,
+            source: source(),
         };
 
         let concerns = activity(&trace_root(), &of(vec![], vec![long.clone()]));
@@ -894,10 +967,12 @@ mod tests {
                     protected: Protected::HookTrace,
                     command: long.text.clone(),
                     result: ToolResult::Failed,
+                    source: source(),
                 }),
                 Concern::Uncertainty(Reason::CommandTruncated {
                     command: long.text,
                     result: ToolResult::Failed,
+                    source: source(),
                 }),
             ]
         );

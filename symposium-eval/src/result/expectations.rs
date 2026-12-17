@@ -418,8 +418,8 @@ impl From<SkillUseSource> for SkillUseSourceRecord {
     fn from(source: SkillUseSource) -> Self {
         match source {
             SkillUseSource::Attempt(span) => Self::Attempt {
-                call_line: span.call_line.get(),
-                result_line: span.result_line.map(std::num::NonZeroUsize::get),
+                call_line: span.call_line().get(),
+                result_line: span.result_line().map(std::num::NonZeroUsize::get),
             },
             SkillUseSource::TranscriptEnd { line } => Self::TranscriptEnd { line: line.get() },
             SkillUseSource::EvidenceGap(gap) => Self::EvidenceGap {

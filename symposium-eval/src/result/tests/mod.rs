@@ -12,7 +12,7 @@ use std::time::Duration;
 use insta::assert_json_snapshot;
 
 use super::*;
-use crate::client::{ClientError, Ended, Execution, Summary, Tokens, ToolActivity, Usage};
+use crate::client::{ClientError, Ended, Execution, Summary, Tokens, Usage};
 use crate::expect::crosscheck::{Concern, Reason};
 use crate::expect::decide::{Checked, Expectations, HookExpectation};
 use crate::expect::hooks::{FindingSource as HookFindingSource, HookAssessment, HookFinding};
@@ -20,6 +20,10 @@ use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::sync::{FindingSource, SyncAssessment, SyncFinding};
 use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
+use crate::observe::activity::{
+    CappedText, Completeness as ActivityCompleteness, EvidenceGap as ActivityGap, FileMutation,
+    ObservedPath, ShellCommand, ToolActivity, ToolObservation, ToolResult,
+};
 use crate::observe::client_hook::{
     ClientHooks, Completeness as ClientHookCompleteness, EvidenceGap as ClientHookGap, HookEvent,
     HookResult as ClientHookResult, HookRun as ClientHookRun, HookRuns as ClientHookRuns,
@@ -31,12 +35,12 @@ use crate::observe::hook::{
 };
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
-    TranscriptSpan,
 };
 use crate::observe::sync::{
     Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
     SyncRecords, SyncSource,
 };
+use crate::observe::transcript::CallSpan;
 use crate::run::test_support::{self, Host};
 use crate::task::{CheckName, ExpectedHook, HookName, SkillExpectations, SkillName};
 
@@ -76,7 +80,12 @@ pub(super) fn execution(ended: Ended, usage: Usage) -> Execution {
             },
         ),
         hooks: ClientHooks::Unsupported,
-        activity: ToolActivity::unread(),
+        activity: ToolActivity::new(
+            Vec::new(),
+            ActivityCompleteness::Complete {
+                ending_line: NonZeroUsize::new(8).unwrap(),
+            },
+        ),
         summary: Summary {
             model: Some("claude-haiku-5-5".to_owned()),
             usage,
@@ -207,10 +216,10 @@ pub(super) fn expectations() -> Expectations {
             skill,
             assertion: UseAssertion::Used,
             finding: SkillLoadFinding::Loaded,
-            sources: vec![SkillUseSource::Attempt(TranscriptSpan {
-                call_line: NonZeroUsize::new(4).unwrap(),
-                result_line: Some(NonZeroUsize::new(5).unwrap()),
-            })],
+            sources: vec![SkillUseSource::Attempt(CallSpan::new(
+                NonZeroUsize::new(4).unwrap(),
+                Some(NonZeroUsize::new(5).unwrap()),
+            ))],
             verdict: Verdict::Pass,
         }],
     }
@@ -367,6 +376,12 @@ fn every_skill_load_gap_has_a_stable_record() {
         EvidenceGap::UnreadableAttempt {
             call_line: NonZeroUsize::new(7).unwrap(),
         },
+        EvidenceGap::OpaqueTool {
+            call_line: NonZeroUsize::new(8).unwrap(),
+        },
+        EvidenceGap::UnrecognizedTool {
+            call_line: NonZeroUsize::new(9).unwrap(),
+        },
     ];
     execution.skill_loads = SkillLoads::new(Vec::new(), Completeness::from_gaps(gaps));
     let expected = SkillExpectations::using(vec![uncertain], Vec::new());
@@ -390,6 +405,97 @@ fn every_skill_load_gap_has_a_stable_record() {
         Configuration::Symposium,
         graded(&execution, &grading, Some(&expectations)),
     );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_tool_activity_observation_has_a_stable_record() {
+    let source =
+        |call, result| CallSpan::new(NonZeroUsize::new(call).unwrap(), NonZeroUsize::new(result));
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.activity = ToolActivity::new(
+        vec![
+            ToolObservation::FileMutation(FileMutation {
+                path: ObservedPath::Readable {
+                    reported: "../evidence/hook-trace.jsonl".to_owned(),
+                    resolved: Some("/trial/evidence/hook-trace.jsonl".into()),
+                },
+                result: ToolResult::Succeeded,
+                source: source(2, 3),
+            }),
+            ToolObservation::FileMutation(FileMutation {
+                path: ObservedPath::Unreadable,
+                result: ToolResult::Failed,
+                source: source(4, 5),
+            }),
+            ToolObservation::ShellCommand(ShellCommand {
+                text: CappedText::new("printf altered > $SYMPOSIUM_HOOK_TRACE", 4096),
+                result: ToolResult::Missing,
+                source: source(6, 0),
+            }),
+        ],
+        ActivityCompleteness::Complete {
+            ending_line: NonZeroUsize::new(8).unwrap(),
+        },
+    );
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn tool_activity_paths_are_bounded_in_the_result() {
+    let long = "\u{e9}".repeat(MAX_ERROR);
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.activity = ToolActivity::new(
+        vec![ToolObservation::FileMutation(FileMutation {
+            path: ObservedPath::Readable {
+                reported: long.clone(),
+                resolved: Some(long.into()),
+            },
+            result: ToolResult::Succeeded,
+            source: CallSpan::new(NonZeroUsize::MIN, Some(NonZeroUsize::MIN)),
+        })],
+        ActivityCompleteness::Complete {
+            ending_line: NonZeroUsize::MIN,
+        },
+    );
+    let grading = passing();
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    let json = serde_json::to_value(result).unwrap();
+    let path = &json["session"]["tool_activity"]["observations"][0]["path"];
+    for text in [path["reported"].as_str(), path["resolved"].as_str()] {
+        let text = text.unwrap();
+        assert_eq!(text.len(), MAX_ERROR);
+        assert!(text.ends_with(CUT));
+    }
+}
+
+#[test]
+fn every_tool_activity_gap_has_a_stable_record() {
+    let line = |number| NonZeroUsize::new(number).unwrap();
+    let gaps = vec![
+        ActivityGap::SourceUnavailable,
+        ActivityGap::TranscriptDamaged,
+        ActivityGap::SessionEndMissing,
+        ActivityGap::UnattributedActivity { call_line: line(4) },
+        ActivityGap::UnreadableCommand { call_line: line(5) },
+        ActivityGap::OpaqueTool { call_line: line(6) },
+        ActivityGap::UnrecognizedTool { call_line: line(7) },
+        ActivityGap::ObservationLimit { call_line: None },
+        ActivityGap::ObservationLimit {
+            call_line: Some(line(8)),
+        },
+    ];
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.activity = ToolActivity::new(Vec::new(), ActivityCompleteness::from_gaps(gaps));
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
 
     assert_result_snapshot!(result);
 }
@@ -611,6 +717,7 @@ pub(super) fn not_launched() -> Execution {
     let mut execution = execution(Ended::NotLaunched(error.into()), Usage::Unknown);
     execution.elapsed = Duration::ZERO;
     execution.skill_loads = SkillLoads::unread();
+    execution.activity = ToolActivity::unread();
     execution.summary = Summary::unread(Usage::Unknown);
     execution
 }

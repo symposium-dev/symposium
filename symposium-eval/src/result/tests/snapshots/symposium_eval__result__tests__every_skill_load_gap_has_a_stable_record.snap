@@ -69,6 +69,14 @@ expression: result
           {
             "reason": "unreadable_attempt",
             "line": 7
+          },
+          {
+            "reason": "opaque_tool",
+            "line": 8
+          },
+          {
+            "reason": "unrecognized_tool",
+            "line": 9
           }
         ]
       },
@@ -76,6 +84,13 @@ expression: result
     },
     "client_hooks": {
       "status": "unsupported"
+    },
+    "tool_activity": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "observations": []
     }
   },
   "code": {
@@ -112,6 +127,16 @@ expression: result
               "kind": "evidence_gap",
               "reason": "unreadable_attempt",
               "line": 7
+            },
+            {
+              "kind": "evidence_gap",
+              "reason": "opaque_tool",
+              "line": 8
+            },
+            {
+              "kind": "evidence_gap",
+              "reason": "unrecognized_tool",
+              "line": 9
             }
           ]
         }
