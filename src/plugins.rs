@@ -863,6 +863,15 @@ pub async fn ensure_registries(sym: &Symposium, update: UpdateLevel) {
 /// If `provider` is None, sync all registries with auto-update = true.
 pub async fn sync_registries(sym: &Symposium, provider: Option<&str>) -> Result<Vec<String>> {
     let mut synced = Vec::new();
+    let mut failed = Vec::new();
+    let mut report_failure = |name: &str, e: anyhow::Error| {
+        tracing::warn!(
+            report = %crate::report::ReportEvent::Warning {
+                message: format!("failed to sync `{name}`: {e:#}"),
+            },
+        );
+        failed.push(format!("`{name}`"));
+    };
 
     for inst in sym.registry_instances() {
         // An explicit provider forces just that registry (ignoring its
@@ -883,7 +892,7 @@ pub async fn sync_registries(sym: &Symposium, provider: Option<&str>) -> Result<
                 synced.push(inst.name.clone());
             }
             Ok(false) => {}
-            Err(e) => tracing::warn!(registry = %inst.name, error = %e, "failed to sync"),
+            Err(e) => report_failure(&inst.name, e),
         }
     }
 
@@ -897,10 +906,13 @@ pub async fn sync_registries(sym: &Symposium, provider: Option<&str>) -> Result<
                 synced.push(audits.to_string());
             }
             Ok(false) => {}
-            Err(e) => tracing::warn!(list = audits, error = %e, "failed to sync"),
+            Err(e) => report_failure(audits, e),
         }
     }
 
+    if !failed.is_empty() {
+        anyhow::bail!("failed to sync {}", failed.join(", "));
+    }
     Ok(synced)
 }
 

@@ -798,9 +798,8 @@ impl Symposium {
     /// configured `[[registry]]` entries. Each is a trust root — a git entry is
     /// a [`GitPm`](crate::pm::GitPm), a path entry a [`PathPm`](crate::pm::PathPm)
     /// — so refreshing (pulling git content) is the PM's own concern rather than
-    /// a separate step. A registry whose source can't be resolved (a malformed
-    /// git URL, or an entry naming neither `git` nor `path`) is skipped with a
-    /// warning. The builtin audits list is not among them: it is no trust root
+    /// a separate step. An entry naming neither `git` nor `path` is skipped
+    /// with a warning. The builtin audits list is not among them: it is no trust root
     /// and offers no plugins (see [`Symposium::audits_dir`]).
     pub fn registry_instances(&self) -> Vec<crate::pm::PmInstance> {
         let mut configs: Vec<RegistryConfig> = Vec::new();
@@ -837,16 +836,9 @@ impl Symposium {
     fn registry_instance(&self, cfg: RegistryConfig) -> Option<crate::pm::PmInstance> {
         let name = cfg.name.clone();
         let (pm, source): (Box<dyn crate::pm::PackageManager>, _) = if let Some(url) = &cfg.git {
-            match crate::pm::GitPm::new(name.clone(), url.clone(), self.install_context()) {
-                Some(git) => {
-                    let source = git.source();
-                    (Box::new(git), source)
-                }
-                None => {
-                    tracing::warn!(registry = %name, url = %url, "bad registry URL");
-                    return None;
-                }
-            }
+            let git = crate::pm::GitPm::new(name.clone(), url.clone(), self.install_context());
+            let source = git.source();
+            (Box::new(git), source)
         } else if let Some(path) = &cfg.path {
             let p = PathBuf::from(path);
             let dir = if p.is_absolute() {
