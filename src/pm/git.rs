@@ -24,8 +24,8 @@ pub struct GitPm {
     /// Whether this registry participates in unforced auto-refresh.
     /// Install context, used to build a [`GitCacheManager`] for refreshing.
     ctx: symposium_install::InstallContext,
-    /// Reads delegate here — the cache directory the repository unpacks into.
-    inner: std::result::Result<PathPm, String>,
+    /// Whether the URL was refused, which [`inner`](Self::inner) reports.
+    refused: bool,
 }
 
 impl GitPm {
@@ -36,31 +36,33 @@ impl GitPm {
         git_url: impl Into<String>,
         ctx: symposium_install::InstallContext,
     ) -> Self {
-        let name = name.into();
         let git_url = git_url.into();
-        let inner = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
+        let refused = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
             .cache_path_for_registry_url(&git_url)
-            .map(|content_dir| PathPm::new(name.clone(), content_dir))
-            .map_err(|e| format!("{e:#}"));
+            .is_err();
         Self {
-            name,
+            name: name.into(),
             git_url,
             ctx,
-            inner,
+            refused,
         }
     }
 
-    fn inner(&self) -> Result<&PathPm> {
-        self.inner
-            .as_ref()
-            .map_err(|e| anyhow!("registry `{}`: {e}", self.name))
+    /// Reads delegate here: the cache directory the repository unpacks into,
+    /// asked for on every read so that the read holds it once it exists.
+    fn inner(&self) -> Result<PathPm> {
+        GitCacheManager::new(&self.ctx, REGISTRY_CACHE_SUBDIR)
+            .cache_path_for_registry_url(&self.git_url)
+            .map(|dir| PathPm::new(self.name.clone(), dir))
+            .map_err(|e| anyhow!("registry `{}`: {e:#}", self.name))
     }
 
     /// Where this registry's content comes from, for `plugin list`.
     pub fn source(&self) -> RegistrySource {
-        let url = match &self.inner {
-            Ok(_) => self.git_url.clone(),
-            Err(_) => "<refused URL>".to_string(),
+        let url = if self.refused {
+            "<refused URL>".to_string()
+        } else {
+            self.git_url.clone()
         };
         RegistrySource::Git { url }
     }
@@ -73,27 +75,21 @@ impl PackageManager for GitPm {
     }
 
     /// The registry's entries, once it has been fetched; until then it cannot
-    /// say what it offers, which is not the same as offering nothing.
+    /// say what it offers, which is not the same as offering nothing. The
+    /// cache entry is held for reading, so no refresh replaces it while this
+    /// process reads it.
     async fn active_plugins(&self, deps: &[PackageId]) -> Result<PluginListing> {
         let name = &self.name;
         let inner = self.inner()?;
-        let fetched_commit = || {
-            std::fs::read(inner.dir.join(CACHE_META_FILENAME))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<PluginCacheMeta>(&bytes).ok())
-                .map(|meta| meta.commit_sha)
-        };
-        let before = fetched_commit();
-        if before.is_none() {
+        let fetched = std::fs::read(inner.dir.join(CACHE_META_FILENAME))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<PluginCacheMeta>(&bytes).ok());
+        if fetched.is_none() {
             anyhow::bail!(
                 "registry `{name}` has not been fetched yet; run `symposium plugin sync {name}`"
             );
         }
-        let listing = inner.active_plugins(deps).await?;
-        if fetched_commit() != before {
-            anyhow::bail!("registry `{name}` was updated while it was read; run the command again");
-        }
-        Ok(listing)
+        inner.active_plugins(deps).await
     }
 
     async fn load_plugin(
