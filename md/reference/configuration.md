@@ -121,6 +121,8 @@ Defines additional registries: directories or repositories offering plugins. Eac
 |-----|------|---------|-------------|
 | `name` | string | *(required)* | A name for this registry. Used in logs and cache paths, and to attribute the plugins loaded from it. |
 | `git` | string | — | Repository URL. Fetched and cached under `~/.symposium/cache/plugin-sources/`, then read as a local directory. |
+| `branch` | string | *(none)* | Branch of the `git` repository to read instead of its default branch. |
+| `tag` | string | *(none)* | Tag of the `git` repository to read instead of its default branch. Set `branch` or `tag`, not both. |
 | `path` | string | — | Local directory containing plugins. Relative paths are resolved from `~/.symposium/`. |
 | `auto-update` | bool | `true` | Check for updates on startup. Only applies to `git` registries. |
 
@@ -138,6 +140,15 @@ git = "git@gitlab.example.com:team/symposium-plugins.git"
 [[registry]]
 name = "my-team"
 git = "https://jane.doe@gitlab.example.com/team/symposium-plugins.git"
+```
+
+To read another branch, or a tag, set `branch` or `tag`. Symposium then reads that branch or tag on any host, and updates its copy when the branch or tag moves. For a GitHub URL, `https://github.com/<owner>/<repo>/tree/<ref>` names the branch or tag as well, with a `/` in its name written as `%2F`. Each branch or tag gets its own copy, so two entries can read two refs of one repository.
+
+```toml
+[[registry]]
+name = "my-team"
+git = "git@gitlab.example.com:team/symposium-plugins.git"
+branch = "stable"
 ```
 
 Do not put a password or a token in the URL: Symposium refuses a URL that carries a password, a query string or a fragment. Use an SSH key or a git credential helper instead. A private GitHub repository works through the SSH form, `git@github.com:<owner>/<repo>.git`.
