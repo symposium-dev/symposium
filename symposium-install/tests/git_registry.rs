@@ -302,6 +302,7 @@ fn automatic_refresh_runs_no_git_under_none_and_cancels_a_hung_clone_cleanly() {
     let left: Vec<_> = std::fs::read_dir(root.path().join("cache"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
         .collect();
     assert_eq!(left.len(), 1, "the cancelled clone left {left:?} behind");
     assert!(
@@ -352,6 +353,64 @@ fn registry_git_ignores_the_repository_it_is_started_in() {
         .unwrap();
 
     assert!(status.success());
+}
+
+#[test]
+fn a_refresh_waits_until_no_other_process_reads_the_entry() {
+    const CHILD_ROOT: &str = "SYMPOSIUM_GIT_REGISTRY_TEST_READER";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+        let root = PathBuf::from(root);
+        let url = std::fs::read_to_string(root.join("url")).unwrap();
+        let cache = GitCacheManager::from_cache_dir(&root.join("cache"));
+        let entry = runtime
+            .block_on(cache.fetch_registry_url(&url, UpdateLevel::None))
+            .unwrap();
+        assert_eq!(skill(&entry), "first");
+        std::fs::write(root.join("reading"), "").unwrap();
+        wait_for(&root.join("release"));
+        assert_eq!(
+            skill(&entry),
+            "first",
+            "the entry changed while it was read"
+        );
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let remote = Remote::new(root.path(), "first");
+    let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+    runtime
+        .block_on(cache.fetch_registry_url(&remote.url, UpdateLevel::Fetch))
+        .unwrap();
+    std::fs::write(root.path().join("url"), &remote.url).unwrap();
+    let mut reader = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_refresh_waits_until_no_other_process_reads_the_entry",
+            "--nocapture",
+        ])
+        .env(CHILD_ROOT, root.path())
+        .spawn()
+        .unwrap();
+    wait_for(&root.path().join("reading"));
+
+    remote.commit("second");
+    let kept = runtime
+        .block_on(cache.fetch_registry_url(&remote.url, UpdateLevel::Check))
+        .unwrap();
+    assert_eq!(skill(&kept), "first");
+
+    std::fs::write(root.path().join("release"), "").unwrap();
+    assert!(reader.wait().unwrap().success());
+    let replaced = runtime
+        .block_on(cache.fetch_registry_url(&remote.url, UpdateLevel::Check))
+        .unwrap();
+    assert_eq!(skill(&replaced), "second");
 }
 
 #[cfg(unix)]
@@ -448,4 +507,16 @@ fn skill(entry: &Path) -> String {
 fn meta(entry: &Path) -> PluginCacheMeta {
     serde_json::from_str(&std::fs::read_to_string(entry.join(CACHE_META_FILENAME)).unwrap())
         .unwrap()
+}
+
+fn wait_for(path: &Path) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !path.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
