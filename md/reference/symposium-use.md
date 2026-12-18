@@ -41,7 +41,9 @@ the one it was recorded in. An entry recorded in a worktree outlives that
 worktree. A submodule is a repository of its own. The repository is the one
 `git` finds from the workspace, so a workspace mounted from another filesystem
 beneath a repository is outside git, unless `GIT_DISCOVERY_ACROSS_FILESYSTEM`
-is set.
+is set. So is a workspace below a directory listed in
+`GIT_CEILING_DIRECTORIES`, when the checkout root is that directory or one
+above it: `git` does not search that far up.
 
 An entry recorded by an earlier version names the workspace by its directory.
 It applies in every worktree of that directory's repository too, without

@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -12,13 +13,16 @@ pub struct RepoPath {
 
 impl RepoPath {
     pub fn of(dir: &Path) -> Option<Self> {
-        Self::find(dir, discovery_across_filesystem())
+        Self::find(dir, discovery_across_filesystem(), &ceiling_directories())
     }
 
-    fn find(dir: &Path, across_filesystem: bool) -> Option<Self> {
+    fn find(dir: &Path, across_filesystem: bool, ceilings: &[Vec<u8>]) -> Option<Self> {
         let dir = fs::canonicalize(dir).ok()?;
         let start_device = device(&dir)?;
         for top in dir.ancestors() {
+            if top != dir && is_ceiling(top, ceilings) {
+                return None;
+            }
             if !across_filesystem && top != dir && device(top)? != start_device {
                 return None;
             }
@@ -58,6 +62,43 @@ fn discovery_across_filesystem() -> bool {
         matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "on")
             || value.trim().parse::<i64>().is_ok_and(|n| n != 0)
     })
+}
+
+fn ceiling_directories() -> Vec<Vec<u8>> {
+    parse_ceiling_directories(std::env::var_os("GIT_CEILING_DIRECTORIES").as_deref())
+}
+
+fn parse_ceiling_directories(value: Option<&OsStr>) -> Vec<Vec<u8>> {
+    let mut after_an_empty_entry = false;
+    std::env::split_paths(value.unwrap_or_default())
+        .filter_map(|entry| {
+            if entry.as_os_str().is_empty() {
+                after_an_empty_entry = true;
+                None
+            } else if !entry.has_root() {
+                None
+            } else if after_an_empty_entry && !cfg!(windows) {
+                Some(entry)
+            } else {
+                fs::canonicalize(entry).ok()
+            }
+        })
+        .map(|ceiling| without_one_trailing_separator(&ceiling).to_vec())
+        .collect()
+}
+
+fn is_ceiling(dir: &Path, ceilings: &[Vec<u8>]) -> bool {
+    ceilings
+        .iter()
+        .any(|ceiling| ceiling == without_one_trailing_separator(dir))
+}
+
+fn without_one_trailing_separator(dir: &Path) -> &[u8] {
+    let bytes = dir.as_os_str().as_encoded_bytes();
+    match bytes.split_last() {
+        Some((last, rest)) if std::path::is_separator(char::from(*last)) => rest,
+        _ => bytes,
+    }
 }
 
 #[cfg(unix)]
@@ -126,6 +167,7 @@ fn without_line_ending(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
     use std::process::Command;
 
     fn write(path: &Path, contents: &str) {
@@ -161,7 +203,7 @@ mod tests {
     }
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let output = git_output(dir, args, false);
+        let output = git_output(dir, args, false, None);
         assert!(
             output.status.success(),
             "git {args:?} failed: {}",
@@ -170,13 +212,22 @@ mod tests {
         without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
     }
 
-    fn git_output(dir: &Path, args: &[&str], across_filesystem: bool) -> std::process::Output {
+    fn git_output(
+        dir: &Path,
+        args: &[&str],
+        across_filesystem: bool,
+        ceilings: Option<&OsStr>,
+    ) -> std::process::Output {
         let mut command = Command::new("git");
         if across_filesystem {
             command.env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1");
         } else {
             command.env_remove("GIT_DISCOVERY_ACROSS_FILESYSTEM");
         }
+        match ceilings {
+            Some(ceilings) => command.env("GIT_CEILING_DIRECTORIES", ceilings),
+            None => command.env_remove("GIT_CEILING_DIRECTORIES"),
+        };
         command
             .args([
                 "-c",
@@ -205,6 +256,36 @@ mod tests {
         RepoPath {
             repository: fs::canonicalize(common).unwrap(),
             path: PathBuf::from(git(dir, &["rev-parse", "--show-prefix"])),
+        }
+    }
+
+    fn as_git_finds_it_below(dir: &Path, ceilings: &OsStr) -> Option<RepoPath> {
+        let rev_parse = |args: &[&str]| {
+            let output = git_output(dir, args, false, Some(ceilings));
+            output.status.success().then(|| {
+                without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
+            })
+        };
+        Some(RepoPath {
+            repository: fs::canonicalize(rev_parse(&[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ])?)
+            .unwrap(),
+            path: PathBuf::from(rev_parse(&["rev-parse", "--show-prefix"])?),
+        })
+    }
+
+    fn assert_stops_where_git_stops(cases: Vec<(&str, PathBuf, OsString, bool)>) {
+        for (ceiling, dir, ceilings, found) in cases {
+            let git_finds = as_git_finds_it_below(&dir, &ceilings);
+            assert_eq!(git_finds.is_some(), found, "git, ceiling: {ceiling}");
+            assert_eq!(
+                RepoPath::find(&dir, false, &parse_ceiling_directories(Some(&ceilings))),
+                git_finds,
+                "ceiling: {ceiling}"
+            );
         }
     }
 
@@ -301,17 +382,17 @@ mod tests {
         let workspace = mount.join("crates/server");
         fs::create_dir_all(&workspace).unwrap();
 
-        let stops = git_output(&workspace, &["rev-parse", "--git-common-dir"], false);
+        let stops = git_output(&workspace, &["rev-parse", "--git-common-dir"], false, None);
         assert!(!stops.status.success());
-        assert_eq!(RepoPath::find(&workspace, false), None);
+        assert_eq!(RepoPath::find(&workspace, false, &[]), None);
 
         let across = |args: &[&str]| {
-            let output = git_output(&workspace, args, true);
+            let output = git_output(&workspace, args, true, None);
             assert!(output.status.success());
             without_line_ending(&String::from_utf8(output.stdout).unwrap()).to_string()
         };
         assert_eq!(
-            RepoPath::find(&workspace, true),
+            RepoPath::find(&workspace, true, &[]),
             Some(RepoPath {
                 repository: fs::canonicalize(across(&[
                     "rev-parse",
@@ -322,6 +403,243 @@ mod tests {
                 path: PathBuf::from(across(&["rev-parse", "--show-prefix"])),
             })
         );
+    }
+
+    #[test]
+    fn stops_at_the_ceiling_directories_git_stops_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let main = root.join("main");
+        let crates = main.join("crates");
+        let workspace = crates.join("server");
+        let task = root.join("task");
+        let nested = main.join(".claude/worktrees/nested");
+        fs::create_dir_all(workspace.join("src")).unwrap();
+        fs::create_dir_all(crates.join("serv")).unwrap();
+        git(&main, &["init", "-q"]);
+        git(&main, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git(&main, &["worktree", "add", "-q", "../task"]);
+        git(
+            &main,
+            &["worktree", "add", "-q", ".claude/worktrees/nested"],
+        );
+        fs::create_dir_all(task.join("crates/server")).unwrap();
+        fs::create_dir_all(nested.join("crates/server")).unwrap();
+        git_dir_with_head(&main.join("garbage-head/.git"), "main\n");
+
+        let listed = |ceilings: &[&Path]| std::env::join_paths(ceilings).unwrap();
+        let mut with_a_trailing_separator = crates.clone().into_os_string();
+        with_a_trailing_separator.push("/");
+        assert_stops_where_git_stops(vec![
+            (
+                "between the workspace and the repository",
+                workspace.clone(),
+                listed(&[&crates]),
+                false,
+            ),
+            (
+                "the checkout above the workspace",
+                workspace.clone(),
+                listed(&[&main]),
+                false,
+            ),
+            (
+                "the workspace itself",
+                workspace.clone(),
+                listed(&[&workspace]),
+                true,
+            ),
+            (
+                "the parent of a workspace at the checkout root",
+                main.clone(),
+                listed(&[&root]),
+                true,
+            ),
+            (
+                "above the repository",
+                workspace.clone(),
+                listed(&[&root]),
+                true,
+            ),
+            (
+                "a sibling whose name starts an ancestor's",
+                workspace.join("src"),
+                listed(&[&crates.join("serv")]),
+                true,
+            ),
+            (
+                "a relative entry",
+                workspace.clone(),
+                OsString::from(".."),
+                true,
+            ),
+            (
+                "one trailing separator",
+                workspace.clone(),
+                with_a_trailing_separator,
+                false,
+            ),
+            (
+                "the nearer of two listed first",
+                workspace.clone(),
+                listed(&[&crates, &root]),
+                false,
+            ),
+            (
+                "the nearer of two listed second",
+                workspace.clone(),
+                listed(&[&root, &crates]),
+                false,
+            ),
+            (
+                "the root of a linked worktree",
+                task.join("crates/server"),
+                listed(&[&task]),
+                false,
+            ),
+            (
+                "between a linked worktree and its repository",
+                nested.join("crates/server"),
+                listed(&[&main.join(".claude")]),
+                true,
+            ),
+            (
+                "above a git directory git skips",
+                main.join("garbage-head"),
+                listed(&[&main]),
+                false,
+            ),
+        ]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolves_only_the_ceiling_directories_git_resolves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap();
+        let main = root.join("main");
+        let workspace = main.join("crates/server");
+        let link = root.join("link");
+        fs::create_dir_all(&workspace).unwrap();
+        git(&main, &["init", "-q"]);
+        std::os::unix::fs::symlink(main.join("crates"), &link).unwrap();
+
+        let after_an_empty_entry = |ceiling: String| OsString::from(format!(":{ceiling}"));
+        let link = link.display();
+        let main = main.display();
+        assert_stops_where_git_stops(vec![
+            (
+                "a link to an ancestor",
+                workspace.clone(),
+                OsString::from(link.to_string()),
+                false,
+            ),
+            (
+                "a link to an ancestor after an empty entry",
+                workspace.clone(),
+                after_an_empty_entry(link.to_string()),
+                true,
+            ),
+            (
+                "an ancestor after an empty entry",
+                workspace.clone(),
+                after_an_empty_entry(format!("{main}/crates")),
+                false,
+            ),
+            (
+                "one trailing separator after an empty entry",
+                workspace.clone(),
+                after_an_empty_entry(format!("{main}/crates/")),
+                false,
+            ),
+            (
+                "two trailing separators after an empty entry",
+                workspace.clone(),
+                after_an_empty_entry(format!("{main}/crates//")),
+                true,
+            ),
+            (
+                "a doubled separator after an empty entry",
+                workspace.clone(),
+                after_an_empty_entry(format!("{main}//crates")),
+                true,
+            ),
+            (
+                "a current directory component after an empty entry",
+                workspace.clone(),
+                after_an_empty_entry(format!("{main}/./crates")),
+                true,
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_ceiling_directory_stops_the_search_across_filesystems_too() {
+        let tmp = tempfile::tempdir().unwrap();
+        main_checkout(tmp.path());
+        let workspace = tmp.path().join("main/crates/server");
+        let ceilings = parse_ceiling_directories(Some(tmp.path().join("main/crates").as_os_str()));
+
+        assert!(RepoPath::find(&workspace, true, &[]).is_some());
+        assert_eq!(RepoPath::find(&workspace, true, &ceilings), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_filesystem_root_can_be_a_ceiling_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        main_checkout(tmp.path());
+        let workspace = tmp.path().join("main/crates/server");
+
+        for value in ["/", ":/"] {
+            let ceilings = parse_ceiling_directories(Some(OsStr::new(value)));
+            assert!(is_ceiling(Path::new("/"), &ceilings), "{value}");
+            assert!(
+                RepoPath::find(&workspace, false, &ceilings).is_some(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unset_or_empty_list_names_no_ceiling_directory() {
+        for value in [None, Some(OsStr::new(""))] {
+            assert!(parse_ceiling_directories(value).is_empty(), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn reads_the_ceiling_directories_from_the_environment() {
+        const CHILD_WORKSPACE: &str = "SYMPOSIUM_CEILING_DIRECTORIES_TEST_WORKSPACE";
+        if let Some(workspace) = std::env::var_os(CHILD_WORKSPACE) {
+            let workspace = PathBuf::from(workspace);
+            assert_eq!(RepoPath::of(&workspace), None);
+            fs::write(workspace.join("checked"), "").unwrap();
+            return;
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        main_checkout(tmp.path());
+        let workspace = tmp.path().join("main/crates/server");
+        assert!(RepoPath::find(&workspace, false, &[]).is_some());
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "repository::tests::reads_the_ceiling_directories_from_the_environment",
+                "--nocapture",
+            ])
+            .env(CHILD_WORKSPACE, &workspace)
+            .env("GIT_CEILING_DIRECTORIES", tmp.path().join("main/crates"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "child failed with {}\nstdout:\n{}\nstderr:\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(workspace.join("checked").is_file());
     }
 
     #[test]
