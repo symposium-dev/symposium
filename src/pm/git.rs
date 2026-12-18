@@ -49,12 +49,13 @@ impl GitPm {
     }
 
     /// Reads delegate here: the cache directory the repository unpacks into,
-    /// asked for on every read so that the read holds it once it exists.
+    /// held for reading on every read, so that a read holds it once it exists.
     fn inner(&self) -> Result<PathPm> {
-        GitCacheManager::new(&self.ctx, REGISTRY_CACHE_SUBDIR)
+        let dir = GitCacheManager::new(&self.ctx, REGISTRY_CACHE_SUBDIR)
             .cache_path_for_registry_url(&self.git_url)
-            .map(|dir| PathPm::new(self.name.clone(), dir))
-            .map_err(|e| anyhow!("registry `{}`: {e:#}", self.name))
+            .map_err(|e| anyhow!("registry `{}`: {e:#}", self.name))?;
+        symposium_install::git::hold(&dir);
+        Ok(PathPm::new(self.name.clone(), dir))
     }
 
     /// Where this registry's content comes from, for `plugin list`.
