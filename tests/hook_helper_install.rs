@@ -1340,3 +1340,150 @@ async fn plugin_try_installs_the_helper_of_the_plugin_it_tries() {
     .await
     .unwrap();
 }
+
+const INSTALL_NAMING_ITS_VERSION: &str = "[ \"$1\" = install ] || exit 1\n\
+                                          install_root=\n\
+                                          crate_spec=\n\
+                                          while [ \"$#\" -gt 0 ]; do\n\
+                                            if [ \"$1\" = --root ]; then shift; install_root=$1; fi\n\
+                                            crate_spec=$1\n\
+                                            shift\n\
+                                          done\n\
+                                          mkdir -p \"$install_root/bin\" || exit 1\n\
+                                          cat > \"$install_root/bin/helper-kit-hooks\" <<HELPER\n\
+                                          #!/bin/sh\n\
+                                          echo '{\"PreToolUse\":{\"additionalContext\":\"helper-ran-${crate_spec#*@}\"}}'\n\
+                                          HELPER\n\
+                                          chmod +x \"$install_root/bin/helper-kit-hooks\"\n";
+
+const HELPER_GIT: &str = "git = \"file:///helper-kit-hooks-is-never-cloned\"\n";
+
+fn pin_helper_to_a_release(ctx: &TestContext) -> anyhow::Result<()> {
+    edit_plugin(ctx, "helper-kit", HELPER_GIT, "version = \"1.0.0\"\n")
+}
+
+fn move_helper_pin(ctx: &TestContext) -> anyhow::Result<()> {
+    edit_plugin(
+        ctx,
+        "helper-kit",
+        "version = \"1.0.0\"\n",
+        "version = \"2.0.0\"\n",
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_installs_the_release_a_helper_pin_moved_to() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            pin_helper_to_a_release(&ctx)?;
+            add_counted_setup(&ctx)?;
+            ctx.set_mock_cargo(&mock_cargo(&ctx, INSTALL_NAMING_ITS_VERSION));
+
+            ctx.symposium(&["sync"]).await?;
+            let before = pre_tool_use(&mut ctx).await?;
+            assert!(
+                before.has_context_containing("helper-ran-1.0.0"),
+                "{before:#?}"
+            );
+            assert_eq!(cargo_calls(&ctx), ["binstall", "install"]);
+            assert_eq!(setup_runs(&ctx), 1);
+
+            move_helper_pin(&ctx)?;
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(
+                cargo_calls(&ctx),
+                ["binstall", "install", "binstall", "install"]
+            );
+            assert_eq!(setup_runs(&ctx), 2);
+
+            ctx.symposium(&["sync"]).await?;
+            let after = pre_tool_use(&mut ctx).await?;
+            assert!(
+                after.has_context_containing("helper-ran-2.0.0"),
+                "{after:#?}"
+            );
+            assert_eq!(
+                cargo_calls(&ctx),
+                ["binstall", "install", "binstall", "install"],
+                "a further sync or the hook event installed again"
+            );
+            assert_eq!(setup_runs(&ctx), 2);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_event_after_a_helper_pin_moved_runs_the_newly_pinned_release() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0"],
+        async |mut ctx| {
+            pin_helper_to_a_release(&ctx)?;
+            ctx.set_mock_cargo(&mock_cargo(&ctx, INSTALL_NAMING_ITS_VERSION));
+            ctx.symposium(&["sync"]).await?;
+
+            move_helper_pin(&ctx)?;
+            let event = pre_tool_use(&mut ctx).await?;
+            assert!(
+                event.has_context_containing("helper-ran-2.0.0"),
+                "{event:#?}"
+            );
+            assert!(
+                !event.has_context_containing("helper-ran-1.0.0"),
+                "{event:#?}"
+            );
+            assert_eq!(
+                cargo_calls(&ctx),
+                ["binstall", "install", "binstall", "install"]
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_keeps_the_releases_two_plugins_pin_one_crate_to() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["hook-helper0", "hook-helper-pinned0"],
+        async |mut ctx| {
+            pin_helper_to_a_release(&ctx)?;
+            edit_plugin(
+                &ctx,
+                "helper-kit-pinned",
+                &format!("version = \"0.1.0\"\n{HELPER_GIT}"),
+                "version = \"2.0.0\"\n",
+            )?;
+            ctx.set_mock_cargo(&mock_cargo(&ctx, INSTALL_NAMING_ITS_VERSION));
+
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(
+                cargo_calls(&ctx),
+                ["binstall", "install", "binstall", "install"]
+            );
+
+            ctx.symposium(&["sync"]).await?;
+            pre_tool_use(&mut ctx).await?;
+            assert_eq!(
+                cargo_calls(&ctx),
+                ["binstall", "install", "binstall", "install"],
+                "the second sync or the hook event installed again"
+            );
+            let releases = ctx.sym.cache_dir().join("binaries/helper-kit-hooks");
+            for version in ["1.0.0", "2.0.0"] {
+                let binary = releases.join(version).join("bin/helper-kit-hooks");
+                assert!(binary.is_file(), "{}", binary.display());
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}

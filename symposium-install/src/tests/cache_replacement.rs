@@ -6,9 +6,9 @@ use std::process::Command;
 use anyhow::Result;
 
 use crate::{
-    AcquiredSource, CargoSource, InstallContext, Source, UpdateLevel, acquire_source,
-    complete_cargo_install, get_binary_cache_dir, git_cache_version, make_executable,
-    platform_binary_exe,
+    AcquiredSource, CargoSource, InstallContext, OtherReleases, Source, UpdateLevel,
+    acquire_source, complete_cargo_install, get_binary_cache_dir, git_cache_version,
+    make_executable, platform_binary_exe,
 };
 
 const TOOL: &str = "cached-tool";
@@ -137,7 +137,12 @@ fn locked_old_release_does_not_reject_a_successful_replacement() {
         .open(&old)
         .unwrap();
 
-    complete_cargo_install(Some(&fixture.release_dir("2.0.0")), Some(TOOL)).unwrap();
+    complete_cargo_install(
+        Some(&fixture.release_dir("2.0.0")),
+        Some(TOOL),
+        OtherReleases::Remove,
+    )
+    .unwrap();
 
     assert!(replacement.is_file());
     assert!(
@@ -191,7 +196,8 @@ fn unnamed_install_with_an_empty_bin_preserves_the_previous_release() {
     let replacement = fixture.release_dir("2.0.0");
     std::fs::create_dir_all(replacement.join("bin")).unwrap();
 
-    let error = complete_cargo_install(Some(&replacement), None).unwrap_err();
+    let error =
+        complete_cargo_install(Some(&replacement), None, OtherReleases::Remove).unwrap_err();
 
     assert!(error.to_string().contains("did not produce any binaries"));
     assert!(
@@ -206,7 +212,12 @@ fn unnamed_install_with_a_binary_removes_only_the_previous_release() {
     let old = fixture.release("1.0.0", TOOL);
     let binary = fixture.release("2.0.0", "another-tool");
 
-    complete_cargo_install(Some(&fixture.release_dir("2.0.0")), None).unwrap();
+    complete_cargo_install(
+        Some(&fixture.release_dir("2.0.0")),
+        None,
+        OtherReleases::Remove,
+    )
+    .unwrap();
 
     assert!(binary.is_file());
     assert!(
@@ -216,6 +227,26 @@ fn unnamed_install_with_a_binary_removes_only_the_previous_release() {
     assert!(
         fixture.executable.is_file(),
         "a release must keep the crate's git installs"
+    );
+}
+
+#[test]
+fn pinned_install_keeps_the_previous_release() {
+    let fixture = CachedInstallation::new();
+    let old = fixture.release("1.0.0", TOOL);
+    let binary = fixture.release("2.0.0", TOOL);
+
+    complete_cargo_install(
+        Some(&fixture.release_dir("2.0.0")),
+        Some(TOOL),
+        OtherReleases::Keep,
+    )
+    .unwrap();
+
+    assert!(binary.is_file());
+    assert!(
+        old.is_file(),
+        "a pinned install must keep the crate's other releases"
     );
 }
 
