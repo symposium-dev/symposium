@@ -313,10 +313,17 @@ pub enum SourceBuild {
 
 const BINSTALL_NO_FALLBACK_EXIT_CODE: i32 = 94;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OtherReleases {
+    Keep,
+    Remove,
+}
+
 /// Install a crate using cargo binstall (fast) or cargo install (fallback).
 ///
 /// `cache_dir` is `Some` for scoped installs (passed via `--root`) and `None`
 /// for global installs (uses cargo's default location).
+#[allow(clippy::too_many_arguments)]
 async fn install_cargo_crate(
     ctx: &InstallContext,
     crate_name: &str,
@@ -325,6 +332,7 @@ async fn install_cargo_crate(
     cache_dir: Option<PathBuf>,
     git: Option<String>,
     force: bool,
+    other_releases: OtherReleases,
 ) -> Result<Option<SourceBuild>> {
     use std::fs;
 
@@ -378,7 +386,7 @@ async fn install_cargo_crate(
 
     let source_build = match binstall_result {
         Ok(output) if output.status.success() => {
-            match complete_cargo_install(cache_dir, binary_name.as_deref()) {
+            match complete_cargo_install(cache_dir, binary_name.as_deref(), other_releases) {
                 Ok(()) => {
                     tracing::info!("Successfully installed {} via cargo binstall", crate_spec);
                     None
@@ -438,7 +446,9 @@ async fn install_cargo_crate(
             );
         }
 
-        if let Err(error) = complete_cargo_install(cache_dir, binary_name.as_deref()) {
+        if let Err(error) =
+            complete_cargo_install(cache_dir, binary_name.as_deref(), other_releases)
+        {
             let _ = fs::remove_dir_all(&build_dir);
             return Err(error);
         }
@@ -474,7 +484,11 @@ async fn lock_install(crate_dir: &Path) -> Result<std::fs::File> {
 
 /// Validate the replacement before discarding any older cached installation.
 /// Global installs have no Symposium-owned versions to validate or remove.
-fn complete_cargo_install(cache_dir: Option<&Path>, binary_name: Option<&str>) -> Result<()> {
+fn complete_cargo_install(
+    cache_dir: Option<&Path>,
+    binary_name: Option<&str>,
+    other_releases: OtherReleases,
+) -> Result<()> {
     let Some(cache_dir) = cache_dir else {
         return Ok(());
     };
@@ -512,7 +526,9 @@ fn complete_cargo_install(cache_dir: Option<&Path>, binary_name: Option<&str>) -
     }
     // Cleanup is best-effort: an old version in use on Windows must not make
     // a successfully installed replacement appear to have failed.
-    if let Err(error) = remove_older_cargo_versions(cache_dir) {
+    if other_releases == OtherReleases::Remove
+        && let Err(error) = remove_older_cargo_versions(cache_dir)
+    {
         tracing::warn!(%error, path = %cache_dir.parent().unwrap_or(cache_dir).display(), "could not list older cached cargo versions");
     }
     Ok(())
@@ -654,8 +670,9 @@ struct AcquiredCargo {
 ///   signal that the source is unmanaged.
 /// - `git` source: skip crates.io, install with `--root <cache>` and
 ///   `--git <url>`. Validation guarantees `executable`.
-/// - Plain crates.io: query for version + bin_names; auto-infer the binary
-///   when the crate has exactly one.
+/// - Plain crates.io: query for version + bin_names, unless the source gives
+///   both a version and an executable; auto-infer the binary when the crate
+///   has exactly one.
 async fn acquire_cargo(
     ctx: &InstallContext,
     cargo: &CargoSource,
@@ -676,6 +693,7 @@ async fn acquire_cargo(
             None,
             cargo.git.clone(),
             false,
+            OtherReleases::Remove,
         )
         .await?;
         return Ok(AcquiredCargo {
@@ -733,6 +751,7 @@ async fn acquire_cargo(
                 Some(cache_dir.clone()),
                 Some(git_url.to_string()),
                 overwrite,
+                OtherReleases::Remove,
             )
             .await?;
             // Record the commit we just installed so the next check can compare.
@@ -751,15 +770,17 @@ async fn acquire_cargo(
         });
     }
 
-    // Plain crates.io. Resolving the version means a crates.io query, so under
-    // `None` a cached source serves the version the last freshness check
-    // recorded; one with no usable pointer is still resolved and installed.
-    // `Check`/`Fetch` always re-resolve and refresh the pointer.
+    // Plain crates.io. Under `None` a cached source is served without a
+    // crates.io query: the release it pins, or with no pin the version last
+    // recorded for it. Otherwise the version is resolved, with a query unless
+    // the source gives both a version and an executable, and installed when
+    // that release is not cached or the level is `Fetch`. With no pin the
+    // pointer is then refreshed.
     let pinned = cargo.version.as_deref().map(exact_version).transpose()?;
     let pointer = crate_dir.join(CURRENT_VERSION_FILENAME);
     if matches!(update, UpdateLevel::None)
         && let Some((cache_dir, resolved)) =
-            cached_cargo_version(&crate_dir, &pointer, executable_hint)
+            cached_crates_io_release(&crate_dir, pinned, executable_hint)
     {
         return Ok(AcquiredCargo {
             cache_dir: Some(cache_dir),
@@ -768,7 +789,10 @@ async fn acquire_cargo(
         });
     }
 
-    let (version, bin_names) = query_crate_binaries(&cargo.crate_name, pinned).await?;
+    let (version, bin_names) = match (pinned, executable_hint) {
+        (Some(version), Some(_)) => (version.to_string(), Vec::new()),
+        _ => query_crate_binaries(&cargo.crate_name, pinned).await?,
+    };
 
     let resolved = match executable_hint {
         Some(name) => Some(name.to_string()),
@@ -793,6 +817,10 @@ async fn acquire_cargo(
     // reinstall of the same version.
     let force = matches!(update, UpdateLevel::Fetch);
     let already = probe_path.as_ref().is_some_and(|p| p.exists());
+    let other_releases = match pinned {
+        Some(_) => OtherReleases::Keep,
+        None => OtherReleases::Remove,
+    };
     let mut built_from_source = None;
     if !already || force {
         built_from_source = install_cargo_crate(
@@ -803,13 +831,15 @@ async fn acquire_cargo(
             Some(cache_dir.clone()),
             None,
             force,
+            other_releases,
         )
         .await?;
     }
 
     // Record the resolved version so future `None` acquires can skip the query.
-    if let Err(e) =
-        std::fs::create_dir_all(&crate_dir).and_then(|()| std::fs::write(&pointer, &version))
+    if pinned.is_none()
+        && let Err(e) =
+            std::fs::create_dir_all(&crate_dir).and_then(|()| std::fs::write(&pointer, &version))
     {
         tracing::debug!(error = %e, "failed to record current cargo version pointer");
     }
@@ -831,7 +861,30 @@ fn cached_cargo_version(
     executable_hint: Option<&str>,
 ) -> Option<(PathBuf, Option<String>)> {
     let version = std::fs::read_to_string(pointer).ok()?;
-    let cache_dir = registry_dir.join(exact_version(version.trim()).ok()?);
+    cached_release(registry_dir, version.trim(), executable_hint)
+}
+
+fn cached_crates_io_release(
+    registry_dir: &Path,
+    pinned: Option<&str>,
+    executable_hint: Option<&str>,
+) -> Option<(PathBuf, Option<String>)> {
+    match pinned {
+        Some(version) => cached_release(registry_dir, version, executable_hint),
+        None => cached_cargo_version(
+            registry_dir,
+            &registry_dir.join(CURRENT_VERSION_FILENAME),
+            executable_hint,
+        ),
+    }
+}
+
+fn cached_release(
+    registry_dir: &Path,
+    version: &str,
+    executable_hint: Option<&str>,
+) -> Option<(PathBuf, Option<String>)> {
+    let cache_dir = registry_dir.join(exact_version(version).ok()?);
     let bin_dir = cache_dir.join("bin");
     let resolved = match executable_hint {
         Some(name) => {
@@ -1052,8 +1105,8 @@ fn source_is_cached(ctx: &InstallContext, source: &Source, executable_hint: Opti
                 let Ok(registry_dir) = crate_cache_dir(ctx, &c.crate_name) else {
                     return false;
                 };
-                let pointer = registry_dir.join(CURRENT_VERSION_FILENAME);
-                cached_cargo_version(&registry_dir, &pointer, executable_hint).is_some()
+                cached_crates_io_release(&registry_dir, c.version.as_deref(), executable_hint)
+                    .is_some()
             }
         },
         Source::Github(g) => crate::git::GitCacheManager::new(ctx, "plugins")
@@ -1118,8 +1171,11 @@ pub fn cached_source(
                 }
                 None => {
                     let registry_dir = crate_cache_dir(ctx, &cargo.crate_name).ok()?;
-                    let pointer = registry_dir.join(CURRENT_VERSION_FILENAME);
-                    cached_cargo_version(&registry_dir, &pointer, executable_hint)?
+                    cached_crates_io_release(
+                        &registry_dir,
+                        cargo.version.as_deref(),
+                        executable_hint,
+                    )?
                 }
             };
             Some(AcquiredSource {
@@ -1194,9 +1250,11 @@ pub fn installed_identity(
                 }
                 None => {
                     let registry_dir = crate_cache_dir(ctx, &cargo.crate_name).ok()?;
-                    let pointer = registry_dir.join(CURRENT_VERSION_FILENAME);
-                    let (cache_dir, resolved) =
-                        cached_cargo_version(&registry_dir, &pointer, executable_hint)?;
+                    let (cache_dir, resolved) = cached_crates_io_release(
+                        &registry_dir,
+                        cargo.version.as_deref(),
+                        executable_hint,
+                    )?;
                     cache_dir.join("bin").join(platform_binary_exe(&resolved?))
                 }
             };
@@ -1453,6 +1511,101 @@ mod tests {
     }
 
     #[test]
+    fn cargo_source_pinned_to_a_release_that_is_not_cached_is_missing_whatever_is_current() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = InstallContext::new(tmp.path().to_path_buf());
+        let registry_dir = ctx.cache_dir().join("binaries").join("ripgrep");
+        write_cached_binary(&registry_dir, "1.0.0", "rg");
+        std::fs::write(registry_dir.join(CURRENT_VERSION_FILENAME), "1.0.0").unwrap();
+        let pinned = Source::Cargo(CargoSource::new("ripgrep").with_version("2.0.0"));
+
+        for executable in [Some("rg"), None] {
+            assert!(!source_is_cached(&ctx, &pinned, executable));
+            assert!(source_is_missing(&ctx, &pinned, executable));
+            assert!(cached_source(&ctx, &pinned, executable).is_none());
+            assert!(installed_identity(&ctx, &pinned, executable).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn cargo_source_is_served_from_its_pinned_release_or_else_the_current_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = InstallContext::new(tmp.path().to_path_buf());
+        let registry_dir = ctx.cache_dir().join("binaries").join("ripgrep");
+        write_cached_binary(&registry_dir, "1.0.0", "rg");
+        write_cached_binary(&registry_dir, "2.0.0", "rg");
+        std::fs::write(registry_dir.join(CURRENT_VERSION_FILENAME), "1.0.0").unwrap();
+        let pinned = Source::Cargo(CargoSource::new("ripgrep").with_version("2.0.0"));
+        let unpinned = Source::Cargo(CargoSource::new("ripgrep"));
+        let pinned_release = registry_dir.join("2.0.0");
+        let pinned_binary = pinned_release.join("bin").join(platform_binary_exe("rg"));
+
+        assert!(source_is_cached(&ctx, &pinned, Some("rg")));
+        let cached = cached_source(&ctx, &pinned, Some("rg")).unwrap();
+        assert_eq!(cached.base.as_ref(), Some(&pinned_release));
+        let acquired = acquire_source(&ctx, &pinned, Some("rg"), UpdateLevel::None)
+            .await
+            .unwrap();
+        assert_eq!(acquired.executable().as_ref(), Some(&pinned_binary));
+        let identity = installed_identity(&ctx, &pinned, Some("rg")).unwrap();
+        assert!(
+            identity.starts_with(&pinned_binary.display().to_string()),
+            "{identity}"
+        );
+
+        let current_release = registry_dir.join("1.0.0");
+        let cached = cached_source(&ctx, &unpinned, Some("rg")).unwrap();
+        assert_eq!(cached.base.as_ref(), Some(&current_release));
+        let acquired = acquire_source(&ctx, &unpinned, Some("rg"), UpdateLevel::None)
+            .await
+            .unwrap();
+        assert_eq!(acquired.base.as_ref(), Some(&current_release));
+    }
+
+    #[test]
+    fn pinned_cargo_source_is_served_without_a_current_pointer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = InstallContext::new(tmp.path().to_path_buf());
+        let registry_dir = ctx.cache_dir().join("binaries").join("ripgrep");
+        write_cached_binary(&registry_dir, "2.0.0", "rg");
+        let pinned = Source::Cargo(CargoSource::new("ripgrep").with_version("2.0.0"));
+
+        for executable in [Some("rg"), None] {
+            assert!(source_is_cached(&ctx, &pinned, executable));
+            let cached = cached_source(&ctx, &pinned, executable).unwrap();
+            assert_eq!(cached.base, Some(registry_dir.join("2.0.0")));
+            assert_eq!(cached.resolved_executable.as_deref(), Some("rg"));
+        }
+        assert!(!source_is_cached(
+            &ctx,
+            &Source::Cargo(CargoSource::new("ripgrep")),
+            Some("rg")
+        ));
+    }
+
+    #[tokio::test]
+    async fn checking_a_pinned_cargo_source_leaves_the_current_pointer_as_it_was() {
+        for current in [Some("1.0.0"), None] {
+            let tmp = tempfile::tempdir().unwrap();
+            let ctx = InstallContext::new(tmp.path().to_path_buf());
+            let registry_dir = ctx.cache_dir().join("binaries").join("ripgrep");
+            write_cached_binary(&registry_dir, "2.0.0", "rg");
+            let pointer = registry_dir.join(CURRENT_VERSION_FILENAME);
+            if let Some(version) = current {
+                std::fs::write(&pointer, version).unwrap();
+            }
+            let pinned = Source::Cargo(CargoSource::new("ripgrep").with_version("2.0.0"));
+
+            let acquired = acquire_source(&ctx, &pinned, Some("rg"), UpdateLevel::Check)
+                .await
+                .unwrap();
+
+            assert_eq!(acquired.base, Some(registry_dir.join("2.0.0")));
+            assert_eq!(std::fs::read_to_string(&pointer).ok().as_deref(), current);
+        }
+    }
+
+    #[test]
     fn on_path_finds_only_executable_files() {
         let tmp = tempfile::tempdir().unwrap();
         let tool = tmp.path().join(path_binary_name("tool"));
@@ -1536,6 +1689,22 @@ mod tests {
         std::fs::remove_dir_all(&registry_dir).unwrap();
         assert!(failure_recorded(&ctx, &pinned, Some("rg")));
         clear_failure(&ctx, &pinned, Some("rg"));
+        assert!(!failure_recorded(&ctx, &pinned, Some("rg")));
+    }
+
+    #[test]
+    fn failure_record_of_a_pinned_cargo_source_keeps_counting_while_another_release_is_cached() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = InstallContext::new(tmp.path().to_path_buf());
+        let registry_dir = ctx.cache_dir().join("binaries").join("ripgrep");
+        write_cached_binary(&registry_dir, "1.0.0", "rg");
+        std::fs::write(registry_dir.join(CURRENT_VERSION_FILENAME), "1.0.0").unwrap();
+        let pinned = Source::Cargo(CargoSource::new("ripgrep").with_version("2.0.0"));
+
+        record_failure(&ctx, &pinned, Some("rg"));
+        assert!(failure_recorded(&ctx, &pinned, Some("rg")));
+
+        write_cached_binary(&registry_dir, "2.0.0", "rg");
         assert!(!failure_recorded(&ctx, &pinned, Some("rg")));
     }
 
@@ -1790,6 +1959,7 @@ mod tests {
                 Some(cache_dir),
                 git.map(str::to_string),
                 false,
+                OtherReleases::Remove,
             )
         };
 
