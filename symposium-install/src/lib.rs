@@ -745,13 +745,29 @@ async fn remote_git_head_sha(ctx: &InstallContext, url: &str) -> Option<String> 
     if !output.status.success() {
         return None;
     }
-    parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
+    parse_ls_remote_sha(
+        &String::from_utf8_lossy(&output.stdout),
+        &git::ls_remote_patterns(None),
+    )
 }
 
-/// Parse the commit SHA from `git ls-remote <url> HEAD` output, whose first
-/// field is the hash (`<sha>\tHEAD`).
-fn parse_ls_remote_sha(output: &str) -> Option<String> {
-    let sha = output.split_whitespace().next()?;
+/// Parse the commit SHA from `git ls-remote` output (`<sha>\t<ref>` lines)
+/// for the first of `wanted` it lists. A ref must match exactly: a pattern
+/// also matches longer names ending in it, such as `refs/heads/refs/heads/x`.
+fn parse_ls_remote_sha(output: &str, wanted: &[String]) -> Option<String> {
+    let listed: Vec<(&str, &str)> = output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?, fields.next()?))
+        })
+        .collect();
+    let sha = wanted.iter().find_map(|name| {
+        listed
+            .iter()
+            .find(|(_, listed_name)| listed_name == name)
+            .map(|(sha, _)| *sha)
+    })?;
     (sha.len() >= 7 && sha.chars().all(|c| c.is_ascii_hexdigit())).then(|| sha.to_string())
 }
 
@@ -965,31 +981,47 @@ mod tests {
 
     mod cache_replacement;
 
+    fn head() -> Vec<String> {
+        git::ls_remote_patterns(None)
+    }
+
     #[test]
     fn parse_ls_remote_typical() {
         let out = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\tHEAD\n";
         assert_eq!(
-            parse_ls_remote_sha(out).as_deref(),
+            parse_ls_remote_sha(out, &head()).as_deref(),
             Some("a1b2c3d4e5f60718293a4b5c6d7e8f9012345678")
         );
     }
 
     #[test]
-    fn parse_ls_remote_takes_first_field() {
-        // ls-remote separates the sha from the ref with a tab.
-        let out = "deadbeefcafe1234\trefs/heads/main\n";
+    fn parse_ls_remote_rejects_empty_and_nonhex() {
+        assert_eq!(parse_ls_remote_sha("", &head()), None);
+        assert_eq!(parse_ls_remote_sha("not-a-sha\tHEAD", &head()), None);
+        // Too short to be a real object id.
+        assert_eq!(parse_ls_remote_sha("abc\tHEAD", &head()), None);
+    }
+
+    #[test]
+    fn parse_ls_remote_prefers_the_commit_an_annotated_tag_points_to() {
+        let out = "1111111111111111111111111111111111111111\trefs/tags/v1\n\
+                   2222222222222222222222222222222222222222\trefs/tags/v1^{}\n";
+        let tag = git::GitRef::Tag("v1".to_string());
         assert_eq!(
-            parse_ls_remote_sha(out).as_deref(),
-            Some("deadbeefcafe1234")
+            parse_ls_remote_sha(out, &git::ls_remote_patterns(Some(&tag))).as_deref(),
+            Some("2222222222222222222222222222222222222222")
         );
     }
 
     #[test]
-    fn parse_ls_remote_rejects_empty_and_nonhex() {
-        assert_eq!(parse_ls_remote_sha(""), None);
-        assert_eq!(parse_ls_remote_sha("not-a-sha\tHEAD"), None);
-        // Too short to be a real object id.
-        assert_eq!(parse_ls_remote_sha("abc\tHEAD"), None);
+    fn parse_ls_remote_takes_only_the_exact_ref() {
+        let out = "1111111111111111111111111111111111111111\trefs/heads/refs/heads/stable\n\
+                   2222222222222222222222222222222222222222\trefs/heads/stable\n";
+        let branch = git::GitRef::Branch("stable".to_string());
+        assert_eq!(
+            parse_ls_remote_sha(out, &git::ls_remote_patterns(Some(&branch))).as_deref(),
+            Some("2222222222222222222222222222222222222222")
+        );
     }
 
     fn write_cached_binary(registry_dir: &Path, version: &str, bin: &str) {

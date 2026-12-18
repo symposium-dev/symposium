@@ -49,9 +49,101 @@ pub enum GitSource {
     },
     /// A repository on another host, read with the user's own `git`.
     Remote {
-        /// The URL as configured, which is also its identity.
+        /// The URL as configured, which with `git_ref` is its identity.
         url: String,
+        /// The branch or tag read, or `None` for the default branch.
+        git_ref: Option<GitRef>,
     },
+}
+
+/// A branch or tag a git source is pinned to, named like Cargo's `branch`
+/// and `tag` fields.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub enum GitRef {
+    /// A branch, followed to its latest commit.
+    Branch(String),
+    /// A tag.
+    Tag(String),
+}
+
+impl GitRef {
+    /// The ref named by a source's `branch` and `tag` fields, which exclude
+    /// each other.
+    pub fn from_fields(branch: Option<&str>, tag: Option<&str>) -> Result<Option<Self>> {
+        if branch.or(tag) == Some("") {
+            bail!("`branch` and `tag` must not be empty");
+        }
+        Ok(match (branch, tag) {
+            (Some(_), Some(_)) => bail!("set `branch` or `tag`, not both"),
+            (Some(branch), None) => Some(GitRef::Branch(branch.to_string())),
+            (None, Some(tag)) => Some(GitRef::Tag(tag.to_string())),
+            (None, None) => None,
+        })
+    }
+
+    /// The branch or tag name.
+    pub fn name(&self) -> &str {
+        match self {
+            GitRef::Branch(name) | GitRef::Tag(name) => name,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            GitRef::Branch(_) => "branch",
+            GitRef::Tag(_) => "tag",
+        }
+    }
+
+    /// The full ref name, which no branch or tag of another kind shares.
+    fn full_name(&self) -> String {
+        match self {
+            GitRef::Branch(name) => format!("refs/heads/{name}"),
+            GitRef::Tag(name) => format!("refs/tags/{name}"),
+        }
+    }
+
+    /// The full ref name as one segment of a GitHub API URL path.
+    fn github_path_segment(&self) -> String {
+        self.full_name()
+            .replace('%', "%25")
+            .replace('/', "%2F")
+            .replace('?', "%3F")
+            .replace('#', "%23")
+    }
+}
+
+impl std::fmt::Display for GitRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} `{}`", self.kind(), self.name())
+    }
+}
+
+/// What `git ls-remote` is asked for to find the commit a source reads, in
+/// order of preference: full ref names, since a bare `stable` also matches
+/// `refs/heads/feature/stable`, and for a tag first the commit it points to
+/// (`^{}`), since an annotated tag names a tag object rather than the commit
+/// a checkout has.
+pub(crate) fn ls_remote_patterns(git_ref: Option<&GitRef>) -> Vec<String> {
+    match git_ref {
+        None => vec!["HEAD".to_string()],
+        Some(git_ref @ GitRef::Branch(_)) => vec![git_ref.full_name()],
+        Some(git_ref @ GitRef::Tag(_)) => {
+            vec![format!("{}^{{}}", git_ref.full_name()), git_ref.full_name()]
+        }
+    }
+}
+
+fn identity_digest<'a>(components: impl IntoIterator<Item = &'a str>) -> String {
+    let mut digest = Sha256::new();
+    for component in components {
+        // Decimal byte lengths make field boundaries unambiguous,
+        // even when a component contains our former separators.
+        digest.update(component.len().to_string().as_bytes());
+        digest.update(b":");
+        digest.update(component.as_bytes());
+    }
+    format!("{:x}", digest.finalize())
 }
 
 impl GitSource {
@@ -59,7 +151,7 @@ impl GitSource {
     pub fn repo_id(&self) -> String {
         match self {
             GitSource::GitHub { owner, repo, .. } => format!("{owner}/{repo}"),
-            GitSource::Remote { url } => url.clone(),
+            GitSource::Remote { url, .. } => url.clone(),
         }
     }
 
@@ -81,19 +173,15 @@ impl GitSource {
                 git_ref,
                 subpath,
             } => {
-                let mut digest = Sha256::new();
-                for component in [owner, repo, git_ref, subpath] {
-                    // Decimal byte lengths make field boundaries unambiguous,
-                    // even when a component contains our former separators.
-                    digest.update(component.len().to_string().as_bytes());
-                    digest.update(b":");
-                    digest.update(component.as_bytes());
-                }
                 // Lowercase hex is safe on case-insensitive Windows filesystems.
                 // Do not reuse ambiguous legacy cache entries under this scheme.
-                format!("github-v1-{:x}", digest.finalize())
+                let digest = identity_digest([owner, repo, git_ref, subpath].map(String::as_str));
+                format!("github-v1-{digest}")
             }
-            GitSource::Remote { url } => format!("git-v1-{:x}", Sha256::digest(url.as_bytes())),
+            GitSource::Remote { url, git_ref } => {
+                let (kind, name) = git_ref.as_ref().map_or(("", ""), |r| (r.kind(), r.name()));
+                format!("git-v1-{}", identity_digest([url.as_str(), kind, name]))
+            }
         }
     }
 }
@@ -150,18 +238,26 @@ fn parse_github_https(url: &str) -> Result<GitSource> {
     }
 }
 
-fn parse_registry_url(url: &str) -> Result<GitSource> {
+fn parse_registry_url(url: &str, pinned: Option<&GitRef>) -> Result<GitSource> {
     if url.contains(['?', '#']) {
         bail!("a registry git URL must not contain `?` or `#`");
     }
     if url.to_lowercase().starts_with("https://github.com/") {
-        return parse_github_https(url).map_err(|_| {
+        let mut source = parse_github_https(url).map_err(|_| {
             anyhow::anyhow!("a GitHub registry URL must be https://github.com/<owner>/<repo>")
-        });
+        })?;
+        if let (GitSource::GitHub { git_ref, .. }, Some(pinned)) = (&mut source, pinned) {
+            if !git_ref.is_empty() {
+                bail!("name the registry's ref in its URL or in `branch` or `tag`, not both");
+            }
+            *git_ref = pinned.github_path_segment();
+        }
+        return Ok(source);
     }
     check_remote_url(url)?;
     Ok(GitSource::Remote {
         url: url.to_string(),
+        git_ref: pinned.cloned(),
     })
 }
 
@@ -368,9 +464,16 @@ impl GitCacheManager {
     }
 
     /// Like [`cache_path_for_url`](Self::cache_path_for_url), for a registry,
-    /// whose URL may name any git host.
-    pub fn cache_path_for_registry_url(&self, url: &str) -> Result<PathBuf> {
-        Ok(self.cache_dir.join(parse_registry_url(url)?.cache_key()))
+    /// whose URL may name any git host, read at `git_ref` or else at its
+    /// default branch.
+    pub fn cache_path_for_registry_url(
+        &self,
+        url: &str,
+        git_ref: Option<&GitRef>,
+    ) -> Result<PathBuf> {
+        Ok(self
+            .cache_dir
+            .join(parse_registry_url(url, git_ref)?.cache_key()))
     }
 
     /// Like [`fetch_url`](Self::fetch_url), for a registry. A repository
@@ -378,17 +481,30 @@ impl GitCacheManager {
     /// [`UpdateLevel::None`], without prompting and within a few seconds under
     /// [`UpdateLevel::Check`], and like a `git clone` the user runs under
     /// [`UpdateLevel::Fetch`].
-    pub async fn fetch_registry_url(&self, url: &str, update: UpdateLevel) -> Result<PathBuf> {
-        match parse_registry_url(url)? {
-            GitSource::Remote { url } => self.fetch_remote(&url, update).await,
+    pub async fn fetch_registry_url(
+        &self,
+        url: &str,
+        git_ref: Option<&GitRef>,
+        update: UpdateLevel,
+    ) -> Result<PathBuf> {
+        match parse_registry_url(url, git_ref)? {
+            GitSource::Remote { url, git_ref } => {
+                self.fetch_remote(&url, git_ref.as_ref(), update).await
+            }
             source => self.fetch(&source, url, update).await,
         }
     }
 
-    async fn fetch_remote(&self, url: &str, update: UpdateLevel) -> Result<PathBuf> {
+    async fn fetch_remote(
+        &self,
+        url: &str,
+        git_ref: Option<&GitRef>,
+        update: UpdateLevel,
+    ) -> Result<PathBuf> {
         let entry = self.cache_dir.join(
             GitSource::Remote {
                 url: url.to_string(),
+                git_ref: git_ref.cloned(),
             }
             .cache_key(),
         );
@@ -410,11 +526,16 @@ impl GitCacheManager {
         })?;
         let git = |interactive| git_command(interactive, &self.cache_dir);
         if matches!(update, UpdateLevel::Check) {
+            let patterns = ls_remote_patterns(git_ref);
             let mut probe = git(false)?;
-            probe.args(["ls-remote", "--"]).arg(url).arg("HEAD");
+            probe.args(["ls-remote", "--"]).arg(url).args(&patterns);
             let output = run_git(probe, "ls-remote", Some(PROBE_TIMEOUT)).await?;
-            let head = crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
-                .context("git ls-remote reported no HEAD")?;
+            let head =
+                crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout), &patterns)
+                    .with_context(|| match git_ref {
+                        Some(git_ref) => format!("the repository has no {git_ref}"),
+                        None => "git ls-remote reported no HEAD".to_string(),
+                    })?;
             if cached_commit.as_deref() == Some(head.as_str()) {
                 return Ok(entry);
             }
@@ -426,12 +547,36 @@ impl GitCacheManager {
         let staging = tempfile::tempdir_in(&self.cache_dir)?;
         let checkout = staging.path().join("checkout");
         let mut clone = git(interactive)?;
-        clone
-            .args(["clone", "--depth", "1", "--quiet"])
-            .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "--"])
-            .arg(url)
-            .arg(&checkout);
-        run_git(clone, "clone", limit).await?;
+        match git_ref {
+            None => {
+                clone
+                    .args(["clone", "--depth", "1", "--quiet"])
+                    .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "--"])
+                    .arg(url)
+                    .arg(&checkout);
+                run_git(clone, "clone", limit).await?;
+            }
+            Some(git_ref) => {
+                // `git clone --branch` takes a branch over a tag of the same
+                // name, so a pinned ref is fetched by its full name instead.
+                clone.args(["init", "--quiet"]).arg(&checkout);
+                run_git(clone, "init", None).await?;
+                let mut fetch = git(interactive)?;
+                fetch
+                    .arg("-C")
+                    .arg(&checkout)
+                    .args(["fetch", "--depth", "1", "--quiet", "--no-tags", "--"])
+                    .arg(url)
+                    .arg(git_ref.full_name());
+                run_git(fetch, "fetch", limit).await?;
+                let mut switch = git(interactive)?;
+                switch
+                    .args(["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C"])
+                    .arg(&checkout)
+                    .args(["checkout", "--quiet", "FETCH_HEAD"]);
+                run_git(switch, "checkout", limit).await?;
+            }
+        }
 
         let git_dir = checkout.join(".git");
         let mut rev_parse = git(interactive)?;

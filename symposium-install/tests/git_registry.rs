@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use symposium_install::UpdateLevel;
-use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, PluginCacheMeta};
+use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, GitRef, PluginCacheMeta};
 
 const REPOSITORY_ENV: [&str; 6] = [
     "GIT_DIR",
@@ -19,7 +19,7 @@ fn registry_urls_on_any_host_get_their_own_cache_entry() {
     let cache = GitCacheManager::from_cache_dir(root.path());
     let key = |url: &str| {
         cache
-            .cache_path_for_registry_url(url)
+            .cache_path_for_registry_url(url, None)
             .unwrap_or_else(|e| panic!("{url} should be accepted: {e:#}"))
             .file_name()
             .unwrap()
@@ -47,6 +47,49 @@ fn registry_urls_on_any_host_get_their_own_cache_entry() {
 }
 
 #[test]
+fn each_ref_of_a_registry_gets_its_own_cache_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = GitCacheManager::from_cache_dir(root.path());
+    let url = "git@gitlab.internal:group/project.git";
+    let refs = [
+        None,
+        Some(GitRef::Branch("stable".to_string())),
+        Some(GitRef::Tag("stable".to_string())),
+        Some(GitRef::Branch("v1.0".to_string())),
+    ];
+    let keys: std::collections::HashSet<_> = refs
+        .iter()
+        .map(|git_ref| {
+            cache
+                .cache_path_for_registry_url(url, git_ref.as_ref())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(keys.len(), refs.len(), "{keys:?}");
+}
+
+#[test]
+fn a_github_registry_tells_a_branch_from_a_tag_and_takes_its_ref_once() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = GitCacheManager::from_cache_dir(root.path());
+    let url = "https://github.com/o/r";
+    let branch = GitRef::Branch("stable".to_string());
+    let tag = GitRef::Tag("stable".to_string());
+
+    assert_ne!(
+        cache
+            .cache_path_for_registry_url(url, Some(&branch))
+            .unwrap(),
+        cache.cache_path_for_registry_url(url, Some(&tag)).unwrap()
+    );
+    assert!(
+        cache
+            .cache_path_for_registry_url("https://github.com/o/r/tree/main", Some(&branch))
+            .is_err()
+    );
+}
+
+#[test]
 fn registry_urls_git_could_misread_or_that_carry_a_password_are_rejected() {
     let root = tempfile::tempdir().unwrap();
     let cache = GitCacheManager::from_cache_dir(root.path());
@@ -66,7 +109,7 @@ fn registry_urls_git_could_misread_or_that_carry_a_password_are_rejected() {
         "",
     ] {
         assert!(
-            cache.cache_path_for_registry_url(url).is_err(),
+            cache.cache_path_for_registry_url(url, None).is_err(),
             "{url} should be rejected"
         );
     }
@@ -76,7 +119,10 @@ fn registry_urls_git_could_misread_or_that_carry_a_password_are_rejected() {
         "ssh://git:secret-token@gitlab.internal/group/project",
         "file://user:secret-token@localhost/srv/plugins",
     ] {
-        let message = format!("{:#}", cache.cache_path_for_registry_url(url).unwrap_err());
+        let message = format!(
+            "{:#}",
+            cache.cache_path_for_registry_url(url, None).unwrap_err()
+        );
         assert!(message.contains("password"), "{message}");
         assert!(!message.contains("secret-token"), "{message}");
     }
@@ -85,7 +131,10 @@ fn registry_urls_git_could_misread_or_that_carry_a_password_are_rejected() {
         "https://gitlab.internal/group/project.git?private_token=secret-token",
         "ftp://secret-token@gitlab.internal/group/project",
     ] {
-        let message = format!("{:#}", cache.cache_path_for_registry_url(url).unwrap_err());
+        let message = format!(
+            "{:#}",
+            cache.cache_path_for_registry_url(url, None).unwrap_err()
+        );
         assert!(!message.contains("secret-token"), "{message}");
     }
 }
@@ -97,7 +146,7 @@ async fn fetch_clones_the_default_branch_without_its_git_directory() {
     let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
 
     let entry = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
         .await
         .unwrap();
 
@@ -112,13 +161,13 @@ async fn check_picks_up_a_new_commit() {
     let remote = Remote::new(root.path(), "first");
     let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
     cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
         .await
         .unwrap();
 
     remote.commit("second");
     let entry = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Check)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Check)
         .await
         .unwrap();
 
@@ -132,13 +181,16 @@ async fn an_unchanged_commit_keeps_the_entry() {
     let remote = Remote::new(root.path(), "first");
     let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
     let entry = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
         .await
         .unwrap();
     std::fs::write(entry.join("marker"), "kept").unwrap();
 
     for update in [UpdateLevel::Check, UpdateLevel::Fetch] {
-        cache.fetch_registry_url(&remote.url, update).await.unwrap();
+        cache
+            .fetch_registry_url(&remote.url, None, update)
+            .await
+            .unwrap();
     }
 
     assert_eq!(
@@ -148,12 +200,133 @@ async fn an_unchanged_commit_keeps_the_entry() {
 }
 
 #[tokio::test]
+async fn a_registry_reads_the_branch_or_tag_it_names() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Remote::new(root.path(), "first");
+    let first = remote.head();
+    remote.git(&["branch", "stable"]);
+    remote.git(&["tag", "--annotate", "v1.0", "--message", "v1.0"]);
+    remote.commit("second");
+    let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+
+    let stable = GitRef::Branch("stable".to_string());
+    let v1 = GitRef::Tag("v1.0".to_string());
+    for (git_ref, content) in [
+        (Some(&stable), "first"),
+        (Some(&v1), "first"),
+        (None, "second"),
+    ] {
+        let entry = cache
+            .fetch_registry_url(&remote.url, git_ref, UpdateLevel::Fetch)
+            .await
+            .unwrap();
+        assert_eq!(skill(&entry), content, "{git_ref:?}");
+        if git_ref.is_some() {
+            assert_eq!(meta(&entry).commit_sha, first, "{git_ref:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_tag_is_read_even_where_a_branch_has_its_name() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Remote::new(root.path(), "tagged");
+    let tagged = remote.head();
+    remote.git(&["tag", "--annotate", "stable", "--message", "stable"]);
+    remote.commit("branch");
+    remote.git(&["branch", "stable"]);
+    remote.git(&["branch", "refs/heads/stable"]);
+    let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+    let tag = GitRef::Tag("stable".to_string());
+
+    let entry = cache
+        .fetch_registry_url(&remote.url, Some(&tag), UpdateLevel::Fetch)
+        .await
+        .unwrap();
+    std::fs::write(entry.join("marker"), "kept").unwrap();
+    cache
+        .fetch_registry_url(&remote.url, Some(&tag), UpdateLevel::Check)
+        .await
+        .unwrap();
+
+    assert_eq!(skill(&entry), "tagged");
+    assert_eq!(meta(&entry).commit_sha, tagged);
+    assert_eq!(
+        std::fs::read_to_string(entry.join("marker")).unwrap(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn check_follows_a_pinned_branch_and_keeps_a_pinned_tag() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Remote::new(root.path(), "first");
+    remote.git(&["branch", "stable"]);
+    remote.git(&["tag", "--annotate", "v1.0", "--message", "v1.0"]);
+    let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+    let stable = GitRef::Branch("stable".to_string());
+    let v1 = GitRef::Tag("v1.0".to_string());
+    for git_ref in [&stable, &v1] {
+        cache
+            .fetch_registry_url(&remote.url, Some(git_ref), UpdateLevel::Fetch)
+            .await
+            .unwrap();
+    }
+    let tag_entry = cache
+        .cache_path_for_registry_url(&remote.url, Some(&v1))
+        .unwrap();
+    std::fs::write(tag_entry.join("marker"), "kept").unwrap();
+
+    remote.git(&["checkout", "--quiet", "stable"]);
+    remote.commit("on stable");
+    remote.git(&["checkout", "--quiet", "main"]);
+    remote.commit("on main");
+
+    let branch_entry = cache
+        .fetch_registry_url(&remote.url, Some(&stable), UpdateLevel::Check)
+        .await
+        .unwrap();
+    assert_eq!(skill(&branch_entry), "on stable");
+    cache
+        .fetch_registry_url(&remote.url, Some(&v1), UpdateLevel::Check)
+        .await
+        .unwrap();
+    assert_eq!(skill(&tag_entry), "first");
+    assert_eq!(
+        std::fs::read_to_string(tag_entry.join("marker")).unwrap(),
+        "kept"
+    );
+}
+
+#[tokio::test]
+async fn a_ref_the_repository_lacks_is_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let remote = Remote::new(root.path(), "first");
+    remote.git(&["branch", "feature/stable"]);
+    let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+
+    let error = cache
+        .fetch_registry_url(
+            &remote.url,
+            Some(&GitRef::Branch("stable".to_string())),
+            UpdateLevel::Check,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("branch `stable`"),
+        "{error:#}"
+    );
+}
+
+#[tokio::test]
 async fn none_serves_the_cached_entry_without_asking_the_remote() {
     let root = tempfile::tempdir().unwrap();
     let remote = Remote::new(root.path(), "first");
     let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
     let entry = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
         .await
         .unwrap();
     let mut stale = meta(&entry);
@@ -166,7 +339,7 @@ async fn none_serves_the_cached_entry_without_asking_the_remote() {
 
     std::fs::remove_dir_all(&remote.dir).unwrap();
     let served = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::None)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::None)
         .await
         .unwrap();
 
@@ -181,13 +354,13 @@ async fn none_does_not_fetch_a_missing_entry() {
 
     assert!(
         cache
-            .fetch_registry_url(&remote.url, UpdateLevel::None)
+            .fetch_registry_url(&remote.url, None, UpdateLevel::None)
             .await
             .is_err()
     );
     assert!(
         !cache
-            .cache_path_for_registry_url(&remote.url)
+            .cache_path_for_registry_url(&remote.url, None)
             .unwrap()
             .exists()
     );
@@ -199,7 +372,7 @@ async fn a_failed_update_leaves_the_cached_entry_in_place() {
     let remote = Remote::new(root.path(), "first");
     let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
     let entry = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
         .await
         .unwrap();
 
@@ -207,13 +380,13 @@ async fn a_failed_update_leaves_the_cached_entry_in_place() {
 
     assert!(
         cache
-            .fetch_registry_url(&remote.url, UpdateLevel::Check)
+            .fetch_registry_url(&remote.url, None, UpdateLevel::Check)
             .await
             .is_err()
     );
     assert!(
         cache
-            .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+            .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
             .await
             .is_err()
     );
@@ -230,7 +403,7 @@ fn automatic_refresh_runs_no_git_under_none_and_cancels_a_hung_clone_cleanly() {
         let root = PathBuf::from(root);
         let cache = GitCacheManager::from_cache_dir(&root.join("cache"));
         let url = "https://gitlab.example.com/team/plugins.git";
-        let entry = cache.cache_path_for_registry_url(url).unwrap();
+        let entry = cache.cache_path_for_registry_url(url, None).unwrap();
         std::fs::create_dir_all(&entry).unwrap();
         std::fs::write(
             entry.join(CACHE_META_FILENAME),
@@ -243,13 +416,13 @@ fn automatic_refresh_runs_no_git_under_none_and_cancels_a_hung_clone_cleanly() {
             .unwrap();
         runtime.block_on(async {
             cache
-                .fetch_registry_url(url, UpdateLevel::None)
+                .fetch_registry_url(url, None, UpdateLevel::None)
                 .await
                 .unwrap();
             assert!(!root.join("git-called").exists(), "git ran under None");
             let cancelled = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
-                cache.fetch_registry_url(url, UpdateLevel::Check),
+                cache.fetch_registry_url(url, None, UpdateLevel::Check),
             )
             .await;
             assert!(cancelled.is_err(), "the clone should still be hanging");
@@ -324,7 +497,7 @@ fn registry_git_ignores_the_repository_it_is_started_in() {
             .build()
             .unwrap();
         let entry = runtime
-            .block_on(cache.fetch_registry_url(&url.to_string_lossy(), UpdateLevel::Check))
+            .block_on(cache.fetch_registry_url(&url.to_string_lossy(), None, UpdateLevel::Check))
             .unwrap();
         assert_eq!(skill(&entry), "first");
         return;
@@ -367,7 +540,7 @@ async fn a_repository_cannot_supply_the_cache_metadata_file() {
     let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
 
     let entry = cache
-        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .fetch_registry_url(&remote.url, None, UpdateLevel::Fetch)
         .await
         .unwrap();
 
