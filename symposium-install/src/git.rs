@@ -15,8 +15,11 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 const UNATTENDED_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-const REPOSITORY_ENV: [&str; 12] = [
+const REPOSITORY_ENV: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -878,6 +881,7 @@ mod tests {
             ("GCM_INTERACTIVE", Some("never")),
             ("GIT_DIR", None),
             ("GIT_WORK_TREE", None),
+            ("GIT_CONFIG_PARAMETERS", None),
         ] {
             assert_eq!(
                 automatic.get(name),

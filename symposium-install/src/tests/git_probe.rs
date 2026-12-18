@@ -93,11 +93,21 @@ fn the_probe_ignores_the_repository_it_is_started_in() {
     std::fs::create_dir_all(&elsewhere).unwrap();
 
     let git_dir = project.join(".git").to_string_lossy().into_owned();
+    let parameters = format!("'{rewrite}'='{url}'");
     let linked = root.path().join("linked-cache");
     let linked_cache = linked.to_string_lossy().into_owned();
     let mut cases: Vec<(&Path, Vec<(&str, &str)>)> = vec![
         (&project, vec![]),
         (&elsewhere, vec![("GIT_DIR", &git_dir)]),
+        (
+            &elsewhere,
+            vec![
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", &rewrite),
+                ("GIT_CONFIG_VALUE_0", &url),
+            ],
+        ),
+        (&elsewhere, vec![("GIT_CONFIG_PARAMETERS", &parameters)]),
     ];
     #[cfg(unix)]
     {
