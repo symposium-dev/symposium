@@ -138,7 +138,7 @@ Hooks, MCP servers, and subcommands are declared in a manifest. In a crate, that
 
 ### 3.1 Hooks
 
-A hook runs a binary or script when an agent event fires. Its `command` names an `[[installations]]` entry (or declares one inline); the usual source is a binary crate published on crates.io, which Symposium installs the first time the hook runs.
+A hook runs a binary or script when an agent event fires. Its `command` names an `[[installations]]` entry (or declares one inline); the usual source is a binary crate published on crates.io, which `symposium use` and `symposium sync` install (a hook event that finds it missing tries once, within the hook time limit).
 
 ```toml
 # Symposium.toml in your crate

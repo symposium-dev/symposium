@@ -304,6 +304,7 @@ pub async fn run(
                 discovery::prompt_for_consent(sym, &deps, out).await?;
             }
             sync::sync(sym, &deps, update).await?;
+            hook::install_hook_sources(sym, &deps, update).await;
             if !interactive {
                 discovery::report_pending_candidates(sym, &deps).await;
             }
