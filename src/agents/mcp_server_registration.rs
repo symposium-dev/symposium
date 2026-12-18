@@ -259,7 +259,7 @@ fn unregister_json_mcp_servers(
     out: &Output,
 ) -> Result<()> {
     let display = display_path(config_path);
-    if !config_path.exists() {
+    if !config_path.try_exists()? {
         return Ok(());
     }
 
@@ -444,7 +444,7 @@ pub(super) fn unregister_codex_mcp_servers(
     out: &Output,
 ) -> Result<()> {
     let display = display_path(config_path);
-    if !config_path.exists() {
+    if !config_path.try_exists()? {
         return Ok(());
     }
 
@@ -715,7 +715,7 @@ pub(super) fn unregister_goose_mcp_servers(
     out: &Output,
 ) -> Result<()> {
     let display = display_path(config_path);
-    if !config_path.exists() {
+    if !config_path.try_exists()? {
         return Ok(());
     }
 
