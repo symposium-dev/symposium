@@ -416,11 +416,7 @@ impl GitCacheManager {
         })?;
         let git = |interactive| git_command(interactive, &workdir);
         if matches!(update, UpdateLevel::Check) {
-            let mut probe = git(false)?;
-            probe.args(["ls-remote", "--"]).arg(url).arg("HEAD");
-            let output = run_git(probe, "ls-remote", Some(PROBE_TIMEOUT)).await?;
-            let head = crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
-                .context("git ls-remote reported no HEAD")?;
+            let head = ls_remote_head(git(false)?, url, Some(PROBE_TIMEOUT)).await?;
             if cached_commit.as_deref() == Some(head.as_str()) {
                 return Ok(entry);
             }
@@ -694,6 +690,31 @@ fn git_command(interactive: bool, workdir: &Path) -> Result<std::process::Comman
         detach_from_terminal(&mut command);
     }
     Ok(command)
+}
+
+/// The commit `HEAD` names in the repository at `url`, asked with the user's
+/// own `git` as a registry outside GitHub is checked: without prompting and
+/// within a few seconds.
+pub(crate) async fn remote_head(ctx: &InstallContext, url: &str) -> Result<String> {
+    std::fs::create_dir_all(ctx.cache_dir())?;
+    let workdir = dunce::canonicalize(ctx.cache_dir()).with_context(|| {
+        format!(
+            "failed to resolve cache directory {}",
+            ctx.cache_dir().display()
+        )
+    })?;
+    ls_remote_head(git_command(false, &workdir)?, url, Some(PROBE_TIMEOUT)).await
+}
+
+async fn ls_remote_head(
+    mut git: std::process::Command,
+    url: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<String> {
+    git.args(["ls-remote", "--"]).arg(url).arg("HEAD");
+    let output = run_git(git, "ls-remote", limit).await?;
+    crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
+        .context("git ls-remote reported no HEAD")
 }
 
 fn clone_limit(update: UpdateLevel, interactive: bool) -> Option<std::time::Duration> {
