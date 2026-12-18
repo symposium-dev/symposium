@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/symposium-dev/symposium/compare/symposium-v0.7.0...symposium-v0.8.0) - 2026-12-18
+
+### Added
+
+- *(sync)* name dependency plugins awaiting consent when sync cannot ask
+- add telemetry hook recording facade
+- stage complete telemetry recording changes
+- add lock-bound telemetry maintenance
+- persist telemetry maintenance scheduling
+- persist telemetry recordings before publication
+
+### Fixed
+
+- *(cli)* warn when plugin sync names no git source
+- *(cli)* keep why plugin try did not check an agent under -q
+- *(cli)* keep a group naming a skill file from hiding that skill's error in plugin validate
+- *(cli)* keep warnings, plugin sync and plugin try results under -q and --json
+- *(cli)* list a broken skill once in plugin validate when two groups reach it
+- list crate skills once and report source.git groups in plugin validate
+- render plugin install lines like skill install lines
+- say once that a remote package manager is unavailable
+- report failed fetches from plugin sync and exit non-zero
+- make -q silence report progress output
+- *(pm-cargo)* do not cache dependencies resolved before a Cargo.lock edit
+- *(cargo)* refresh cached dependencies when a manifest changes
+- *(testlib)* keep ACP session settings in the agent process
+- *(predicate)* honor zero-time watches in both cache layers
+- *(hooks)* keep a reload notice until the agent receives it
+- *(hooks)* tell Copilot to reload skills a hook sync copies
+- *(use)* let use --remove undo a consent prompt answer
+- *(hooks)* tell Codex how to load skills a mid-session sync copies
+- *(git)* keep distinct source identities in separate cache entries
+- *(install)* preserve cached versions until their replacement succeeds
+
+### Other
+
+- *(cli)* separate what -q keeps from where it prints
+- Merge pull request #549 from fnzko/cargo-cache-mtime-race
+- Merge pull request #546 from fnzko/sync-consent-admission
+- Merge pull request #539 from gmemuriuki/fix/530-predicate-zero-ttl
+- *(discovery)* answer the consent prompt of an explicit sync in a terminal
+- *(subcommands)* show an agent running a helper a used package ships
+- *(subcommands)* run a helper a used package ships from a new session
+- ask agents to keep llms.txt current
+- fix stale statements in llms.txt and the reference
+- Merge pull request #528 from gmemuriuki/test/acp-session-environment-leak
+- *(predicate)* reproduce reuse after a zero-time watch
+- Merge pull request #534 from fnzko/codex-midsession-skill-notice
+- *(hooks)* describe pending reload notices and when Codex is told
+- make empty metric snapshots loader-owned
+- consolidate telemetry replacement temporaries
+- prepare private telemetry state before writes
+- isolate telemetry recording writes
+- *(eval)* recognize native skill installs and owned bundles
+- *(eval)* bind skill loads to trusted delivery identities
+- *(config)* isolate log-directory environment in a subprocess
+- *(install)* create the binary in the Git timeout fixture
+- *(eval)* preflight and run one evaluation batch
+- *(eval)* give srt a short runtime directory
+- *(eval)* retain trial results safely
+
 ## [0.7.0](https://github.com/symposium-dev/symposium/compare/symposium-v0.6.0...symposium-v0.7.0) - 2026-11-18
 
 ### Added
