@@ -413,6 +413,27 @@ fn a_refresh_waits_until_no_other_process_reads_the_entry() {
     assert_eq!(skill(&replaced), "second");
 }
 
+#[tokio::test]
+async fn a_refresh_removes_only_staging_no_live_refresh_holds() {
+    let root = tempfile::tempdir().unwrap();
+    let cache_dir = root.path().join("cache");
+    let abandoned = cache_dir.join(".tmpabandoned");
+    std::fs::create_dir_all(&abandoned).unwrap();
+    std::fs::write(abandoned.join(".lock"), "").unwrap();
+    let live = cache_dir.join(".tmplive");
+    std::fs::create_dir_all(&live).unwrap();
+    let held = std::fs::File::create(live.join(".lock")).unwrap();
+    held.lock().unwrap();
+    let remote = Remote::new(root.path(), "first");
+
+    GitCacheManager::from_cache_dir(&cache_dir)
+        .fetch_registry_url(&remote.url, UpdateLevel::Fetch)
+        .await
+        .unwrap();
+
+    assert_eq!(staging_dirs(&cache_dir), vec![live]);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_repository_cannot_supply_the_cache_metadata_file() {
@@ -519,4 +540,17 @@ fn wait_for(path: &Path) {
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+}
+
+fn staging_dirs(cache: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(cache)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".tmp")
+        })
+        .collect()
 }

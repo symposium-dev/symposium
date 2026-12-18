@@ -16,6 +16,8 @@ const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 const UNATTENDED_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 const READER_WAIT_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 const READER_WAIT_FETCH: std::time::Duration = std::time::Duration::from_secs(30);
+const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+const STAGING_LOCK: &str = ".lock";
 
 /// The shared lock this process holds on each cache entry it has read, kept
 /// until it exits: an entry is replaced only under the exclusive lock, so no
@@ -609,7 +611,8 @@ impl GitCacheManager {
     }
 
     /// A directory to fetch into, beside the entries so that it can be renamed
-    /// into place.
+    /// into place, after removing what interrupted refreshes left: their lock
+    /// was released when they died.
     fn staging(&self) -> Result<Staging> {
         std::fs::create_dir_all(&self.cache_dir).with_context(|| {
             format!(
@@ -617,13 +620,51 @@ impl GitCacheManager {
                 self.cache_dir.display()
             )
         })?;
+        self.remove_abandoned_staging();
         let dir = tempfile::tempdir_in(&self.cache_dir).with_context(|| {
             format!(
                 "failed to create a staging directory in {}",
                 self.cache_dir.display()
             )
         })?;
-        Ok(Staging { dir })
+        let alive = std::fs::File::create(dir.path().join(STAGING_LOCK))?;
+        alive.lock()?;
+        Ok(Staging { _alive: alive, dir })
+    }
+
+    fn remove_abandoned_staging(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(".tmp") {
+                continue;
+            }
+            let path = entry.path();
+            let old = || {
+                entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age > ABANDONED_AFTER)
+            };
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if old() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            let abandoned = match std::fs::File::open(path.join(STAGING_LOCK)) {
+                Ok(lock) => lock.try_lock().is_ok(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => old(),
+                Err(_) => false,
+            };
+            if abandoned {
+                tracing::debug!(path = %path.display(), "removing an interrupted refresh");
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
     }
 
     /// Put `content` in place of `entry` with two renames, once no other
@@ -725,8 +766,11 @@ fn keep_in_use(fetched: Result<PathBuf>) -> Result<PathBuf> {
     })
 }
 
-/// A directory a refresh fetches into.
+/// A directory a refresh fetches into. Its lock is held until it is dropped,
+/// or until the process dies, which is how a later refresh tells one in
+/// progress from one that was interrupted.
 struct Staging {
+    _alive: std::fs::File,
     dir: tempfile::TempDir,
 }
 
