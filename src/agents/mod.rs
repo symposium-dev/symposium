@@ -1114,8 +1114,9 @@ fn event_to_cli_arg(event: &str) -> &str {
 }
 
 fn load_json_or_empty(path: &Path) -> Result<serde_json::Value> {
-    if path.exists() {
-        let contents = fs::read_to_string(path)?;
+    let read_context = || format!("read {}", display_path(path));
+    if path.try_exists().with_context(read_context)? {
+        let contents = fs::read_to_string(path).with_context(read_context)?;
         if contents.trim().is_empty() {
             return Ok(json!({}));
         }

@@ -923,6 +923,84 @@ async fn sync_warns_when_the_previous_scopes_hooks_cannot_be_removed() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn sync_warns_when_the_previous_scopes_hook_file_cannot_be_reached() {
+    use std::os::unix::fs::PermissionsExt;
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugins0", "workspace0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex", "--hook-scope", "project"])
+                .await?;
+            ctx.symposium(&["sync"]).await?;
+            ctx.symposium(&["init", "--hook-scope", "global"]).await?;
+            let codex_dir = ctx.workspace_root.as_ref().unwrap().join(".codex");
+            let project_hooks = codex_dir.join("hooks.json");
+            let set_mode =
+                |mode| std::fs::set_permissions(&codex_dir, std::fs::Permissions::from_mode(mode));
+
+            set_mode(0o600)?;
+            if project_hooks.try_exists().is_ok() {
+                set_mode(0o755)?;
+                return Ok(());
+            }
+            let events = ctx.sync_with_report(tracing::Level::INFO).await;
+            set_mode(0o755)?;
+
+            let events = events?;
+            assert!(
+                events.iter().any(|e| e
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.contains("failed to remove hooks for codex")
+                        && m.contains(".codex/hooks.json"))),
+                "{events:?}"
+            );
+            assert_eq!(
+                files_with_symposium_hooks(&ctx),
+                ["home/.codex/hooks.json", "workspace/.codex/hooks.json"]
+            );
+
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(files_with_symposium_hooks(&ctx), ["home/.codex/hooks.json"]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn sync_creates_no_hook_files_at_the_other_scope_and_warns_about_none() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugins0", "workspace0"],
+        async |mut ctx| {
+            init_hook_agents(&mut ctx, "global").await?;
+
+            let events = ctx.sync_with_report(tracing::Level::INFO).await?;
+
+            assert!(
+                !events.iter().any(|e| e
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .is_some_and(|m| m.contains("failed to remove hooks"))),
+                "{events:?}"
+            );
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let created: Vec<_> = PROJECT_HOOK_FILES
+                .into_iter()
+                .filter(|label| root.join(label.trim_start_matches("workspace/")).exists())
+                .collect();
+            assert!(created.is_empty(), "{created:?}");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn init_warns_when_the_global_hooks_cannot_be_removed() {
     use std::os::unix::fs::PermissionsExt;
     use symposium::report::{ReportLayer, ReportMode};
