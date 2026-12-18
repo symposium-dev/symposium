@@ -31,6 +31,8 @@ level = "debug"   # or "trace" for maximum detail
 
 Log files are named `symposium-YYYYMMDD-HHMMSS.log`. When debugging an issue, the log file from the relevant invocation is usually the best place to start.
 
+The log file's writer (`WithoutCredentials` in `config.rs`) leaves out the user part of every `http://` and `https://` URL it writes, whatever the level and wherever the line came from (the config dumped at `trace`, a report event, an installer's output), since a configured URL can carry a token there and logs get attached to bug reports. A URL in the log can therefore lack the `user@` it was configured with.
+
 ## What to read next
 
 - [Key repositories](./repositories.md) — the repos that make up Symposium

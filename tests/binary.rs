@@ -141,3 +141,52 @@ fn symposium_init_after_cargo_agents_init_changes_nothing() {
     assert!(second.contains("hooks already registered"), "{second}");
     assert_eq!(after_first, snapshot(home.path()));
 }
+
+#[test]
+fn the_log_leaves_out_credentials_in_configured_urls() {
+    let home = isolated_home();
+    std::fs::write(
+        home.path().join(".symposium/config.toml"),
+        indoc::indoc! {r#"
+            auto-update = "off"
+
+            [logging]
+            level = "trace"
+
+            [defaults]
+            symposium-recommendations = false
+
+            [[registry]]
+            name = "team"
+            git = "https://registry-token@gitlab.example.invalid/team/plugins.git"
+        "#},
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("Cargo.toml"),
+        "[package]\nname = \"project\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(home.path().join("src")).unwrap();
+    std::fs::write(home.path().join("src/lib.rs"), "").unwrap();
+    std::fs::write(
+        home.path().join("Symposium.toml"),
+        "[[skills]]\nsource.git = \"https://jane:skills-token@github.com/example/plugins\"\n",
+    )
+    .unwrap();
+
+    run(home.path(), Binary::Symposium, &["plugin", "list"]);
+    run(home.path(), Binary::Symposium, &["sync"]);
+
+    let mut log = String::new();
+    for entry in std::fs::read_dir(home.path().join(".symposium/logs")).unwrap() {
+        log += &std::fs::read_to_string(entry.unwrap().path()).unwrap();
+    }
+    assert!(
+        log.contains("gitlab.example.invalid/team/plugins.git"),
+        "{log}"
+    );
+    assert!(log.contains("github.com/example/plugins"), "{log}");
+    assert!(!log.contains("registry-token"), "{log}");
+    assert!(!log.contains("skills-token"), "{log}");
+}

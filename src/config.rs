@@ -757,7 +757,7 @@ impl Symposium {
             .ok()
             .map(|file| {
                 tracing_subscriber::fmt::layer()
-                    .with_writer(file)
+                    .with_writer(std::sync::Mutex::new(WithoutCredentials(file)))
                     .with_ansi(false)
                     .with_filter(file_filter)
             });
@@ -919,6 +919,28 @@ impl Symposium {
             }
         }
     }
+}
+
+/// Writes the log without the user part of any `http(s)://` URL: a configured
+/// URL can carry a token there, and logs get attached to bug reports.
+struct WithoutCredentials<W>(W);
+
+impl<W: std::io::Write> std::io::Write for WithoutCredentials<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let text = String::from_utf8_lossy(buf);
+        self.0.write_all(without_credentials(&text).as_bytes())?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+fn without_credentials(text: &str) -> std::borrow::Cow<'_, str> {
+    static USER_PART: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)(https?://)[^\s/?#"]*@"#).unwrap());
+    USER_PART.replace_all(text, "$1")
 }
 
 /// Resolve logs dir from environment.
@@ -1410,6 +1432,47 @@ mod tests {
                 .is_used_in(&pms, &plugin("my-plugin"), tmp.path())
                 .await
         );
+    }
+
+    #[test]
+    fn the_log_leaves_out_the_user_part_of_http_urls() {
+        for (line, logged) in [
+            (
+                "url=https://SECRET@gitlab.example.com/team/plugins.git ok",
+                "url=https://gitlab.example.com/team/plugins.git ok",
+            ),
+            (
+                r#"git: Some("https://jane:SECRET@github.com/example/plugins")"#,
+                r#"git: Some("https://github.com/example/plugins")"#,
+            ),
+            (
+                r#"{"source":"git+HTTP://oauth2:SECRET@host:8443"}"#,
+                r#"{"source":"git+HTTP://host:8443"}"#,
+            ),
+            (
+                "https://first:SECRET@a/x and https://SECRET@b",
+                "https://a/x and https://b",
+            ),
+            (
+                r#"git: Some("https://CORP\\jane@tfs.example.com/x")"#,
+                r#"git: Some("https://tfs.example.com/x")"#,
+            ),
+            (
+                "could not read Password for 'https://O'SECRET@github.com': no prompt",
+                "could not read Password for 'https://github.com': no prompt",
+            ),
+        ] {
+            assert_eq!(without_credentials(line), logged);
+        }
+
+        for line in [
+            "ssh://git@gitlab.example.com/team/plugins.git",
+            "git@gitlab.example.com:team/plugins.git",
+            "https://example.com/path/a@b",
+            "https://example.com reported by jane@example.com",
+        ] {
+            assert_eq!(without_credentials(line), line);
+        }
     }
 
     #[test]
