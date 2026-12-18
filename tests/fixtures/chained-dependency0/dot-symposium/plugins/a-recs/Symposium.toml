@@ -1,0 +1,5 @@
+name = "a-recs"
+depends-on = ["crate-a"]
+
+[[plugins]]
+source.cargo = "crate-a"

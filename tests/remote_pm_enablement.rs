@@ -164,7 +164,8 @@ async fn auto_enabled_noncargo_dependencies_install_skills_and_mcp() {
             for entry in ["*", "widget_lib"] {
                 ctx.sym.config.plugins.auto_enable = vec![entry.to_string()];
                 ctx.sym.config.plugins.disable.clear();
-                let discovered = symposium::discovery::discover(&ctx.sym, &ws, &[]).await;
+                let discovered =
+                    symposium::discovery::discover(&ctx.sym, &ws, &Default::default()).await;
                 assert_eq!(discovered.auto_enabled.len(), 1, "{discovered:?}");
                 symposium::sync::sync(&ctx.sym, &ws, UpdateLevel::None).await?;
                 assert!(skill.is_file(), "{entry}");
@@ -199,7 +200,8 @@ async fn consent_preserves_distinct_noncargo_names_and_survives_reload() {
             let ws = workspace(&root, &content, "ok", "demo")?;
             ctx.sym.config.plugins.auto_enable = vec!["widget-lib".to_string()];
             ctx.sym.config.plugins.disable = vec!["widget-lib".to_string()];
-            let discovery = symposium::discovery::discover(&ctx.sym, &ws, &[]).await;
+            let discovery =
+                symposium::discovery::discover(&ctx.sym, &ws, &Default::default()).await;
             assert_eq!(discovery.candidates.len(), 1);
             let id = discovery.candidates[0].id.clone();
             assert_eq!(id, PackageId::new("demo", "widget_lib", "1.0.0"));
@@ -216,7 +218,7 @@ async fn consent_preserves_distinct_noncargo_names_and_survives_reload() {
                 ["widget-lib", "widget_lib"]
             );
             assert!(
-                symposium::discovery::discover(&saved, &ws, &[])
+                symposium::discovery::discover(&saved, &ws, &Default::default())
                     .await
                     .candidates
                     .is_empty()
@@ -234,7 +236,7 @@ async fn consent_preserves_distinct_noncargo_names_and_survives_reload() {
             .await?;
             let saved = Symposium::from_dir(ctx.sym.config_dir());
             assert_eq!(saved.config.plugins.disable, ["widget-lib", "widget_lib"]);
-            let discovery = symposium::discovery::discover(&saved, &ws, &[]).await;
+            let discovery = symposium::discovery::discover(&saved, &ws, &Default::default()).await;
             assert_eq!(discovery.declined.len(), 1);
             assert!(discovery.candidates.is_empty());
             symposium::sync::sync(&saved, &ws, UpdateLevel::None).await?;

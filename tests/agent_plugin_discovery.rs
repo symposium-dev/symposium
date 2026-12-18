@@ -25,7 +25,7 @@ async fn an_mcp_only_dependency_package_is_offered_for_consent() {
             assert!(loaded[0].manifest.skills.is_empty());
 
             let registry = symposium::plugins::load_registry(&ctx.sym).await;
-            let discovery = symposium::discovery::discover(&ctx.sym, &ws, &registry.plugins).await;
+            let discovery = symposium::discovery::discover(&ctx.sym, &ws, &registry).await;
             assert!(
                 discovery
                     .candidates
