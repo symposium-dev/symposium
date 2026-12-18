@@ -716,6 +716,33 @@ async fn sync_installs_skills_from_a_registry_on_any_git_host() {
 }
 
 #[tokio::test]
+async fn sync_installs_the_skills_of_the_branch_a_git_registry_names() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["unreadable-registry0", "workspace-empty0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            let ext = ctx.tempdir.join("ext");
+            let url = commit_as_git_repository(&ext);
+            git_in(&ext, &["branch", "stable"]);
+            git_in(&ext, &["rm", "--quiet", "-r", "house-style"]);
+            git_in(&ext, &["commit", "--quiet", "-m", "drop house-style"]);
+            point_registry_at(&mut ctx, &format!("git = \"{url}\"\nbranch = \"stable\""))?;
+
+            let outcome = symposium::plugins::sync_registries(&ctx.sym, Some("ext")).await;
+            assert!(outcome.failed.is_empty(), "{:?}", outcome.failed);
+            ctx.symposium(&["sync"]).await?;
+
+            let skills = ctx.workspace_root.as_ref().unwrap().join(".agents/skills");
+            assert!(!find_installed_skills(&skills, "house-style").is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn a_registry_url_with_a_password_is_reported_and_keeps_its_skills() {
     with_fixture(
         TestMode::SimulationOnly,
@@ -784,7 +811,7 @@ async fn plugin_sync_fails_on_a_registry_it_cannot_fetch_and_still_fetches_the_o
                 &ctx.sym.install_context(),
                 symposium::config::REGISTRY_CACHE_SUBDIR,
             )
-            .cache_path_for_registry_url(&url)?;
+            .cache_path_for_registry_url(&url, None)?;
             assert!(fetched.join("house-style/SKILL.md").is_file());
             Ok(())
         },
@@ -813,38 +840,12 @@ fn point_registry_at(ctx: &mut symposium_testlib::TestContext, source: &str) -> 
 }
 
 fn commit_as_git_repository(dir: &Path) -> String {
-    let empty_config = dir.with_extension("gitconfig");
-    std::fs::write(&empty_config, "").unwrap();
     for args in [
         &["init", "--quiet"][..],
         &["add", "."],
         &["commit", "--quiet", "-m", "plugins"],
     ] {
-        let mut command = std::process::Command::new("git");
-        for name in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_COMMON_DIR",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        ] {
-            command.env_remove(name);
-        }
-        let output = command
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", &empty_config)
-            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
-            .args(["-c", "commit.gpgsign=false", "-C"])
-            .arg(dir)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        git_in(dir, args);
     }
     let path = dir.to_string_lossy().replace('\\', "/");
     if path.starts_with('/') {
@@ -852,6 +853,36 @@ fn commit_as_git_repository(dir: &Path) -> String {
     } else {
         format!("file:///{path}")
     }
+}
+
+fn git_in(dir: &Path, args: &[&str]) {
+    let empty_config = dir.with_extension("gitconfig");
+    std::fs::write(&empty_config, "").unwrap();
+    let mut command = std::process::Command::new("git");
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        command.env_remove(name);
+    }
+    let output = command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &empty_config)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-C"])
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[tokio::test]

@@ -491,6 +491,14 @@ pub struct RegistryConfig {
     #[serde(default)]
     pub git: Option<String>,
 
+    /// Branch of `git` to read instead of its default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+
+    /// Tag of `git` to read instead of its default branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+
     /// Local directory path (relative to config dir, or absolute).
     #[serde(default)]
     pub path: Option<String>,
@@ -846,6 +854,8 @@ impl Symposium {
             configs.push(RegistryConfig {
                 name: "symposium-recommendations".to_string(),
                 git: Some(BUILTIN_RECOMMENDATIONS_URL.to_string()),
+                branch: None,
+                tag: None,
                 path: None,
                 auto_update: true,
             });
@@ -857,6 +867,8 @@ impl Symposium {
             configs.push(RegistryConfig {
                 name: "user-plugins".to_string(),
                 git: None,
+                branch: None,
+                tag: None,
                 path: Some("plugins".to_string()),
                 auto_update: true,
             });
@@ -874,7 +886,12 @@ impl Symposium {
     fn registry_instance(&self, cfg: RegistryConfig) -> Option<crate::pm::PmInstance> {
         let name = cfg.name.clone();
         let (pm, source): (Box<dyn crate::pm::PackageManager>, _) = if let Some(url) = &cfg.git {
-            let git = crate::pm::GitPm::new(name.clone(), url.clone(), self.install_context());
+            let git_ref = symposium_install::git::GitRef::from_fields(
+                cfg.branch.as_deref(),
+                cfg.tag.as_deref(),
+            );
+            let git =
+                crate::pm::GitPm::new(name.clone(), url.clone(), git_ref, self.install_context());
             let source = git.source();
             (Box::new(git), source)
         } else if let Some(path) = &cfg.path {

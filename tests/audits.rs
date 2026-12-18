@@ -545,6 +545,8 @@ fn add_unreadable_registry(ctx: &mut TestContext) {
     ctx.sym.config.registries.push(RegistryConfig {
         name: "broken".into(),
         git: None,
+        branch: None,
+        tag: None,
         path: Some(dir.display().to_string()),
         auto_update: true,
     });
