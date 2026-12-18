@@ -87,6 +87,8 @@ Each `[[agent]]` entry identifies an agent you use. You can configure multiple a
 |-----|------|---------|-------------|
 | `level` | string | `"info"` | Minimum log level. One of: `trace`, `debug`, `info`, `warn`, `error`. |
 
+At every level, the log leaves out the user part (`user@` or `user:password@`) of `http://` and `https://` URLs, which is where a configured URL carries a token.
+
 ## `[telemetry]`
 
 Opt-in, per-user usage telemetry. Off by default. When enabled, Symposium
