@@ -296,6 +296,7 @@ pub async fn run(
         }
 
         Commands::Sync => {
+            sym.ensure_config_usable()?;
             let deps = sym.workspace(cwd);
             // The hook-triggered auto-sync calls `sync::sync` directly and
             // never reaches here.

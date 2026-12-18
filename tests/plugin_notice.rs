@@ -176,8 +176,12 @@ async fn a_plugin_a_mid_session_sync_installs_comes_with_how_to_load_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_skill_a_mid_session_sync_copies_for_codex_comes_with_how_to_load_it() {
-    for agents in [&["codex"][..], &["copilot", "codex"]] {
+async fn skills_copied_mid_session_come_with_agent_specific_reload_instructions() {
+    for (agents, recipient, instruction) in [
+        (&["codex"][..], HookAgent::Codex, "new session"),
+        (&["copilot", "codex"], HookAgent::Codex, "new session"),
+        (&["pi"], HookAgent::Pi, "/reload"),
+    ] {
         with_fixture(
             TestMode::SimulationOnly,
             &["plugin-notice0"],
@@ -193,33 +197,30 @@ async fn a_skill_a_mid_session_sync_copies_for_codex_comes_with_how_to_load_it()
                 let root = ctx.workspace_root.clone().unwrap();
 
                 add_dependency(&root, "crate-d");
-                let started = respond(&ctx, HookAgent::Codex, HookStep::session_start()).await;
+                let started = respond(&ctx, recipient, HookStep::session_start()).await;
                 assert!(root.join(".agents/skills/d-guidance/SKILL.md").exists());
-                assert!(!started.contains("new session"), "{agents:?}: {started}");
+                assert!(!started.contains(instruction), "{agents:?}: {started}");
 
                 add_dependency(&root, "crate-b");
-                let stdout = respond(&ctx, HookAgent::Codex, tool_call_finished()).await;
+                let stdout = respond(&ctx, recipient, tool_call_finished()).await;
                 assert!(root.join(".agents/skills/b-guidance/SKILL.md").exists());
                 assert!(
-                    stdout.contains("b-guidance") && stdout.contains("new session"),
+                    stdout.contains("b-guidance") && stdout.contains(instruction),
                     "{agents:?}: {stdout}"
                 );
                 assert!(!stdout.contains("d-guidance"), "{agents:?}: {stdout}");
 
                 add_dependency(&root, "crate-c");
-                let unchanged = respond(&ctx, HookAgent::Codex, tool_call_finished()).await;
-                assert!(
-                    !unchanged.contains("new session"),
-                    "{agents:?}: {unchanged}"
-                );
+                let unchanged = respond(&ctx, recipient, tool_call_finished()).await;
+                assert!(!unchanged.contains(instruction), "{agents:?}: {unchanged}");
 
                 let skill = root.join("crate-b/skills/b-guidance/SKILL.md");
                 let text = std::fs::read_to_string(&skill)?;
                 std::fs::write(&skill, text.replace("like this", "like that"))?;
                 bump_version(&root, "crate-c", "0.2.0");
-                let edited = respond(&ctx, HookAgent::Codex, tool_call_finished()).await;
+                let edited = respond(&ctx, recipient, tool_call_finished()).await;
                 assert!(
-                    edited.contains("b-guidance") && edited.contains("new session"),
+                    edited.contains("b-guidance") && edited.contains(instruction),
                     "{agents:?}: {edited}"
                 );
                 assert!(!edited.contains("d-guidance"), "{agents:?}: {edited}");
