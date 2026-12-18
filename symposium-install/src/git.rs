@@ -584,26 +584,7 @@ impl GitCacheManager {
     ) -> Result<()> {
         let tarball = self.client.download_tarball(source).await?;
         let staging = self.staging()?;
-        let extracted = staging.path().join("content");
-        extract_tarball(&tarball, &extracted)?;
-
-        let subpath = source.subpath();
-        let content = if subpath.is_empty() {
-            extracted
-        } else {
-            let normal = Path::new(subpath)
-                .components()
-                .all(|part| matches!(part, std::path::Component::Normal(_)));
-            let sub = extracted.join(subpath);
-            if !normal || !sub.is_dir() {
-                bail!(
-                    "path '{}' not found in repository {}",
-                    subpath,
-                    source.repo_id()
-                );
-            }
-            sub
-        };
+        let content = stage_tarball(&tarball, staging.path(), source)?;
 
         write_meta(
             &content,
@@ -961,6 +942,27 @@ async fn run_git(
     Ok(output)
 }
 
+/// Extract `tarball` under `staging` and copy the part of the repository
+/// `source` names into a directory of its own there, which is returned. The
+/// copy follows links, so a link to elsewhere in the repository still holds
+/// its content once that directory is moved into the cache.
+fn stage_tarball(tarball: &[u8], staging: &Path, source: &GitSource) -> Result<PathBuf> {
+    let extracted = staging.join("extracted");
+    extract_tarball(tarball, &extracted)?;
+    let subpath = source.subpath();
+    let selected = extracted.join(subpath);
+    if !subpath.is_empty() && !selected.is_dir() {
+        bail!(
+            "path '{}' not found in repository {}",
+            subpath,
+            source.repo_id()
+        );
+    }
+    let content = staging.join("content");
+    copy_dir_recursive(&selected, &content)?;
+    Ok(content)
+}
+
 /// Extract a gzip tarball, flattening the single top-level directory.
 fn extract_tarball(tarball_bytes: &[u8], dest: &std::path::Path) -> Result<()> {
     use flate2::read::GzDecoder;
@@ -1090,6 +1092,57 @@ mod tests {
         let workdir = PathBuf::from(format!("/tmp/project{separator}1/cache"));
         assert!(git_command(false, &workdir).is_err());
         assert!(git_command(false, Path::new("/tmp/project/cache")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_subtree_keeps_what_its_links_point_at() {
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut add = |path: &str, kind: tar::EntryType, link: Option<&str>, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            if let Some(link) = link {
+                header.set_link_name(link).unwrap();
+            }
+            archive.append_data(&mut header, path, data).unwrap();
+        };
+        add(
+            "repo-sha/shared/notes.md",
+            tar::EntryType::Regular,
+            None,
+            b"shared",
+        );
+        add(
+            "repo-sha/skills/a/SKILL.md",
+            tar::EntryType::Regular,
+            None,
+            b"skill",
+        );
+        add(
+            "repo-sha/skills/a/notes.md",
+            tar::EntryType::Symlink,
+            Some("../../shared/notes.md"),
+            b"",
+        );
+        let tarball = archive.into_inner().unwrap().finish().unwrap();
+        let source = parse_git_url("https://github.com/o/r/tree/main/skills").unwrap();
+
+        let staging = tempfile::tempdir().unwrap();
+        let content = stage_tarball(&tarball, staging.path(), &source).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let entry = cache.path().join("entry");
+        std::fs::rename(&content, &entry).unwrap();
+        drop(staging);
+
+        assert_eq!(
+            std::fs::read_to_string(entry.join("a/notes.md")).unwrap(),
+            "shared"
+        );
     }
 
     #[test]
