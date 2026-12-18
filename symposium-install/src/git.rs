@@ -682,7 +682,11 @@ fn git_command(interactive: bool, workdir: &Path) -> Result<std::process::Comman
     for name in REPOSITORY_ENV {
         command.env_remove(name);
     }
-    command.env("GIT_LFS_SKIP_SMUDGE", "1");
+    // curl's trace names the user outside the URL, and git's output can reach the log.
+    command
+        .env_remove("GIT_CURL_VERBOSE")
+        .env_remove("GIT_TRACE_CURL")
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
     if !interactive {
         command
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -882,6 +886,8 @@ mod tests {
             ("GIT_DIR", None),
             ("GIT_WORK_TREE", None),
             ("GIT_CONFIG_PARAMETERS", None),
+            ("GIT_CURL_VERBOSE", None),
+            ("GIT_TRACE_CURL", None),
         ] {
             assert_eq!(
                 automatic.get(name),
@@ -892,6 +898,7 @@ mod tests {
 
         let interactive = envs(true);
         assert_eq!(interactive.get("GIT_DIR"), Some(&None));
+        assert_eq!(interactive.get("GIT_TRACE_CURL"), Some(&None));
         assert!(!interactive.contains_key("GIT_TERMINAL_PROMPT"));
         assert!(!interactive.contains_key("SSH_ASKPASS"));
     }
