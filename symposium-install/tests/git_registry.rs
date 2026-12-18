@@ -459,6 +459,7 @@ fn an_interrupted_refresh_stops_git_and_keeps_the_cached_entry() {
                 "an_interrupted_refresh_stops_git_and_keeps_the_cached_entry",
                 "--nocapture",
             ])
+            .stdin(std::process::Stdio::null())
             .env(CHILD_ROOT, root.path())
             .env(
                 "PATH",

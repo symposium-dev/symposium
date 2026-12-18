@@ -51,12 +51,14 @@ pub async fn output(mut command: Command) -> std::io::Result<Output> {
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?);
+    let spawning = crate::interrupt::Critical::start();
     let child = command.spawn()?;
     let mut running = Running {
         tracked: Some(crate::interrupt::Tracked::start(child.id())),
         child,
         exited: false,
     };
+    drop(spawning);
     let status = loop {
         if let Some(status) = running.child.try_wait()? {
             running.exited = true;
