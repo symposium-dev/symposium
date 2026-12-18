@@ -198,7 +198,11 @@ An expectation is the task author's assertion, in `[expected]`. The runner decid
 
 ### Skills installed
 
-`installed` passes when the skill directory holds the skill with Symposium's `.symposium` marker and content matching the plugin in `evals/`. `not_installed` passes when it is absent.
+The evaluator observes the client skill namespace once and reuses that observation for every expected skill. It retains every marked copy that can belong to each skill, whether it matched the trusted plugin source, and whether the candidate namespace was completely observed. Candidate paths are relative to the retained `submission/`. A linked or non-directory path component, unreadable entry, unidentified hashed copy, unrepresentable name, or observation bound becomes a named completeness gap rather than being treated as absence.
+
+`installed` passes when any observed copy matches the plugin source in `evals/`. It fails after a complete observation when the copy differs or no copy exists, and is inconclusive when a gap could have hidden a match or the required source was unavailable. Trusted-source availability is separate from destination completeness: an unreadable or over-limit source cannot make a readable candidate namespace incomplete. The source is prepared once within entry and content bounds, and all candidate comparisons share their own entry and content budgets. Preparation omits the git cache's top-level `.symposium-cache-meta.json`, which production sync treats as bookkeeping rather than skill content; the same file in an installed candidate remains an extra entry. `not_installed` passes only after a complete observation finds no copy; any identified candidate fails it. Positive evidence settles either assertion even when another candidate has a gap. The result retains all observations and gaps, not only those that settled the finding.
+
+Grading reuses that bounded namespace to discover loose copies when deciding which copies are wholly Symposium's; compiled bundle roots have their own bounded enumeration. Its stricter check shares one entry and content budget across both forms. A copy that cannot be verified within the budget is left among the agent's edits rather than trusted or excluded from grading.
 
 ### Skills used
 
@@ -369,7 +373,29 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
   "expectations": {
     "skills": {
       "fixture-store": {
-        "installed": { "verdict": "pass", "evidence": "matching", "evidence_verdict": "pass", "concerns": [] },
+        "installed": {
+          "verdict": "pass",
+          "finding": "matching",
+          "finding_verdict": "pass",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "submission/.claude/skills/fixture-store/skills/fixture-store"
+            }
+          ],
+          "comparison_basis": { "status": "available" },
+          "observations": [
+            {
+              "source": "submission/.claude/skills/fixture-store/skills/fixture-store",
+              "comparison": "matching"
+            }
+          ],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        },
         "used": {
           "verdict": "pass",
           "finding": "loaded",
@@ -441,6 +467,8 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 `session.tool_activity` is the corresponding ordered record of file-mutation and shell-command calls used to cross-check agent-writable evidence. Each observation retains its call and result lines. File paths keep both the reported spelling and a lexical resolution against the call's working directory; shell commands keep a bounded prefix and their original byte length. Completeness is a terminal line or ordered gaps for unavailable or damaged input, a missing session end, an unattributed call, an unreadable command, an opaque or unrecognized tool, or the observation limit. The cross-check rules consume this record without decoding the transcript again, and `result.json` retains it before those rules interpret it.
 
 `hooks` and `sync.hook_trace` are the corresponding observations from the task plugins' record log and Symposium's hook trace. Each readable JSONL line retains its source and line number. Their completeness becomes incomplete, with ordered gaps, when a line or file cannot be read reliably or the structured-entry bound is reached. Hook expectations and `sync.session_start` then name the exact observations, complete scan, or gaps from which their findings were derived. The same parsed plugin record log supplies every hook expectation and the record count used by the transcript cross-check.
+
+Each `installed` or `not_installed` record likewise retains all candidate copies before the assertion interprets them. `comparison_basis.status` says whether comparing against a trusted task source was available, unavailable, or not required; an unavailable basis also records whether no source was provided, it was unreadable, or its entry or content limit was reached. Each observation names its path under retained `submission/` and whether its content matched, differed, or was not compared. Completeness describes only the destination: either the fully scanned skill namespace or ordered gaps for linked, unreadable, unidentified, entry-limit, content-limit, or unrepresentable entries. The finding's `sources` then name the matching or present copies, the complete scan that established absence, or the source or destination gaps that made the result unknown.
 
 `sync.sync_recorded` likewise separates the derived finding from the observations and completeness of the cache scan. Its source paths are relative to the retained trial result. Readable `state.json` files used by the finding are copied under `sync-records/`; gaps name either the attempted path there or that collection's root when no exact entry can be represented.
 
