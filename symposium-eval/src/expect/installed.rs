@@ -76,6 +76,10 @@ impl SkillInstall {
     pub(crate) fn verdict(&self) -> Verdict {
         self.assertion.decide(self.finding)
     }
+
+    pub(crate) fn comparison_basis(&self) -> ComparisonBasis {
+        self.copies.comparison_basis()
+    }
 }
 
 /// Observes the copies relevant to `expected`'s `installed` and `not_installed`

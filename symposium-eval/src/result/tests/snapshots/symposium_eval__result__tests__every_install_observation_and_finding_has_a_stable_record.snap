@@ -1,0 +1,389 @@
+---
+source: symposium-eval/src/result/tests/mod.rs
+expression: result
+---
+{
+  "schema_version": 1,
+  "task": {
+    "name": "formatting",
+    "kind": "regression",
+    "content_hash": "[hash]"
+  },
+  "client": {
+    "name": "claude",
+    "version": "2.1.316"
+  },
+  "model": {
+    "name": "haiku",
+    "settings": {},
+    "reported": "claude-haiku-5-5"
+  },
+  "mode": "with-symposium",
+  "trial": 3,
+  "symposium": {
+    "version": "symposium 1.0.0",
+    "sha256": "[hash]",
+    "revision": null
+  },
+  "os": "linux x86_64",
+  "toolchain": "rustc 1.99.1",
+  "deadlines_secs": {
+    "setup": 120,
+    "agent": 600,
+    "grading": 300
+  },
+  "isolation": {
+    "mode": "enforced",
+    "srt_version": "0.0.81",
+    "config_changes": []
+  },
+  "reached": {
+    "phase": "graded"
+  },
+  "outcome": {
+    "result": "failed",
+    "failure": "expectation"
+  },
+  "session": {
+    "ended": {
+      "status": "completed",
+      "error": null
+    },
+    "elapsed_secs": 1.5,
+    "usage": {
+      "status": "unknown"
+    },
+    "skill_loads": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "attempts": [
+        {
+          "skill": "rust-formatting",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": {
+            "call_line": 4,
+            "result_line": 5
+          }
+        }
+      ]
+    },
+    "client_hooks": {
+      "status": "unsupported"
+    },
+    "tool_activity": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "observations": []
+    }
+  },
+  "code": {
+    "status": "graded",
+    "build": "pass",
+    "cargo_test_lib": "pass",
+    "hidden": {
+      "double": "pass"
+    },
+    "cargo_fmt_check": "pass",
+    "edits_outside_editable": []
+  },
+  "expectations": {
+    "skills": {
+      "absent": {
+        "not_installed": {
+          "verdict": "pass",
+          "finding": "absent",
+          "finding_verdict": "pass",
+          "sources": [
+            {
+              "kind": "complete_scan",
+              "source": "submission/.claude/skills"
+            }
+          ],
+          "comparison_basis": {
+            "status": "not_required"
+          },
+          "observations": [],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "differing": {
+        "installed": {
+          "verdict": "fail",
+          "finding": "differing",
+          "finding_verdict": "fail",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "submission/.claude/skills/differing"
+            }
+          ],
+          "comparison_basis": {
+            "status": "available"
+          },
+          "observations": [
+            {
+              "source": "submission/.claude/skills/differing",
+              "comparison": "differing"
+            }
+          ],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "matching": {
+        "installed": {
+          "verdict": "pass",
+          "finding": "matching",
+          "finding_verdict": "pass",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "submission/.claude/skills/matching"
+            }
+          ],
+          "comparison_basis": {
+            "status": "available"
+          },
+          "observations": [
+            {
+              "source": "submission/.claude/skills/matching",
+              "comparison": "matching"
+            }
+          ],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "present": {
+        "not_installed": {
+          "verdict": "fail",
+          "finding": "present",
+          "finding_verdict": "fail",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "submission/.claude/skills/present"
+            }
+          ],
+          "comparison_basis": {
+            "status": "not_required"
+          },
+          "observations": [
+            {
+              "source": "submission/.claude/skills/present",
+              "comparison": "not_compared"
+            }
+          ],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "source-not-provided": {
+        "installed": {
+          "verdict": "inconclusive",
+          "finding": "unknown",
+          "finding_verdict": "inconclusive",
+          "sources": [
+            {
+              "kind": "source_unavailable",
+              "reason": "not_provided"
+            }
+          ],
+          "comparison_basis": {
+            "status": "unavailable",
+            "reason": "not_provided"
+          },
+          "observations": [],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "source-over-entry-limit": {
+        "installed": {
+          "verdict": "inconclusive",
+          "finding": "unknown",
+          "finding_verdict": "inconclusive",
+          "sources": [
+            {
+              "kind": "source_unavailable",
+              "reason": "scan_limit_exceeded"
+            }
+          ],
+          "comparison_basis": {
+            "status": "unavailable",
+            "reason": "scan_limit_exceeded"
+          },
+          "observations": [],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "source-over-size-limit": {
+        "installed": {
+          "verdict": "inconclusive",
+          "finding": "unknown",
+          "finding_verdict": "inconclusive",
+          "sources": [
+            {
+              "kind": "source_unavailable",
+              "reason": "size_limit_exceeded"
+            }
+          ],
+          "comparison_basis": {
+            "status": "unavailable",
+            "reason": "size_limit_exceeded"
+          },
+          "observations": [],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      },
+      "source-unreadable": {
+        "installed": {
+          "verdict": "inconclusive",
+          "finding": "unknown",
+          "finding_verdict": "inconclusive",
+          "sources": [
+            {
+              "kind": "source_unavailable",
+              "reason": "unreadable"
+            }
+          ],
+          "comparison_basis": {
+            "status": "unavailable",
+            "reason": "unreadable"
+          },
+          "observations": [],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
+          "concerns": []
+        }
+      }
+    },
+    "hooks": {
+      "observations": [
+        {
+          "source": "evidence/hook-records.jsonl",
+          "line": 1,
+          "hook": "format-on-stop",
+          "exit_code": 0
+        },
+        {
+          "source": "evidence/hook-records.jsonl",
+          "line": 2,
+          "hook": "format-on-stop",
+          "exit_code": 0
+        }
+      ],
+      "completeness": {
+        "status": "complete",
+        "source": "evidence/hook-records.jsonl"
+      },
+      "expectations": {
+        "format-on-stop": {
+          "verdict": "inconclusive",
+          "finding": "succeeded",
+          "finding_verdict": "pass",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "evidence/hook-records.jsonl",
+              "line": 1
+            }
+          ],
+          "concerns": [
+            {
+              "kind": "contradiction",
+              "reason": "extra_hook_records",
+              "detail": "records: 2, runs of Stop: 1"
+            }
+          ],
+          "event": "Stop",
+          "records": 2
+        }
+      }
+    },
+    "sync": {
+      "hook_trace": {
+        "observations": [
+          {
+            "source": "hook-trace.jsonl",
+            "line": 1,
+            "event": "SessionStart",
+            "agent": "claude",
+            "exit_code": 0
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "hook-trace.jsonl"
+        }
+      },
+      "session_start": {
+        "verdict": "pass",
+        "finding": "succeeded",
+        "finding_verdict": "pass",
+        "sources": [
+          {
+            "kind": "observation",
+            "source": "hook-trace.jsonl",
+            "line": 1
+          }
+        ],
+        "concerns": []
+      },
+      "sync_recorded": {
+        "verdict": "pass",
+        "finding": "recorded",
+        "finding_verdict": "pass",
+        "sources": [
+          {
+            "kind": "record",
+            "source": "sync-records/project-a/state.json"
+          }
+        ],
+        "observations": [
+          {
+            "kind": "successful",
+            "source": "sync-records/project-a/state.json",
+            "root": "/trial/project"
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "sync-records"
+        },
+        "concerns": []
+      }
+    }
+  }
+}

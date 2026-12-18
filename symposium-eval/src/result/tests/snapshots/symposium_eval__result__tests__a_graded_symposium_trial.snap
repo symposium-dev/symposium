@@ -99,8 +99,27 @@ expression: result
       "rust-formatting": {
         "installed": {
           "verdict": "pass",
-          "evidence": "matching",
-          "evidence_verdict": "pass",
+          "finding": "matching",
+          "finding_verdict": "pass",
+          "sources": [
+            {
+              "kind": "observation",
+              "source": "submission/.claude/skills/rust-formatting"
+            }
+          ],
+          "comparison_basis": {
+            "status": "available"
+          },
+          "observations": [
+            {
+              "source": "submission/.claude/skills/rust-formatting",
+              "comparison": "matching"
+            }
+          ],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          },
           "concerns": []
         },
         "used": {
