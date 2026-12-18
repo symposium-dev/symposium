@@ -691,6 +691,7 @@ fn validate_hook(
 /// - `executable` and `script` are mutually exclusive on a single layer.
 /// - cargo + `git` requires an explicit `executable`, since we can't query
 ///   crates.io to infer one.
+/// - cargo `branch` and `tag` need `git` and exclude each other.
 fn validate_installation(install: &Installation) -> Result<()> {
     if install.executable.is_some() && install.script.is_some() {
         bail!(
@@ -700,6 +701,9 @@ fn validate_installation(install: &Installation) -> Result<()> {
         );
     }
     if let Some(Source::Cargo(c)) = &install.source {
+        if let Err(e) = c.git_ref() {
+            bail!("installation `{}`: {e}", install.name);
+        }
         if c.git.is_some() && install.executable.is_none() {
             bail!(
                 "installation `{}`: cargo source with `git` requires `executable` to be set \
@@ -4682,6 +4686,31 @@ mod tests {
                 assert_eq!(c.git.as_deref(), Some("https://github.com/example/tool"));
             }
             _ => panic!("expected cargo source"),
+        }
+    }
+
+    #[test]
+    fn cargo_git_ref_needs_git_and_one_of_branch_or_tag() {
+        let manifest = |fields: &str| {
+            format!(
+                "name = \"p\"\ndepends-on = [\"*\"]\n\n[[installations]]\nname = \"tool\"\n\
+                 source = \"cargo\"\ncrate = \"tool\"\nexecutable = \"tool\"\n{fields}\n"
+            )
+        };
+        let plugin = from_str(&manifest(
+            "git = \"https://gitlab.example.com/team/tool.git\"\ntag = \"v0.3.0\"",
+        ))
+        .expect("parse");
+        match &plugin.installations[0].source {
+            Some(Source::Cargo(c)) => assert_eq!(c.tag.as_deref(), Some("v0.3.0")),
+            _ => panic!("expected cargo source"),
+        }
+        for fields in [
+            "branch = \"stable\"",
+            "git = \"https://gitlab.example.com/team/tool.git\"\nbranch = \"stable\"\ntag = \"v1\"",
+        ] {
+            let err = from_str(&manifest(fields)).unwrap_err();
+            assert!(err.to_string().contains("installation `tool`"), "{err}");
         }
     }
 
