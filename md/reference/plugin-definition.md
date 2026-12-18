@@ -82,7 +82,7 @@ Each `[[skills]]` entry declares a group of skills.
 | `depends-on` | string or array | Which crates this group advises on. Accepts a single string (`"serde"`) or array (`["serde", "tokio>=1.0"]`). See [Dependency predicates](./depends-on.md) for syntax. |
 | `predicates` | array of strings | Predicates (`depends-on`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`) that must all hold for the group to install. See [Predicates](./predicates.md). |
 | `source.path` | string | Local directory containing skill subdirectories. Resolved relative to the manifest file. |
-| `source.git` | string | GitHub URL pointing to a directory in a repository (e.g., `https://github.com/org/repo/tree/main/skills`). Symposium downloads the tarball, extracts the subdirectory, and caches it. |
+| `source.git` | string | GitHub URL pointing to a directory in a repository (e.g., `https://github.com/org/repo/tree/main/skills`). The segment after `tree/` is the branch or tag to read, with a `/` in its name written as `%2F`. Symposium downloads the tarball, extracts the subdirectory, and caches it. |
 
 A skill group must have exactly one of `source.path` or `source.git`. A crate is not a skill-group source; to load a crate's own skills, name it in a [chained plugin](#chained-plugins).
 
@@ -176,6 +176,8 @@ args = ["--version"]   # optional default args
 | `crate` | yes | Name of the crate to install. |
 | `version` | no | Exact version to install (`"13.0.0"`). Defaults to the latest stable release on crates.io. |
 | `git` | no | Install from this git repository (`cargo install --git`) instead of crates.io. Requires `executable` on the installation. |
+| `branch` | no | Install this branch of `git` (`cargo install --branch`) instead of its default branch. |
+| `tag` | no | Install this tag of `git` (`cargo install --tag`) instead of its default branch. Set `branch` or `tag`, not both. |
 | `global` | no | `true` installs into the user's global cargo location instead of Symposium's cache (see below). Requires `executable` on the installation. |
 
 Symposium attempts `cargo binstall` first, falls back to `cargo install`, and caches the result under `~/.symposium/cache/binaries/<crate>/<version>/bin/` (passing `--root` so the install doesn't pollute `~/.cargo/bin`). The chosen `executable` resolves to `<cache>/bin/<executable>`. Hooks that depend on this installation get `<cache>/bin/` prepended to `$PATH`, so scripts can invoke the binary by name.
@@ -188,8 +190,11 @@ name = "tool"
 source = "cargo"
 crate = "tool"
 git = "https://github.com/example/tool"
+tag = "v1.2.0"        # optional: a tag, or `branch`; the default branch otherwise
 executable = "tool"   # required for git sources (crates.io is not consulted)
 ```
+
+When an agent session starts, Symposium checks whether the branch or tag it installed moved, and reinstalls the tool only then.
 
 To install into the user's global cargo location (`~/.cargo/bin`) instead of a symposium-managed cache, set `global = true`. No `--root` is passed; `$PATH` is not augmented (the binary is expected to already be on `$PATH`). This can be useful if you are using scripts which require globally-installed programs, or if you want to use tools separately in a CLI. A `global = true` installation must set `executable`.
 
@@ -215,7 +220,7 @@ args = ["--format"]
 
 | Field | Required | Description |
 |-------|----------|-------------|
-| `url` | yes | `https://github.com/<owner>/<repo>`, or `https://github.com/<owner>/<repo>/tree/<ref>/<path>` for one directory of the repository. `git` is accepted as another name for this field. |
+| `url` | yes | `https://github.com/<owner>/<repo>`, or `https://github.com/<owner>/<repo>/tree/<ref>/<path>` for one directory of the repository at a branch or tag (`<ref>`, with a `/` in its name written as `%2F`). `git` is accepted as another name for this field. |
 
 Acquires the repo (or a subtree, if `url` points at `…/tree/<ref>/<path>`) into a local cache. The chosen `executable` / `script` resolves to a file inside the cached tree.
 
