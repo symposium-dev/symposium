@@ -88,6 +88,14 @@ impl GitRef {
         }
     }
 
+    /// The `cargo install` option selecting this ref.
+    pub(crate) fn cargo_arg(&self) -> String {
+        match self {
+            GitRef::Branch(name) => format!("--branch={name}"),
+            GitRef::Tag(name) => format!("--tag={name}"),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             GitRef::Branch(_) => "branch",

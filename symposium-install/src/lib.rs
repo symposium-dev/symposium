@@ -128,6 +128,12 @@ pub struct CargoSource {
     /// crates.io is not consulted to discover binary names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<String>,
+    /// Install this branch of `git` (`cargo install --branch`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Install this tag of `git` (`cargo install --tag`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     /// Install into the user's global cargo location (`~/.cargo/bin`) instead
     /// of a symposium-managed cache. The default (`false`) uses
     /// `cargo install --root <symposium-cache>` so binaries don't pollute the
@@ -149,6 +155,8 @@ impl CargoSource {
             crate_name: crate_name.into(),
             version: None,
             git: None,
+            branch: None,
+            tag: None,
             global: false,
         }
     }
@@ -166,6 +174,16 @@ impl CargoSource {
     pub fn with_git(mut self, git_url: impl Into<String>) -> Self {
         self.git = Some(git_url.into());
         self
+    }
+
+    /// The branch or tag of `git` to install, or `None` for its default
+    /// branch.
+    pub fn git_ref(&self) -> Result<Option<git::GitRef>> {
+        let git_ref = git::GitRef::from_fields(self.branch.as_deref(), self.tag.as_deref())?;
+        if git_ref.is_some() && self.git.is_none() {
+            bail!("`branch` and `tag` need `git`");
+        }
+        Ok(git_ref)
     }
 }
 
@@ -291,7 +309,7 @@ async fn install_cargo_crate(
     version: &str,
     binary_name: Option<String>,
     cache_dir: Option<PathBuf>,
-    git: Option<String>,
+    git: Option<(&str, Option<&git::GitRef>)>,
     force: bool,
 ) -> Result<()> {
     use std::fs;
@@ -310,6 +328,9 @@ async fn install_cargo_crate(
         format!("{}@{}", crate_name, version)
     };
     let cache_dir_str = cache_dir.map(|p| p.to_str().unwrap().to_string());
+    let git_ref_arg = git
+        .and_then(|(_, git_ref)| git_ref)
+        .map(git::GitRef::cargo_arg);
 
     // Try cargo binstall first (faster, uses prebuilt binaries).
     tracing::info!("Attempting cargo binstall for {}", crate_spec);
@@ -321,10 +342,11 @@ async fn install_cargo_crate(
         binstall_args.push("--root");
         binstall_args.push(dir);
     }
-    if let Some(git) = &git {
+    if let Some((url, _)) = git {
         binstall_args.push("--git");
-        binstall_args.push(git);
+        binstall_args.push(url);
     }
+    binstall_args.extend(git_ref_arg.as_deref());
     binstall_args.push(&crate_spec);
     let binstall_result = cargo_output(ctx, &binstall_args).await;
 
@@ -360,10 +382,11 @@ async fn install_cargo_crate(
         args.push("--root");
         args.push(dir);
     }
-    if let Some(git) = &git {
+    if let Some((url, _)) = git {
         args.push("--git");
-        args.push(git);
+        args.push(url);
     }
+    args.extend(git_ref_arg.as_deref());
     args.push(&crate_spec);
     let install_result = cargo_output(ctx, &args)
         .await
@@ -491,14 +514,21 @@ fn get_binary_cache_dir(ctx: &InstallContext, krate: &str, version: &str) -> Res
 }
 
 /// Cache key for a git-sourced cargo install. The user-supplied `version` (or
-/// the literal `"git"` if absent) folds in with the URL so re-installs are
-/// triggered when either changes.
-fn git_cache_version(git_url: &str, version: Option<&str>) -> String {
+/// the literal `"git"` if absent) and the pinned branch or tag fold in with
+/// the URL so re-installs are triggered when any of them changes.
+fn git_cache_version(
+    git_url: &str,
+    version: Option<&str>,
+    git_ref: Option<&git::GitRef>,
+) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     git_url.hash(&mut hasher);
     version.unwrap_or("git").hash(&mut hasher);
+    if let Some(git_ref) = git_ref {
+        git_ref.hash(&mut hasher);
+    }
     format!("{:016x}", hasher.finish())
 }
 
@@ -527,6 +557,7 @@ async fn acquire_cargo(
     executable_hint: Option<&str>,
     update: UpdateLevel,
 ) -> Result<AcquiredCargo> {
+    let git_ref = cargo.git_ref()?;
     if cargo.global {
         // Validation requires `executable` for global cargo.
         let resolved = executable_hint
@@ -538,7 +569,7 @@ async fn acquire_cargo(
             cargo.version.as_deref().unwrap_or(""),
             Some(resolved.clone()),
             None,
-            cargo.git.clone(),
+            cargo.git.as_deref().map(|url| (url, git_ref.as_ref())),
             false,
         )
         .await?;
@@ -557,18 +588,18 @@ async fn acquire_cargo(
                 cargo.crate_name
             ),
         };
-        let cache_version = git_cache_version(git_url, cargo.version.as_deref());
+        let cache_version = git_cache_version(git_url, cargo.version.as_deref(), git_ref.as_ref());
         let cache_dir = get_binary_cache_dir(ctx, &cargo.crate_name, &cache_version)?;
         let probe = cache_dir.join("bin").join(platform_binary_exe(&resolved));
         let sha_file = cache_dir.join(COMMIT_SHA_FILENAME);
 
-        // The cache key folds in only the URL + user version, not the resolved
-        // commit, so a moved branch never invalidates it on its own. Under
-        // `Check`/`Fetch` we resolve the remote `HEAD` with a cheap `git
-        // ls-remote` and reinstall only when it differs from the commit we last
-        // installed; under `None` we never touch the network.
+        // The cache key folds in only the URL, user version and pinned ref, not
+        // the resolved commit, so a moved branch never invalidates it on its
+        // own. Under `Check`/`Fetch` we resolve the ref (or the remote `HEAD`)
+        // with a cheap `git ls-remote` and reinstall only when it differs from
+        // the commit we last installed; under `None` we never touch the network.
         let remote_sha = if matches!(update, UpdateLevel::Check | UpdateLevel::Fetch) {
-            remote_git_head_sha(ctx, git_url).await
+            remote_git_head_sha(ctx, git_url, git_ref.as_ref()).await
         } else {
             None
         };
@@ -593,14 +624,14 @@ async fn acquire_cargo(
                 cargo.version.as_deref().unwrap_or(""),
                 Some(resolved.clone()),
                 Some(cache_dir.clone()),
-                Some(git_url.to_string()),
+                Some((git_url, git_ref.as_ref())),
                 overwrite,
             )
             .await?;
             // Record the commit we just installed so the next check can compare.
             let installed_sha = match remote_sha {
                 Some(sha) => Some(sha),
-                None => remote_git_head_sha(ctx, git_url).await,
+                None => remote_git_head_sha(ctx, git_url, git_ref.as_ref()).await,
             };
             if let Some(sha) = installed_sha {
                 let _ = std::fs::write(&sha_file, sha);
@@ -733,22 +764,25 @@ fn single_cached_binary(bin_dir: &Path) -> Option<String> {
     found
 }
 
-/// Resolve the remote default-branch (`HEAD`) commit of a git URL via `git
-/// ls-remote` — cheap, no clone. `None` on any failure, leaving the caller to
-/// fall back to a force reinstall.
-async fn remote_git_head_sha(ctx: &InstallContext, url: &str) -> Option<String> {
+/// Resolve the commit `git_ref` (or else the remote default branch, `HEAD`)
+/// names in a git URL via `git ls-remote`, which is cheap: no clone. `None`
+/// on any failure, leaving the caller to fall back to a force reinstall.
+async fn remote_git_head_sha(
+    ctx: &InstallContext,
+    url: &str,
+    git_ref: Option<&git::GitRef>,
+) -> Option<String> {
+    let patterns = git::ls_remote_patterns(git_ref);
     let mut command = std::process::Command::new("git");
     command
-        .args(["ls-remote", url, "HEAD"])
+        .args(["ls-remote", url])
+        .args(&patterns)
         .env("GIT_TERMINAL_PROMPT", "0");
     let output = run(ctx, command).await.ok()?;
     if !output.status.success() {
         return None;
     }
-    parse_ls_remote_sha(
-        &String::from_utf8_lossy(&output.stdout),
-        &git::ls_remote_patterns(None),
-    )
+    parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout), &patterns)
 }
 
 /// Parse the commit SHA from `git ls-remote` output (`<sha>\t<ref>` lines)
@@ -911,10 +945,11 @@ fn source_is_cached(ctx: &InstallContext, source: &Source, executable_hint: Opti
         Source::Cargo(c) if c.global => false,
         Source::Cargo(c) => match c.git.as_deref() {
             Some(git_url) => {
-                let Some(exe) = executable_hint else {
+                let (Some(exe), Ok(git_ref)) = (executable_hint, c.git_ref()) else {
                     return false;
                 };
-                let cache_version = git_cache_version(git_url, c.version.as_deref());
+                let cache_version =
+                    git_cache_version(git_url, c.version.as_deref(), git_ref.as_ref());
                 let Ok(cache_dir) = get_binary_cache_dir(ctx, &c.crate_name, &cache_version) else {
                     return false;
                 };
@@ -980,6 +1015,8 @@ mod tests {
     use super::*;
 
     mod cache_replacement;
+    #[cfg(unix)]
+    mod git_ref;
 
     fn head() -> Vec<String> {
         git::ls_remote_patterns(None)
@@ -1022,6 +1059,23 @@ mod tests {
             parse_ls_remote_sha(out, &git::ls_remote_patterns(Some(&branch))).as_deref(),
             Some("2222222222222222222222222222222222222222")
         );
+    }
+
+    #[test]
+    fn a_cargo_ref_needs_git_and_one_of_branch_or_tag() {
+        let mut cargo = CargoSource::new("tool");
+        cargo.tag = Some("v1".to_string());
+        assert!(cargo.git_ref().is_err());
+        cargo.git = Some("https://gitlab.example.com/team/tool.git".to_string());
+        assert_eq!(
+            cargo.git_ref().unwrap(),
+            Some(git::GitRef::Tag("v1".to_string()))
+        );
+        cargo.branch = Some("main".to_string());
+        assert!(cargo.git_ref().is_err());
+        cargo.branch = None;
+        cargo.tag = Some(String::new());
+        assert!(cargo.git_ref().is_err());
     }
 
     fn write_cached_binary(registry_dir: &Path, version: &str, bin: &str) {
@@ -1124,8 +1178,11 @@ mod tests {
 
         assert!(!source_is_cached(&ctx, &src, Some("tool")));
 
-        let cache_version =
-            git_cache_version(cargo.git.as_deref().unwrap(), cargo.version.as_deref());
+        let cache_version = git_cache_version(
+            cargo.git.as_deref().unwrap(),
+            cargo.version.as_deref(),
+            None,
+        );
         let bin_dir = get_binary_cache_dir(&ctx, &cargo.crate_name, &cache_version)
             .unwrap()
             .join("bin");
