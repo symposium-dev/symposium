@@ -413,6 +413,94 @@ fn a_refresh_waits_until_no_other_process_reads_the_entry() {
     assert_eq!(skill(&replaced), "second");
 }
 
+#[cfg(unix)]
+#[test]
+fn an_interrupted_refresh_stops_git_and_keeps_the_cached_entry() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::ExitStatusExt;
+    const CHILD_ROOT: &str = "SYMPOSIUM_GIT_REGISTRY_TEST_INTERRUPTED";
+    const URL: &str = "https://gitlab.example.com/team/plugins.git";
+
+    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        let cache = GitCacheManager::from_cache_dir(&PathBuf::from(root).join("cache"));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _ = runtime.block_on(cache.fetch_registry_url(URL, UpdateLevel::Fetch));
+        panic!("the refresh was not interrupted");
+    }
+
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(
+            bin.join("git"),
+            format!(
+                "#!/bin/sh\necho $$ > \"${CHILD_ROOT}/git-pid\"\nsleep 30 & echo $! > \"${CHILD_ROOT}/helper-pid\"\nwait\n"
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+        let entry = cache.cache_path_for_registry_url(URL).unwrap();
+        std::fs::create_dir_all(&entry).unwrap();
+        std::fs::write(
+            entry.join(CACHE_META_FILENAME),
+            r#"{"commit_sha":"0123456789abcdef","fetched_at":"2000-01-01T00:00:00Z","source_url":""}"#,
+        )
+        .unwrap();
+
+        let mut refresh = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "an_interrupted_refresh_stops_git_and_keeps_the_cached_entry",
+                "--nocapture",
+            ])
+            .env(CHILD_ROOT, root.path())
+            .env(
+                "PATH",
+                std::env::join_paths([bin.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                    .unwrap(),
+            )
+            .spawn()
+            .unwrap();
+        wait_for(&root.path().join("helper-pid"));
+        unsafe { libc::kill(refresh.id() as libc::pid_t, signal) };
+
+        assert_eq!(refresh.wait().unwrap().signal(), Some(signal));
+        for file in ["git-pid", "helper-pid"] {
+            let pid: libc::pid_t = std::fs::read_to_string(root.path().join(file))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while unsafe { libc::kill(pid, 0) } == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert_eq!(
+                unsafe { libc::kill(pid, 0) },
+                -1,
+                "{file} survived {signal}"
+            );
+        }
+        assert!(meta(&entry).commit_sha.starts_with("0123456789abcdef"));
+        assert_eq!(staging_dirs(&root.path().join("cache")).len(), 1);
+
+        let remote = Remote::new(root.path(), "first");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(cache.fetch_registry_url(&remote.url, UpdateLevel::Fetch))
+            .unwrap();
+        assert!(staging_dirs(&root.path().join("cache")).is_empty());
+    }
+}
+
 #[tokio::test]
 async fn a_refresh_removes_only_staging_no_live_refresh_holds() {
     let root = tempfile::tempdir().unwrap();

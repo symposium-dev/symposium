@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 pub mod git;
+mod interrupt;
 pub mod process_tree;
 
 /// Records the crates.io version resolved by the last freshness check, so a
