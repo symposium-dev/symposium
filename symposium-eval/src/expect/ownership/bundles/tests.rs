@@ -1,5 +1,6 @@
 use super::*;
 use crate::expect::test_support::NativeBundle;
+use crate::observe::install::GIT_CACHE_META;
 use tempfile::TempDir;
 
 const OWNED: [&str; 3] = [
@@ -51,17 +52,26 @@ impl Fixture {
     }
 
     fn owned(&self) -> Vec<String> {
-        symposium_bundles(&self.project, &|name| {
-            self.sources.get(name.as_str()).cloned().map(|source| {
-                (
-                    source,
-                    BundleIdentity {
-                        name: "a-plugin".to_owned(),
-                        version: "0.0.0".to_owned(),
-                    },
-                )
-            })
-        })
+        let mut budget = OwnershipBudget::new();
+        self.owned_with_budget(&mut budget)
+    }
+
+    fn owned_with_budget(&self, budget: &mut OwnershipBudget) -> Vec<String> {
+        symposium_bundles(
+            &self.project,
+            &|name| {
+                self.sources.get(name.as_str()).cloned().map(|source| {
+                    (
+                        source,
+                        BundleIdentity {
+                            name: "a-plugin".to_owned(),
+                            version: "0.0.0".to_owned(),
+                        },
+                    )
+                })
+            },
+            budget,
+        )
     }
 
     fn write_delivered(&self, path: &str, contents: &str) {
@@ -95,6 +105,22 @@ fn a_bundle_can_contain_multiple_specialized_skills() {
     fixture.add_skill("second-skill");
 
     assert_eq!(fixture.owned(), OWNED);
+}
+
+#[test]
+fn git_cache_metadata_is_not_compiled_into_a_bundle() {
+    let fixture = Fixture::new();
+    fs::write(fixture.sources["first-skill"].join(GIT_CACHE_META), "{}").unwrap();
+
+    assert_eq!(fixture.owned(), OWNED);
+}
+
+#[test]
+fn a_bundle_beyond_the_shared_entry_budget_remains_an_agent_edit() {
+    let fixture = Fixture::new();
+    let mut budget = OwnershipBudget::with_limits(0, u64::MAX);
+
+    assert!(fixture.owned_with_budget(&mut budget).is_empty());
 }
 
 #[test]

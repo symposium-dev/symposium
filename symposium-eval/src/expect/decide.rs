@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use super::config::ConfigChange;
 use super::crosscheck::{self, Concern, Extent, Protected, ProtectedRoot};
 use super::hooks::{Counted, HookAssessment};
-use super::installed::{self, SkillInstall};
+use super::installed::{self, InstallClaim, SkillInstall};
 use super::sync::{self, SyncAssessment};
 use super::{SkillUse, Verdict, hooks};
 use crate::client::InstalledSkill;
 use crate::observe::activity::ToolActivity;
 use crate::observe::client_hook::{ClientHooks, HookEvent};
 use crate::observe::hook::{self as hook_observations, HookLog, PluginCall, TraceCall};
+use crate::observe::install::InstalledNamespace;
 use crate::observe::path::PathIdentity;
 use crate::observe::sync::{self as sync_observations, SyncRecords};
 use crate::run::client::Client;
@@ -54,7 +55,7 @@ impl HasVerdict for SyncAssessment {
 
 impl HasVerdict for SkillInstall {
     fn verdict(&self) -> Verdict {
-        self.verdict
+        SkillInstall::verdict(self)
     }
 }
 
@@ -104,7 +105,7 @@ pub(crate) struct Facts {
     pub(crate) hook_records: HookLog<PluginCall>,
     pub(crate) expected_hooks: Vec<ExpectedHook>,
     pub(crate) sync: SyncRecords,
-    pub(crate) installs: Vec<SkillInstall>,
+    pub(crate) installs: Vec<InstallClaim>,
 }
 
 /// What the transcript and config snapshot say, from outside the trial.
@@ -143,8 +144,8 @@ impl Expectations {
 /// skill's directory in `evals/`.
 pub(crate) fn gather(
     SymposiumTrial(trial): SymposiumTrial<'_>,
-    client: Client,
     task: &Task,
+    installs: &InstalledNamespace,
     source_of: impl Fn(&SkillName) -> Option<PathBuf>,
 ) -> Facts {
     Facts {
@@ -152,11 +153,7 @@ pub(crate) fn gather(
         hook_records: hook_observations::records(&trial.hook_records()),
         expected_hooks: task.expected_hooks().to_vec(),
         sync: sync_observations::read(&trial.home(), &trial.sync_records()),
-        installs: installed::skill_installs(
-            &skills_dir(trial, client),
-            task.expected_skills(),
-            source_of,
-        ),
+        installs: installed::claims(installs, task.expected_skills(), source_of),
     }
 }
 
@@ -286,8 +283,8 @@ pub(crate) fn decide(
     let installs = facts
         .installs
         .into_iter()
-        .map(|install| Checked {
-            decided: install,
+        .map(|claim| Checked {
+            decided: installed::assess(claim),
             concerns: skills.clone(),
         })
         .collect();
@@ -311,7 +308,7 @@ mod tests {
     use super::*;
     use crate::expect::config::{Change, Root};
     use crate::expect::crosscheck::Reason;
-    use crate::expect::installed::{InstallAssertion, InstallEvidence};
+    use crate::expect::installed::{InstallAssertion, InstallClaim};
     use crate::observe::activity::{
         Completeness as ActivityCompleteness, FileMutation, ObservedPath, ToolObservation,
         ToolResult,
@@ -321,6 +318,10 @@ mod tests {
         TranscriptSpan,
     };
     use crate::observe::hook::{Completeness as HookCompleteness, HookObservation, HookSource};
+    use crate::observe::install::{
+        ComparisonBasis, Completeness as InstallCompleteness, CopyComparison, CopyObservation,
+        InstallSource, InstalledCopies,
+    };
     use crate::observe::transcript::CallSpan;
     use crate::run::setup::SYMPOSIUM_CONFIG;
     use crate::run::test_support::{self, Host};
@@ -404,12 +405,19 @@ mod tests {
             hook_records: record_log(vec![hook_call(0)]),
             expected_hooks: vec![on_stop()],
             sync: sync_observations::read(&trial.home(), &trial.sync_records()),
-            installs: vec![SkillInstall {
+            installs: vec![InstallClaim {
                 skill: SkillName::new("first-skill").unwrap(),
                 assertion: InstallAssertion::Installed,
-                evidence: InstallEvidence::Matching,
-                verdict: Verdict::Pass,
-                matching_copy: None,
+                copies: InstalledCopies::new(
+                    vec![CopyObservation {
+                        source: InstallSource::named("submission/.claude/skills/first-skill"),
+                        comparison: CopyComparison::Matching,
+                    }],
+                    InstallCompleteness::Complete {
+                        source: InstallSource::named("submission/.claude/skills"),
+                    },
+                    ComparisonBasis::Available,
+                ),
             }],
         }
     }
@@ -705,10 +713,12 @@ mod tests {
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../evals/plugins/format-on-stop/skills/rust-formatting");
-        let facts = gather(symposium(&trial), Client::ClaudeCode, task, |_| {
-            Some(source.clone())
-        });
-        assert_eq!(facts.installs[0].evidence, InstallEvidence::Matching);
+        let installs = InstalledNamespace::read(&trial.project(), Client::ClaudeCode.skill_dir());
+        let facts = gather(symposium(&trial), task, &installs, |_| Some(source.clone()));
+        assert_eq!(
+            facts.installs[0].copies.observations()[0].comparison,
+            CopyComparison::Matching
+        );
         let changes = snapshot.changes();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].file, ".claude/settings.local.json");
@@ -784,7 +794,8 @@ mod tests {
         )
         .unwrap();
 
-        let facts = gather(symposium(&trial), Client::ClaudeCode, task, |_| None);
+        let installs = InstalledNamespace::read(&trial.project(), Client::ClaudeCode.skill_dir());
+        let facts = gather(symposium(&trial), task, &installs, |_| None);
 
         assert_eq!(facts.expected_hooks[0].event, HookEvent::Stop);
         let finding = hooks::assess(&facts.hook_records, Counted::First, |call| {
