@@ -392,6 +392,17 @@ pub(crate) fn discover_skills(
     workspace_member: bool,
     group_predicates: &PredicateSet,
 ) -> Vec<Result<Skill>> {
+    discover_skill_files(skills_dir, workspace_member, group_predicates)
+        .into_iter()
+        .map(|(_, skill)| skill)
+        .collect()
+}
+
+pub(crate) fn discover_skill_files(
+    skills_dir: &Path,
+    workspace_member: bool,
+    group_predicates: &PredicateSet,
+) -> Vec<(PathBuf, Result<Skill>)> {
     if !skills_dir.is_dir() {
         return Vec::new();
     }
@@ -404,8 +415,9 @@ pub(crate) fn discover_skills(
     skill_files
         .into_iter()
         .map(|skill_md| {
-            load_skill(&skill_md, workspace_member, group_predicates)
-                .with_context(|| display_path(&skill_md))
+            let skill = load_skill(&skill_md, workspace_member, group_predicates)
+                .with_context(|| display_path(&skill_md));
+            (skill_md, skill)
         })
         .collect()
 }
