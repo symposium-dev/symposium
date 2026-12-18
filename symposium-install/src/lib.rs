@@ -764,7 +764,9 @@ async fn acquire_github(
     update: UpdateLevel,
 ) -> Result<PathBuf> {
     let cache_mgr = crate::git::GitCacheManager::new(ctx, "plugins");
-    cache_mgr.fetch_url(&git.url, update).await
+    let dir = cache_mgr.fetch_url(&git.url, update).await?;
+    crate::git::hold(&dir);
+    Ok(dir)
 }
 
 /// Intermediate result of acquiring a `Source`: where the bits landed and

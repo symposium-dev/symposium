@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use symposium_install::UpdateLevel;
-use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, PluginCacheMeta};
+use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, PluginCacheMeta, hold};
 
 const REPOSITORY_ENV: [&str; 6] = [
     "GIT_DIR",
@@ -370,6 +370,7 @@ fn a_refresh_waits_until_no_other_process_reads_the_entry() {
         let entry = runtime
             .block_on(cache.fetch_registry_url(&url, UpdateLevel::None))
             .unwrap();
+        hold(&entry);
         assert_eq!(skill(&entry), "first");
         std::fs::write(root.join("reading"), "").unwrap();
         wait_for(&root.join("release"));
@@ -500,6 +501,120 @@ fn an_interrupted_refresh_stops_git_and_keeps_the_cached_entry() {
             .unwrap();
         assert!(staging_dirs(&root.path().join("cache")).is_empty());
     }
+}
+
+#[test]
+fn a_reader_arriving_during_a_swap_holds_the_entry_it_then_finds() {
+    const CHILD_ROOT: &str = "SYMPOSIUM_GIT_REGISTRY_TEST_LATE_READER";
+    const URL: &str = "https://gitlab.example.com/team/plugins.git";
+
+    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+        let root = PathBuf::from(root);
+        hold(
+            &GitCacheManager::from_cache_dir(&root.join("cache"))
+                .cache_path_for_registry_url(URL)
+                .unwrap(),
+        );
+        std::fs::write(root.join("holding"), "").unwrap();
+        wait_for(&root.join("release"));
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let entry = GitCacheManager::from_cache_dir(&root.path().join("cache"))
+        .cache_path_for_registry_url(URL)
+        .unwrap();
+    std::fs::create_dir_all(&entry).unwrap();
+    std::fs::write(
+        entry.join(CACHE_META_FILENAME),
+        r#"{"commit_sha":"0","fetched_at":"2000-01-01T00:00:00Z","source_url":""}"#,
+    )
+    .unwrap();
+    let mut lock_name = entry.file_name().unwrap().to_os_string();
+    lock_name.push(".lock");
+    let swap = std::fs::File::create(entry.with_file_name(lock_name)).unwrap();
+    swap.lock().unwrap();
+    let aside = root.path().join("aside");
+    std::fs::rename(&entry, &aside).unwrap();
+
+    let mut reader = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_reader_arriving_during_a_swap_holds_the_entry_it_then_finds",
+            "--nocapture",
+        ])
+        .env(CHILD_ROOT, root.path())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    std::fs::rename(&aside, &entry).unwrap();
+    swap.unlock().unwrap();
+    wait_for(&root.path().join("holding"));
+
+    let replaced = swap.try_lock();
+    std::fs::write(root.path().join("release"), "").unwrap();
+    assert!(reader.wait().unwrap().success());
+    assert!(
+        replaced.is_err(),
+        "a reader that asked during the swap does not hold the entry"
+    );
+}
+
+#[test]
+fn two_processes_refreshing_together_do_not_hold_each_other_back() {
+    const CHILD_ROOT: &str = "SYMPOSIUM_GIT_REGISTRY_TEST_TWIN";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    if let Some(root) = std::env::var_os(CHILD_ROOT) {
+        let root = PathBuf::from(root);
+        let url = std::fs::read_to_string(root.join("url")).unwrap();
+        let cache = GitCacheManager::from_cache_dir(&root.join("cache"));
+        hold(&cache.cache_path_for_registry_url(&url).unwrap());
+        std::fs::write(root.join("looked"), "").unwrap();
+        wait_for(&root.join("refresh"));
+        let entry = runtime
+            .block_on(cache.fetch_registry_url(&url, UpdateLevel::Check))
+            .unwrap();
+        std::fs::write(root.join("refreshed"), skill(&entry)).unwrap();
+        return;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let remote = Remote::new(root.path(), "first");
+    let cache = GitCacheManager::from_cache_dir(&root.path().join("cache"));
+    runtime
+        .block_on(cache.fetch_registry_url(&remote.url, UpdateLevel::Fetch))
+        .unwrap();
+    std::fs::write(root.path().join("url"), &remote.url).unwrap();
+    let mut twin = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "two_processes_refreshing_together_do_not_hold_each_other_back",
+            "--nocapture",
+        ])
+        .env(CHILD_ROOT, root.path())
+        .spawn()
+        .unwrap();
+    wait_for(&root.path().join("looked"));
+    hold(&cache.cache_path_for_registry_url(&remote.url).unwrap());
+    remote.commit("second");
+
+    std::fs::write(root.path().join("refresh"), "").unwrap();
+    let entry = runtime
+        .block_on(cache.fetch_registry_url(&remote.url, UpdateLevel::Check))
+        .unwrap();
+    assert!(twin.wait().unwrap().success());
+    let refreshed = [
+        skill(&entry),
+        std::fs::read_to_string(root.path().join("refreshed")).unwrap(),
+    ];
+    assert!(
+        refreshed.contains(&"second".to_string()),
+        "neither refresh landed: {refreshed:?}"
+    );
 }
 
 #[tokio::test]
