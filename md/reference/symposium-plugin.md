@@ -18,7 +18,7 @@ symposium plugin sync [PROVIDER]
 
 Fetch or update git-based plugin sources. If a provider name is given, syncs only that provider (ignoring `auto-update` settings), and warns when no git source has that name. If omitted, syncs all providers that have `auto-update = true`. The [audits list](./audits.md#where-audits-come-from), when it is on, is synced with them, or alone as `symposium-audits`. A source that cannot be fetched is reported with the error, after the others are synced, and the command exits with a non-zero status. With `--json`, each source is reported as a `registry_synced` or `registry_sync_failed` event.
 
-A registry outside GitHub is fetched with your own `git`, which may ask for a passphrase or a password here, as `git clone` would (see [Git registries](./configuration.md#git-registries)). Run without a terminal, it asks nothing and gives up after two minutes. A registry that another Symposium process, such as an agent session's hook, is still reading after 30 seconds is reported as not fetched too: it keeps its cached copy, since a source is only replaced while nothing reads it.
+A registry outside GitHub is fetched with your own `git`, which may ask for a passphrase or a password here, as `git clone` would (see [Git registries](./configuration.md#git-registries)). Run without a terminal, it asks nothing and gives up after two minutes. A registry that another Symposium process, such as an agent session's hook, is still reading after 30 seconds is reported as not fetched too: it keeps its cached copy, since a source is only replaced while nothing reads it. Stopping the command, with Ctrl-C or a signal, stops git and leaves each source as it was.
 
 ### `symposium plugin list`
 

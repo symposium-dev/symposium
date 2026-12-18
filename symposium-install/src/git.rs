@@ -711,7 +711,10 @@ impl GitCacheManager {
             }
         }
 
-        let swapped = swap_in(entry, content, &staging.path().join("previous"));
+        let swapped = {
+            let _critical = crate::interrupt::Critical::start();
+            swap_in(entry, content, &staging.path().join("previous"))
+        };
         lock.unlock()?;
         keep_reading(lock_path, lock)?;
         swapped
@@ -933,6 +936,7 @@ async fn run_git(
     what: &str,
     limit: Option<std::time::Duration>,
 ) -> Result<std::process::Output> {
+    let _interruptible = crate::interrupt::Interruptible::start();
     let running = crate::process_tree::output(command);
     let output = match limit {
         Some(limit) => tokio::time::timeout(limit, running)
