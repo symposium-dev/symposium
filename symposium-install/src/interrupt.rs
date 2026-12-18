@@ -1,11 +1,11 @@
 //! What Ctrl-C or SIGTERM does while a git source is being refreshed.
 //!
-//! A refresh runs git in a session of its own, where neither the terminal's
-//! Ctrl-C nor Symposium's death reaches it, and replaces a cache entry with
-//! two renames. While an [`Interruptible`] guard lives, SIGINT and SIGTERM
-//! first kill every command [`crate::process_tree::output`] is running, and
-//! wait for a [`Critical`] section to end, before terminating Symposium the
-//! way the signal would have. Outside Unix the guards do nothing.
+//! An automatic refresh runs git in a session of its own, where neither the
+//! terminal's Ctrl-C nor Symposium's death reaches it, and every refresh
+//! replaces a cache entry with two renames. While an [`Interruptible`] guard lives, SIGINT and SIGTERM
+//! wait for any [`Critical`] section to end, then kill every command
+//! [`crate::process_tree::output`] is running and terminate Symposium the way
+//! the signal would have. Outside Unix the guards do nothing.
 
 pub(crate) use imp::{Critical, Interruptible, Tracked};
 
@@ -17,8 +17,12 @@ mod imp {
     const SIGNALS: [libc::c_int; 2] = [libc::SIGINT, libc::SIGTERM];
 
     static CHILDREN: [AtomicI32; 32] = [const { AtomicI32::new(0) }; 32];
-    static CRITICAL: AtomicUsize = AtomicUsize::new(0);
-    static DEFERRED: AtomicI32 = AtomicI32::new(0);
+    // The critical sections in progress, and whether a signal came: one word,
+    // so a section starting and a signal arriving are ordered one way or the
+    // other, and exactly one of them terminates.
+    static STATE: AtomicUsize = AtomicUsize::new(0);
+    const SIGNALED: usize = 1 << (usize::BITS - 1);
+    static SIGNAL: AtomicI32 = AtomicI32::new(0);
     static INSTALLED: Mutex<Installed> = Mutex::new(Installed {
         guards: 0,
         replaced: Vec::new(),
@@ -74,6 +78,13 @@ mod imp {
     }
 
     extern "C" fn interrupted(signal: libc::c_int) {
+        SIGNAL.store(signal, SeqCst);
+        if STATE.fetch_or(SIGNALED, SeqCst) & !SIGNALED == 0 {
+            terminate(signal);
+        }
+    }
+
+    fn terminate(signal: libc::c_int) {
         for child in &CHILDREN {
             let pid = child.load(SeqCst);
             if pid > 0 {
@@ -83,14 +94,6 @@ mod imp {
                 }
             }
         }
-        if CRITICAL.load(SeqCst) > 0 {
-            DEFERRED.store(signal, SeqCst);
-            return;
-        }
-        terminate(signal);
-    }
-
-    fn terminate(signal: libc::c_int) {
         unsafe {
             let mut default: libc::sigaction = std::mem::zeroed();
             default.sa_sigaction = libc::SIG_DFL;
@@ -100,24 +103,24 @@ mod imp {
     }
 
     /// A step SIGINT and SIGTERM wait for, so they never land between two
-    /// renames that must both happen.
+    /// renames that must both happen, or between starting a command and
+    /// tracking it.
     pub(crate) struct Critical(Interruptible);
 
     impl Critical {
         pub(crate) fn start() -> Self {
             let guard = Interruptible::start();
-            CRITICAL.fetch_add(1, SeqCst);
+            if STATE.fetch_add(1, SeqCst) & SIGNALED != 0 {
+                terminate(SIGNAL.load(SeqCst));
+            }
             Self(guard)
         }
     }
 
     impl Drop for Critical {
         fn drop(&mut self) {
-            if CRITICAL.fetch_sub(1, SeqCst) == 1 {
-                let signal = DEFERRED.swap(0, SeqCst);
-                if signal != 0 {
-                    terminate(signal);
-                }
+            if STATE.fetch_sub(1, SeqCst) == SIGNALED | 1 {
+                terminate(SIGNAL.load(SeqCst));
             }
         }
     }
