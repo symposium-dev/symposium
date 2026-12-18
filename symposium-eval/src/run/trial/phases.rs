@@ -9,6 +9,7 @@ use crate::expect::config::{ConfigChange, Snapshot};
 use crate::expect::decide::{self, Outside, SymposiumTrial};
 use crate::expect::{SkillUse, ownership, skill_use};
 use crate::grade::{self, GradeError, GradeLimits, Grading, Submitted};
+use crate::observe::install::InstalledNamespace;
 use crate::observe::path::PathIdentity;
 use crate::result::SetupStep;
 use crate::run::allocate::NewTrial;
@@ -115,9 +116,13 @@ impl<S: Sandbox> Driver<'_, S> {
     ) -> Ran {
         let task = self.inputs.task();
         let symposium = SymposiumTrial::new(trial);
-        let facts = symposium.map(|symposium| {
-            decide::gather(symposium, client, task, |skill| self.source_of(skill))
-        });
+        let installs =
+            symposium.map(|_| InstalledNamespace::read(&trial.project(), client.skill_dir()));
+        let facts = symposium
+            .zip(installs.as_ref())
+            .map(|(symposium, installs)| {
+                decide::gather(symposium, task, installs, |skill| self.source_of(skill))
+            });
         let copies = symposium.map_or_else(Vec::new, |_| {
             ownership::symposium_copies(
                 &trial.project(),

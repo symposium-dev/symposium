@@ -12,7 +12,9 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path};
 
-use super::installed::{GITIGNORE, GITIGNORE_CONTENTS, MARKER, copy_candidates, same_bytes};
+use crate::observe::install::{
+    GITIGNORE, GITIGNORE_CONTENTS, InstalledNamespace, MARKER, same_bytes,
+};
 use crate::task::{SkillName, SkillSource};
 use crate::tree::{self, EntryKind, TreeEntry};
 
@@ -25,13 +27,17 @@ pub(crate) fn symposium_copies(
     skills: &Path,
     sources: &[SkillSource],
 ) -> Vec<String> {
+    let Some(skill_dir) = skills.strip_prefix(project).ok().and_then(Path::to_str) else {
+        return Vec::new();
+    };
+    let namespace = InstalledNamespace::read(project, skill_dir);
     let mut owned = sources
         .iter()
         .flat_map(|source| {
             SkillName::new(&source.name)
                 .ok()
                 .into_iter()
-                .flat_map(|name| copy_candidates(skills, &name))
+                .flat_map(|name| namespace.loose_candidate_paths(&name))
                 .filter_map(|copy| {
                     is_symposium_copy(&copy, &source.dir)
                         .then(|| relative(project, &copy))

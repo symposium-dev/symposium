@@ -19,7 +19,9 @@ use crate::expect::decide::{Checked, Expectations, HookExpectation};
 use crate::expect::hooks::{
     self, HookAssessment, HookEvidence as HookProofEvidence, HookFinding, HookSucceeded,
 };
-use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
+use crate::expect::installed::{
+    FindingSource as InstallFindingSource, InstallAssertion, InstallFinding, SkillInstall,
+};
 use crate::expect::sync::{self, SyncAssessment, SyncEvidence, SyncFinding, SyncRecorded};
 use crate::expect::{Verdict, skill_use};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
@@ -35,6 +37,10 @@ use crate::observe::client_hook::{
 use crate::observe::hook::{
     Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
     HookLog, HookObservation, HookSource, PluginCall, TraceCall,
+};
+use crate::observe::install::{
+    ComparisonBasis, Completeness as InstallCompleteness, CopyComparison, CopyObservation,
+    InstallSource, InstalledCopies,
 };
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
@@ -259,12 +265,22 @@ pub(super) fn expectations() -> Expectations {
         ),
         records: 2,
     };
+    let install_source = InstallSource::named("submission/.claude/skills/rust-formatting");
     let install = SkillInstall {
         skill: skill.clone(),
         assertion: InstallAssertion::Installed,
-        evidence: InstallEvidence::Matching,
-        verdict: Verdict::Pass,
-        matching_copy: None,
+        finding: InstallFinding::Matching,
+        sources: vec![InstallFindingSource::Observation(install_source.clone())],
+        copies: InstalledCopies::new(
+            vec![CopyObservation {
+                source: install_source,
+                comparison: CopyComparison::Matching,
+            }],
+            InstallCompleteness::Complete {
+                source: InstallSource::named("submission/.claude/skills"),
+            },
+            ComparisonBasis::Available,
+        ),
     };
     Expectations {
         hook_trace: hook_trace(),

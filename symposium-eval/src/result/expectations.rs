@@ -13,7 +13,9 @@ use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
 use crate::expect::hooks::{
     HookEvidence as HookProofEvidence, HookFinding, HookRule, HookStep, HookSucceeded,
 };
-use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
+use crate::expect::installed::{
+    FindingSource as InstallFindingSource, InstallAssertion, InstallFinding, SkillInstall,
+};
 use crate::expect::sync::{SyncEvidence, SyncFinding, SyncRecorded, SyncRule, SyncStep};
 use crate::expect::{
     FindingStatus, Premise, Proof, SkillLoadFinding, SkillUse, SkillUseRule, SkillUseSource,
@@ -401,6 +403,33 @@ enum EvidenceKind {
     NoSource,
 }
 
+impl EvidenceKind {
+    /// Preserves the pre-observation result shape until the following schema commit.
+    fn from_install(install: &SkillInstall) -> Self {
+        match install.finding {
+            InstallFinding::Absent => Self::Absent,
+            InstallFinding::Matching => Self::Matching,
+            InstallFinding::Differing => Self::Differing,
+            InstallFinding::Present => Self::Present,
+            InstallFinding::Unknown => install
+                .sources
+                .iter()
+                .find_map(|source| match source {
+                    InstallFindingSource::SourceUnavailable(
+                        crate::observe::install::SourceGapReason::NotProvided,
+                    ) => Some(Self::NoSource),
+                    InstallFindingSource::EvidenceGap(gap)
+                        if gap.reason == crate::observe::install::GapReason::Unidentified =>
+                    {
+                        Some(Self::Unidentified)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(Self::Unreadable),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct ExpectedHookRecord {
     #[serde(flatten)]
@@ -537,7 +566,7 @@ fn skills(installs: &[Checked<SkillInstall>], uses: &[SkillUse]) -> BTreeMap<Str
         let install = &checked.decided;
         let record = Some(EvidenceRecord::new(
             checked,
-            EvidenceKind::from(install.evidence),
+            EvidenceKind::from_install(install),
         ));
         let entry = skills.entry(install.skill.to_string()).or_default();
         match install.assertion {
@@ -692,20 +721,6 @@ impl From<Verdict> for VerdictRecord {
             Verdict::Pass => Self::Pass,
             Verdict::Fail => Self::Fail,
             Verdict::Inconclusive => Self::Inconclusive,
-        }
-    }
-}
-
-impl From<InstallEvidence> for EvidenceKind {
-    fn from(evidence: InstallEvidence) -> Self {
-        match evidence {
-            InstallEvidence::Absent => Self::Absent,
-            InstallEvidence::Matching => Self::Matching,
-            InstallEvidence::Differing => Self::Differing,
-            InstallEvidence::Present => Self::Present,
-            InstallEvidence::Unreadable => Self::Unreadable,
-            InstallEvidence::Unidentified => Self::Unidentified,
-            InstallEvidence::NoSource => Self::NoSource,
         }
     }
 }

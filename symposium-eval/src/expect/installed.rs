@@ -1,30 +1,18 @@
-//! Whether sync installed a task's skills (RFD reference, "Skills installed").
+//! `installed` and `not_installed` findings derived from retained copy observations.
 //!
-//! Sync delivers Claude skills inside marked native plugin bundles, and other clients'
-//! skills as loose copies. A loose copy is installed under the
-//! skill's name or, when two sources claim it, `<name>-<hash>`, and is marked with
-//! `.symposium` and a `.gitignore`. A skill is installed when such a marked copy holds
-//! what its source in `evals/` does, read as sync reads a tree: links followed, and a
-//! broken link, a link back into a directory being read, or anything neither file nor
-//! directory left out. This walk is the checker's own, so it does not share a mistake
-//! with the copy it checks.
+//! A matching copy settles `installed`, and any identified candidate settles
+//! `not_installed`, even beside an unrelated gap. Negative findings require a complete
+//! scan. Filesystem reading and source comparison live in [`crate::observe::install`],
+//! so the rules here are pure and can be replayed over the retained facts.
 
-use std::fs::{self, File};
-use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::Verdict;
-use crate::observe::file;
-use crate::skill_md::{self, MAX_SKILL_MD};
+use crate::observe::install::{
+    self as install_observations, ComparisonBasis, Completeness, CopyComparison, EvidenceGap,
+    InstallSource, InstalledCopies, SourceGapReason, TrustedSource,
+};
 use crate::task::{SkillExpectations, SkillName};
-
-/// The marker sync leaves in every directory it installs.
-pub(super) const MARKER: &str = ".symposium";
-/// The `.gitignore` sync leaves beside it, and what it writes there.
-pub(super) const GITIGNORE: &str = ".gitignore";
-pub(super) const GITIGNORE_CONTENTS: &[u8] = b"*\n";
-/// The files sync adds, which are not skill content.
-const MANAGED: [&str; 2] = [MARKER, GITIGNORE];
 
 /// Which of the two install assertions a skill is under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,62 +21,70 @@ pub(crate) enum InstallAssertion {
     NotInstalled,
 }
 
-/// What the skill directory showed for one skill.
+/// What the observed copies establish for one installation claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[must_use]
-pub(crate) enum InstallEvidence {
-    /// No copy sync marked for the skill.
+pub(crate) enum InstallFinding {
     Absent,
-    /// A marked copy holding what the skill's source does.
     Matching,
-    /// Marked copies, none holding what the source does.
     Differing,
-    /// A marked copy whose contents did not need comparing: any copy fails
-    /// `not_installed`.
     Present,
-    /// The skill directory, or a copy in it, could not be read.
-    Unreadable,
-    /// A `<name>-<hash>` directory whose `SKILL.md` cannot say whose copy it is, and no
-    /// other copy that settles the assertion.
-    Unidentified,
-    /// None of the task's plugins provides the skill, so nothing says what it holds.
-    NoSource,
+    Unknown,
 }
 
-/// One skill's install assertion, decided.
+/// The observation or gap from which a finding follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FindingSource {
+    Observation(InstallSource),
+    CompleteScan(InstallSource),
+    EvidenceGap(EvidenceGap),
+    SourceUnavailable(SourceGapReason),
+}
+
+/// One installation claim with the neutral copy observations it reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstallClaim {
+    pub(crate) skill: SkillName,
+    pub(crate) assertion: InstallAssertion,
+    pub(crate) copies: InstalledCopies,
+}
+
+/// One skill's installation claim, decided from its retained observations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SkillInstall {
     pub(crate) skill: SkillName,
     pub(crate) assertion: InstallAssertion,
-    pub(crate) evidence: InstallEvidence,
-    pub(crate) verdict: Verdict,
-    /// The copy that matched, when `evidence` is [`InstallEvidence::Matching`].
-    pub(crate) matching_copy: Option<PathBuf>,
+    pub(crate) finding: InstallFinding,
+    pub(crate) sources: Vec<FindingSource>,
+    pub(crate) copies: InstalledCopies,
 }
 
 impl InstallAssertion {
-    fn decide(self, evidence: InstallEvidence) -> Verdict {
-        use InstallEvidence::{
-            Absent, Differing, Matching, NoSource, Present, Unidentified, Unreadable,
-        };
-        match (self, evidence) {
+    fn decide(self, finding: InstallFinding) -> Verdict {
+        use InstallFinding::{Absent, Differing, Matching, Present, Unknown};
+        match (self, finding) {
             (Self::Installed, Matching) | (Self::NotInstalled, Absent) => Verdict::Pass,
             (Self::Installed, Absent | Differing)
             | (Self::NotInstalled, Matching | Differing | Present) => Verdict::Fail,
-            (Self::Installed, Present | NoSource | Unreadable | Unidentified)
-            | (Self::NotInstalled, NoSource | Unreadable | Unidentified) => Verdict::Inconclusive,
+            (Self::Installed, Present | Unknown) | (Self::NotInstalled, Unknown) => {
+                Verdict::Inconclusive
+            }
         }
     }
 }
 
-/// Decides `expected`'s `installed` and `not_installed` lists against `skills`, the
-/// client's skill directory, with `source_of` giving each skill's directory in
-/// `evals/`.
-pub(crate) fn skill_installs(
-    skills: &Path,
+impl SkillInstall {
+    pub(crate) fn verdict(&self) -> Verdict {
+        self.assertion.decide(self.finding)
+    }
+}
+
+/// Observes the copies relevant to `expected`'s `installed` and `not_installed`
+/// claims. `skill_dir` is the client's project-relative skill directory.
+pub(crate) fn claims(
+    namespace: &install_observations::InstalledNamespace,
     expected: &SkillExpectations,
     source_of: impl Fn(&SkillName) -> Option<PathBuf>,
-) -> Vec<SkillInstall> {
+) -> Vec<InstallClaim> {
     let lists = [
         (InstallAssertion::Installed, expected.installed()),
         (InstallAssertion::NotInstalled, expected.not_installed()),
@@ -97,329 +93,107 @@ pub(crate) fn skill_installs(
         .into_iter()
         .flat_map(|(assertion, names)| names.iter().map(move |skill| (assertion, skill)))
         .map(|(assertion, skill)| {
-            let (evidence, matching_copy) = match (assertion, source_of(skill)) {
-                (InstallAssertion::Installed, None) => (InstallEvidence::NoSource, None),
-                (InstallAssertion::Installed, Some(source)) => installed(skills, skill, &source),
-                (InstallAssertion::NotInstalled, _) => (presence(skills, skill), None),
+            let provided = match assertion {
+                InstallAssertion::Installed => source_of(skill),
+                InstallAssertion::NotInstalled => None,
             };
-            SkillInstall {
+            let source = match assertion {
+                InstallAssertion::Installed => TrustedSource::required(provided.as_deref()),
+                InstallAssertion::NotInstalled => TrustedSource::NotRequired,
+            };
+            InstallClaim {
                 skill: skill.clone(),
                 assertion,
-                evidence,
-                verdict: assertion.decide(evidence),
-                matching_copy,
+                copies: namespace.copies(skill, source),
             }
         })
         .collect()
 }
 
-/// What `skills` shows for `skill`, compared with its `source`, with the copy that
-/// matched: one matching copy settles it, whatever else is there.
-fn installed(
-    skills: &Path,
-    skill: &SkillName,
-    source: &Path,
-) -> (InstallEvidence, Option<PathBuf>) {
-    let Ok(candidates) = candidates(skills, skill.as_str()) else {
-        return (InstallEvidence::Unreadable, None);
-    };
-    let mut unreadable = candidates.unreadable;
-    for copy in &candidates.copies {
-        match same_contents(copy, source) {
-            Ok(true) => return (InstallEvidence::Matching, Some(copy.clone())),
-            Ok(false) => {}
-            Err(_) => unreadable = true,
+/// Purely derives the claim's finding from the observed copies.
+pub(crate) fn assess(claim: InstallClaim) -> SkillInstall {
+    let InstallClaim {
+        skill,
+        assertion,
+        copies,
+    } = claim;
+    let comparison_basis = copies.comparison_basis();
+    match (assertion, comparison_basis) {
+        (InstallAssertion::Installed, ComparisonBasis::NotRequired)
+        | (InstallAssertion::NotInstalled, ComparisonBasis::Available)
+        | (InstallAssertion::NotInstalled, ComparisonBasis::Unavailable { .. }) => {
+            unreachable!("an installation claim has an incompatible comparison basis")
         }
+        _ => {}
     }
-    let evidence = if unreadable {
-        InstallEvidence::Unreadable
-    } else if candidates.unidentified {
-        InstallEvidence::Unidentified
-    } else if candidates.copies.is_empty() {
-        InstallEvidence::Absent
+    let observations = copies.observations();
+    let matching = || {
+        observations
+            .iter()
+            .filter(|observation| observation.comparison == CopyComparison::Matching)
+            .map(|observation| FindingSource::Observation(observation.source.clone()))
+            .collect::<Vec<_>>()
+    };
+    let observed = || {
+        observations
+            .iter()
+            .map(|observation| FindingSource::Observation(observation.source.clone()))
+            .collect::<Vec<_>>()
+    };
+    let gaps = || {
+        copies
+            .completeness()
+            .gaps()
+            .cloned()
+            .map(FindingSource::EvidenceGap)
+            .collect::<Vec<_>>()
+    };
+
+    let matches = matching();
+    let (finding, sources) = if assertion == InstallAssertion::Installed && !matches.is_empty() {
+        (InstallFinding::Matching, matches)
+    } else if assertion == InstallAssertion::NotInstalled && !observations.is_empty() {
+        (InstallFinding::Present, observed())
+    } else if let ComparisonBasis::Unavailable { reason } = comparison_basis {
+        let mut sources = vec![FindingSource::SourceUnavailable(reason)];
+        sources.extend(gaps());
+        (InstallFinding::Unknown, sources)
     } else {
-        InstallEvidence::Differing
-    };
-    (evidence, None)
-}
-
-/// Whether `skills` holds any copy of `skill`: one settles it, whatever else is there.
-fn presence(skills: &Path, skill: &SkillName) -> InstallEvidence {
-    match candidates(skills, skill.as_str()) {
-        Ok(candidates) if !candidates.copies.is_empty() => InstallEvidence::Present,
-        Ok(candidates) if candidates.unreadable => InstallEvidence::Unreadable,
-        Ok(candidates) if candidates.unidentified => InstallEvidence::Unidentified,
-        Ok(_) => InstallEvidence::Absent,
-        Err(_) => InstallEvidence::Unreadable,
-    }
-}
-
-/// The marked directories under `skills` that could be copies of one skill.
-#[derive(Debug, Default)]
-struct Candidates {
-    /// Directories that are copies of it.
-    copies: Vec<PathBuf>,
-    /// Whether a `<name>-<hash>` directory could not say whose copy it is.
-    unidentified: bool,
-    /// Whether an entry that could be a copy could not be inspected.
-    unreadable: bool,
-}
-
-/// What `skills` holds for `skill`. A missing `skills` holds nothing. An entry that
-/// cannot be inspected is noted and passed over, so it cannot hide a copy that settles.
-fn candidates(skills: &Path, skill: &str) -> io::Result<Candidates> {
-    let entries = match fs::read_dir(skills) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Candidates::default());
-        }
-        Err(error) => return Err(error),
-    };
-    let mut candidates = Candidates::default();
-    for entry in entries {
-        if candidates.inspect(entry, skill).is_err() {
-            candidates.unreadable = true;
-        }
-    }
-    candidates.copies.sort();
-    Ok(candidates)
-}
-
-impl Candidates {
-    fn inspect(&mut self, entry: io::Result<fs::DirEntry>, skill: &str) -> io::Result<()> {
-        let entry = entry?;
-        // The marker belongs to the bundle, not to each nested skill. Never follow a
-        // linked bundle or skills directory when discovering installed payloads.
-        let path = entry.path();
-        let bundled = entry.file_type()?.is_dir()
-            && marked(&path)?
-            && !path.join("SKILL.md").try_exists()?
-            && fs::symlink_metadata(path.join(".claude-plugin")).is_ok_and(|meta| meta.is_dir())
-            && file::read(&path.join(".claude-plugin/plugin.json"), 64 * 1024)?.is_some();
-        if bundled {
-            let nested = path.join("skills");
-            if !fs::symlink_metadata(&nested)?.is_dir() {
-                return Err(io::Error::other("plugin skills is not a real directory"));
-            }
-            for child in fs::read_dir(nested)? {
-                self.record(candidate(child, skill, false));
-            }
+        let gaps = gaps();
+        if !gaps.is_empty() {
+            (InstallFinding::Unknown, gaps)
+        } else if observations.is_empty() {
+            let Completeness::Complete { source } = copies.completeness() else {
+                unreachable!("an observation record without gaps is complete")
+            };
+            (
+                InstallFinding::Absent,
+                vec![FindingSource::CompleteScan(source.clone())],
+            )
         } else {
-            self.record(candidate(Ok(entry), skill, true));
+            (InstallFinding::Differing, observed())
         }
-        Ok(())
-    }
-    fn record(&mut self, candidate: io::Result<Option<(PathBuf, Identity)>>) {
-        match candidate {
-            Ok(Some((path, Identity::Expected))) => self.copies.push(path),
-            Ok(Some((_, Identity::Unknown))) => self.unidentified = true,
-            Ok(Some((_, Identity::Other)) | None) => {}
-            Err(_) => self.unreadable = true,
-        }
-    }
-}
-
-/// Copies of a provided skill, independently of install assertions. An unreadable or
-/// unidentified entry cannot establish ownership and is left out.
-pub(super) fn copy_candidates(skills: &Path, skill: &SkillName) -> Vec<PathBuf> {
-    candidates(skills, skill.as_str())
-        .map(|candidates| candidates.copies)
-        .unwrap_or_default()
-}
-
-/// The directory `entry` is and whose copy, if it is one of sync's copies that could be
-/// `skill`'s.
-fn candidate(
-    entry: io::Result<fs::DirEntry>,
-    skill: &str,
-    require_marker: bool,
-) -> io::Result<Option<(PathBuf, Identity)>> {
-    let entry = entry?;
-    let Some(slot) = entry
-        .file_name()
-        .to_str()
-        .and_then(|name| slot(name, skill))
-    else {
-        return Ok(None);
     };
-    // Sync installs a real directory; a link there is not one of its copies.
-    if !entry.file_type()?.is_dir() || (require_marker && !marked(&entry.path())?) {
-        return Ok(None);
+
+    SkillInstall {
+        skill,
+        assertion,
+        finding,
+        sources,
+        copies,
     }
-    let identity = match slot {
-        Slot::Plain => Identity::Expected,
-        Slot::Hashed => identity(&entry.path(), skill)?,
-    };
-    Ok(Some((entry.path(), identity)))
-}
-
-/// How a directory's name could hold a skill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Slot {
-    Plain,
-    /// `<skill>-<8 lowercase hex>`, which may also be another skill's own name.
-    Hashed,
-}
-
-fn slot(name: &str, skill: &str) -> Option<Slot> {
-    match name.strip_prefix(skill)? {
-        "" => Some(Slot::Plain),
-        rest => {
-            let hash = rest.strip_prefix('-')?;
-            let lower_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-            (hash.len() == 8 && hash.bytes().all(lower_hex)).then_some(Slot::Hashed)
-        }
-    }
-}
-
-/// Whether `dir` holds sync's marker, by sync's own test that it exists.
-fn marked(dir: &Path) -> io::Result<bool> {
-    match fs::metadata(dir.join(MARKER)) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-/// Whose copy a `<name>-<hash>` directory is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Identity {
-    Expected,
-    /// Another skill's, whose own name looks hashed.
-    Other,
-    /// Its `SKILL.md` is missing or names no skill, so nothing says.
-    Unknown,
-}
-
-/// Whose copy `dir` is, by the name in its `SKILL.md`, which sync names a copy after.
-/// The agent can write there, so the file is opened as evidence is, which a pipe cannot
-/// block.
-fn identity(dir: &Path, skill: &str) -> io::Result<Identity> {
-    let Some(bytes) = file::read(&dir.join("SKILL.md"), MAX_SKILL_MD)? else {
-        return Ok(Identity::Unknown);
-    };
-    let text = String::from_utf8(bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Ok(match skill_md::name(&text) {
-        Some(name) if name == skill => Identity::Expected,
-        Some(_) => Identity::Other,
-        None => Identity::Unknown,
-    })
-}
-
-/// A directory or a file, the only entries sync reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Dir,
-    /// With its size, so files of different sizes differ unread.
-    File(u64),
-}
-
-/// Every directory and file under `root` as sync reads it, as `/`-joined paths in name
-/// order, without sync's own files at the top. Read after the trial's processes stop, so
-/// nothing changes the tree meanwhile.
-fn resolved(root: &Path) -> io::Result<Vec<(String, Kind)>> {
-    let mut entries = Vec::new();
-    let mut ancestors = vec![fs::canonicalize(root)?];
-    resolve_into(root, "", &mut ancestors, &mut entries)?;
-    entries.retain(|(path, _)| !MANAGED.contains(&path.as_str()));
-    Ok(entries)
-}
-
-fn resolve_into(
-    dir: &Path,
-    prefix: &str,
-    ancestors: &mut Vec<PathBuf>,
-    entries: &mut Vec<(String, Kind)>,
-) -> io::Result<()> {
-    let mut children = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
-    children.sort_by_key(fs::DirEntry::file_name);
-    for child in children {
-        let path = child.path();
-        let name = child.file_name().to_string_lossy().into_owned();
-        let relative = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        // `fs::metadata` follows a link; one that leads nowhere is skipped.
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(_) if child.file_type()?.is_symlink() => continue,
-            Err(error) => return Err(error),
-        };
-        if metadata.is_dir() {
-            let canonical = fs::canonicalize(&path)?;
-            if ancestors.contains(&canonical) {
-                continue;
-            }
-            entries.push((relative.clone(), Kind::Dir));
-            ancestors.push(canonical);
-            resolve_into(&path, &relative, ancestors, entries)?;
-            ancestors.pop();
-        } else if metadata.is_file() {
-            entries.push((relative, Kind::File(metadata.len())));
-        }
-    }
-    Ok(())
-}
-
-/// Whether `copy` holds what `source` does, read as sync reads them.
-fn same_contents(copy: &Path, source: &Path) -> io::Result<bool> {
-    let copied = resolved(copy)?;
-    if copied != resolved(source)? {
-        return Ok(false);
-    }
-    for (path, kind) in &copied {
-        if let Kind::File(len) = *kind
-            && !same_bytes(&copy.join(path), &source.join(path), len)?
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// Whether two files of `len` bytes hold the same bytes, read a chunk at a time, since
-/// the agent chose the copy's size.
-pub(super) fn same_bytes(copy: &Path, source: &Path, len: u64) -> io::Result<bool> {
-    // One byte past `len` shows a file that grew.
-    let mut copy = File::open(copy)?.take(len + 1);
-    let mut source = File::open(source)?.take(len + 1);
-    let (mut copied, mut original) = ([0; 8192], [0; 8192]);
-    loop {
-        let read = fill(&mut copy, &mut copied)?;
-        let expected = fill(&mut source, &mut original)?;
-        if copied[..read] != original[..expected] {
-            return Ok(false);
-        }
-        if read == 0 {
-            return Ok(true);
-        }
-    }
-}
-
-/// Reads into `buffer` until it is full or `reader` ends, so two readers of the same
-/// bytes fill their buffers alike.
-fn fill(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
-    let mut filled = 0;
-    while filled < buffer.len() {
-        match reader.read(&mut buffer[filled..]) {
-            Ok(0) => break,
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(filled)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
     use tempfile::TempDir;
 
     use super::*;
     use crate::expect::test_support::NativeBundle;
+    use crate::observe::install::{CopyObservation, MARKER, same_bytes};
 
     fn skill(name: &str) -> SkillName {
         SkillName::new(name).unwrap()
@@ -459,73 +233,194 @@ mod tests {
         )
     }
 
+    fn project_of(skills: &Path) -> &Path {
+        skills
+            .parent()
+            .and_then(Path::parent)
+            .expect("the test skill directory is below project/.claude")
+    }
+
     fn decide(
         skills: &Path,
         installed: &[&str],
         not_installed: &[&str],
         source: &Path,
-    ) -> Vec<(InstallEvidence, Verdict)> {
+    ) -> Vec<(InstallFinding, Verdict)> {
         let expected = SkillExpectations::installing(
             installed.iter().map(|name| skill(name)).collect(),
             not_installed.iter().map(|name| skill(name)).collect(),
         );
-        skill_installs(skills, &expected, |name| {
+        let project = project_of(skills);
+        fs::create_dir_all(project).unwrap();
+        let namespace = install_observations::InstalledNamespace::read(project, ".claude/skills");
+        claims(&namespace, &expected, |name| {
             (*name == skill("first-skill")).then(|| source.to_owned())
         })
         .into_iter()
-        .map(|install| (install.evidence, install.verdict))
+        .map(assess)
+        .map(|install| (install.finding, install.verdict()))
         .collect()
     }
 
     #[test]
-    fn the_verdict_follows_from_the_evidence() {
-        use InstallEvidence::{
-            Absent, Differing, Matching, NoSource, Present, Unidentified, Unreadable,
-        };
-        let all = [
-            Absent,
-            Matching,
-            Differing,
-            Present,
-            Unreadable,
-            NoSource,
-            Unidentified,
-        ];
+    fn the_verdict_follows_from_the_finding() {
+        use InstallFinding::{Absent, Differing, Matching, Present, Unknown};
+        let all = [Absent, Matching, Differing, Present, Unknown];
 
-        let installed = all.map(|evidence| InstallAssertion::Installed.decide(evidence));
-        let not_installed = all.map(|evidence| InstallAssertion::NotInstalled.decide(evidence));
+        let installed = all.map(|finding| InstallAssertion::Installed.decide(finding));
+        let not_installed = all.map(|finding| InstallAssertion::NotInstalled.decide(finding));
 
         use Verdict::{Fail, Inconclusive, Pass};
-        assert_eq!(
-            installed,
-            [
-                Fail,
-                Pass,
-                Fail,
-                Inconclusive,
-                Inconclusive,
-                Inconclusive,
-                Inconclusive
-            ]
+        assert_eq!(installed, [Fail, Pass, Fail, Inconclusive, Inconclusive]);
+        assert_eq!(not_installed, [Pass, Fail, Fail, Fail, Inconclusive]);
+    }
+
+    fn observation(source: &str, comparison: CopyComparison) -> CopyObservation {
+        CopyObservation {
+            source: InstallSource::named(source),
+            comparison,
+        }
+    }
+
+    fn gap(source: &str, reason: crate::observe::install::GapReason) -> EvidenceGap {
+        EvidenceGap {
+            source: InstallSource::named(source),
+            reason,
+        }
+    }
+
+    fn claim(
+        assertion: InstallAssertion,
+        comparison_basis: ComparisonBasis,
+        observations: Vec<CopyObservation>,
+        completeness: Completeness,
+    ) -> InstallClaim {
+        InstallClaim {
+            skill: skill("first-skill"),
+            assertion,
+            copies: InstalledCopies::new(observations, completeness, comparison_basis),
+        }
+    }
+
+    #[test]
+    fn positive_observations_settle_claims_despite_an_unrelated_gap() {
+        let missing = gap(
+            "submission/.claude/skills/first-skill-0123abcd",
+            crate::observe::install::GapReason::Unidentified,
         );
+        let copies = vec![
+            observation(
+                "submission/.claude/skills/first-skill",
+                CopyComparison::Matching,
+            ),
+            observation(
+                "submission/.claude/skills/first-skill-fedcba98",
+                CopyComparison::Differing,
+            ),
+        ];
+        let incomplete = || Completeness::Incomplete {
+            first: missing.clone(),
+            additional: Vec::new(),
+        };
+
+        let installed = assess(claim(
+            InstallAssertion::Installed,
+            ComparisonBasis::Available,
+            copies.clone(),
+            incomplete(),
+        ));
+        let absent = assess(claim(
+            InstallAssertion::NotInstalled,
+            ComparisonBasis::NotRequired,
+            copies,
+            incomplete(),
+        ));
+
+        assert_eq!(installed.finding, InstallFinding::Matching);
         assert_eq!(
-            not_installed,
-            [
-                Pass,
-                Fail,
-                Fail,
-                Fail,
-                Inconclusive,
-                Inconclusive,
-                Inconclusive
-            ]
+            installed.sources,
+            [FindingSource::Observation(InstallSource::named(
+                "submission/.claude/skills/first-skill"
+            ))]
         );
+        assert_eq!(absent.finding, InstallFinding::Present);
+        assert_eq!(absent.sources.len(), 2);
+        assert_eq!(installed.copies.completeness().gaps().count(), 1);
+        assert_eq!(absent.copies.completeness().gaps().count(), 1);
+    }
+
+    #[test]
+    fn a_negative_install_finding_requires_a_complete_scan() {
+        let differing = observation(
+            "submission/.claude/skills/first-skill",
+            CopyComparison::Differing,
+        );
+        let damaged = gap(
+            "submission/.claude/skills/first-skill",
+            crate::observe::install::GapReason::Unreadable,
+        );
+        let complete = Completeness::Complete {
+            source: InstallSource::named("submission/.claude/skills"),
+        };
+        let incomplete = Completeness::Incomplete {
+            first: damaged.clone(),
+            additional: Vec::new(),
+        };
+
+        let known = assess(claim(
+            InstallAssertion::Installed,
+            ComparisonBasis::Available,
+            vec![differing.clone()],
+            complete,
+        ));
+        let unknown = assess(claim(
+            InstallAssertion::Installed,
+            ComparisonBasis::Available,
+            vec![differing],
+            incomplete,
+        ));
+
+        assert_eq!(known.finding, InstallFinding::Differing);
+        assert_eq!(
+            known.sources,
+            [FindingSource::Observation(InstallSource::named(
+                "submission/.claude/skills/first-skill"
+            ))]
+        );
+        assert_eq!(unknown.finding, InstallFinding::Unknown);
+        assert_eq!(unknown.sources, [FindingSource::EvidenceGap(damaged)]);
+    }
+
+    #[test]
+    fn an_installed_claim_without_a_trusted_source_is_unknown() {
+        let assessment = assess(claim(
+            InstallAssertion::Installed,
+            ComparisonBasis::Unavailable {
+                reason: SourceGapReason::NotProvided,
+            },
+            vec![observation(
+                "submission/.claude/skills/first-skill",
+                CopyComparison::NotCompared,
+            )],
+            Completeness::Complete {
+                source: InstallSource::named("submission/.claude/skills"),
+            },
+        ));
+
+        assert_eq!(assessment.finding, InstallFinding::Unknown);
+        assert_eq!(
+            assessment.sources,
+            [FindingSource::SourceUnavailable(
+                SourceGapReason::NotProvided
+            )]
+        );
+        assert_eq!(assessment.verdict(), Verdict::Inconclusive);
     }
 
     #[test]
     fn a_skill_in_a_marked_native_plugin_bundle_is_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let original = source(root.path());
         let bundle = NativeBundle::new(&skills.join("format-on-stop"));
         bundle.install_skill("first-skill", &original);
@@ -533,8 +428,8 @@ mod tests {
         assert_eq!(
             decide(&skills, &["first-skill"], &["first-skill"], &original),
             [
-                (InstallEvidence::Matching, Verdict::Pass),
-                (InstallEvidence::Present, Verdict::Fail)
+                (InstallFinding::Matching, Verdict::Pass),
+                (InstallFinding::Present, Verdict::Fail)
             ]
         );
     }
@@ -542,7 +437,7 @@ mod tests {
     #[test]
     fn a_changed_bundle_payload_is_not_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let original = source(root.path());
         let bundle = NativeBundle::new(&skills.join("format-on-stop"));
         let payload = bundle.install_skill("first-skill", &original);
@@ -550,14 +445,14 @@ mod tests {
 
         assert_eq!(
             decide(&skills, &["first-skill"], &[], &original),
-            [(InstallEvidence::Differing, Verdict::Fail)]
+            [(InstallFinding::Differing, Verdict::Fail)]
         );
     }
 
     #[test]
     fn loose_skills_and_bundled_skills_can_coexist() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let loose = install(&skills, "first-skill");
         let second_source = root.path().join("second-source");
         fs::create_dir(&second_source).unwrap();
@@ -574,26 +469,39 @@ mod tests {
             vec![],
         );
 
-        let installs = skill_installs(&skills, &expected, |name| match name.as_str() {
+        let namespace =
+            install_observations::InstalledNamespace::read(project_of(&skills), ".claude/skills");
+        let installs = claims(&namespace, &expected, |name| match name.as_str() {
             "first-skill" => Some(first_source.clone()),
             "second-skill" => Some(second_source.clone()),
             _ => None,
-        });
+        })
+        .into_iter()
+        .map(assess)
+        .collect::<Vec<_>>();
 
         assert!(
             installs
                 .iter()
-                .all(|install| install.verdict == Verdict::Pass),
+                .all(|install| install.verdict() == Verdict::Pass),
             "{installs:?}"
         );
-        assert_eq!(installs[0].matching_copy, Some(loose));
-        assert_eq!(installs[1].matching_copy, Some(nested));
+        assert_eq!(
+            installs[0].copies.observations()[0].source.as_str(),
+            "submission/.claude/skills/first-skill"
+        );
+        assert_eq!(
+            installs[1].copies.observations()[0].source.as_str(),
+            "submission/.claude/skills/a-plugin/skills/second-skill"
+        );
+        assert!(loose.is_dir());
+        assert!(nested.is_dir());
     }
 
     #[test]
     fn plugin_metadata_inside_a_loose_skill_does_not_make_it_a_bundle() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let copy = install(&skills, "first-skill");
         let original = source(root.path());
         for directory in [&copy, &original] {
@@ -607,14 +515,14 @@ mod tests {
 
         assert_eq!(
             decide(&skills, &["first-skill"], &[], &original),
-            [(InstallEvidence::Matching, Verdict::Pass)]
+            [(InstallFinding::Matching, Verdict::Pass)]
         );
     }
 
     #[test]
     fn a_marked_copy_of_the_source_is_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         install(&skills, "first-skill");
 
         assert_eq!(
@@ -625,8 +533,8 @@ mod tests {
                 &source(root.path())
             ),
             [
-                (InstallEvidence::Matching, Verdict::Pass),
-                (InstallEvidence::Present, Verdict::Fail)
+                (InstallFinding::Matching, Verdict::Pass),
+                (InstallFinding::Present, Verdict::Fail)
             ]
         );
     }
@@ -634,19 +542,19 @@ mod tests {
     #[test]
     fn a_copy_under_its_hashed_name_is_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         install(&skills, "first-skill-0123abcd");
 
         assert_eq!(
             decide(&skills, &["first-skill"], &[], &source(root.path())),
-            [(InstallEvidence::Matching, Verdict::Pass)]
+            [(InstallFinding::Matching, Verdict::Pass)]
         );
     }
 
     #[test]
     fn a_missing_skill_directory_installs_nothing() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
 
         assert_eq!(
             decide(
@@ -656,8 +564,8 @@ mod tests {
                 &source(root.path())
             ),
             [
-                (InstallEvidence::Absent, Verdict::Fail),
-                (InstallEvidence::Absent, Verdict::Pass)
+                (InstallFinding::Absent, Verdict::Fail),
+                (InstallFinding::Absent, Verdict::Pass)
             ]
         );
     }
@@ -665,26 +573,76 @@ mod tests {
     #[test]
     fn an_unmarked_copy_is_not_symposiums() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let copy = install(&skills, "first-skill");
         fs::remove_file(copy.join(MARKER)).unwrap();
 
         assert_eq!(
             decide(&skills, &["first-skill"], &[], &source(root.path())),
-            [(InstallEvidence::Absent, Verdict::Fail)]
+            [(InstallFinding::Absent, Verdict::Fail)]
+        );
+    }
+
+    #[test]
+    fn a_directory_named_like_the_marker_does_not_mark_a_copy() {
+        let root = TempDir::new().unwrap();
+        let skills = root.path().join("project/.claude/skills");
+        let copy = install(&skills, "first-skill");
+        fs::remove_file(copy.join(MARKER)).unwrap();
+        fs::create_dir(copy.join(MARKER)).unwrap();
+
+        assert_eq!(
+            decide(&skills, &["first-skill"], &[], &source(root.path())),
+            [(InstallFinding::Absent, Verdict::Fail)]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_marker_junction_does_not_mark_a_copy() {
+        use std::process::Command;
+
+        let root = TempDir::new().unwrap();
+        let skills = root.path().join("project/.claude/skills");
+        let copy = install(&skills, "first-skill");
+        fs::remove_file(copy.join(MARKER)).unwrap();
+        let target = root.path().join("marker-target");
+        fs::create_dir(&target).unwrap();
+        let marker = copy.join(MARKER);
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "New-Item -ItemType Junction -Path $env:INSTALL_MARKER -Target $env:INSTALL_TARGET | Out-Null",
+            ])
+            .env("INSTALL_MARKER", &marker)
+            .env("INSTALL_TARGET", &target)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "cannot create test junction: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        assert_eq!(
+            decide(&skills, &["first-skill"], &[], &source(root.path())),
+            [(InstallFinding::Absent, Verdict::Fail)]
         );
     }
 
     #[test]
     fn a_copy_whose_contents_differ_is_not_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let copy = install(&skills, "first-skill");
         fs::write(copy.join("references/notes.md"), "edited").unwrap();
 
         assert_eq!(
             decide(&skills, &["first-skill"], &[], &source(root.path())),
-            [(InstallEvidence::Differing, Verdict::Fail)]
+            [(InstallFinding::Differing, Verdict::Fail)]
         );
     }
 
@@ -706,55 +664,59 @@ mod tests {
     }
 
     #[test]
-    fn only_a_matching_copy_is_kept() {
+    fn every_copy_is_kept_when_one_matches() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let differing = install(&skills, "first-skill");
         fs::write(differing.join("added.md"), "").unwrap();
         let matching = install(&skills, "first-skill-0123abcd");
         let expected =
             SkillExpectations::installing(vec![skill("first-skill")], vec![skill("second-skill")]);
 
-        let installs = skill_installs(&skills, &expected, |_| Some(source(root.path())));
+        let namespace =
+            install_observations::InstalledNamespace::read(project_of(&skills), ".claude/skills");
+        let installs = claims(&namespace, &expected, |_| Some(source(root.path())))
+            .into_iter()
+            .map(assess)
+            .collect::<Vec<_>>();
 
-        let copies: Vec<_> = installs
-            .iter()
-            .map(|install| install.matching_copy.clone())
-            .collect();
-        assert_eq!(copies, [Some(matching), None]);
+        assert_eq!(installs[0].finding, InstallFinding::Matching);
+        assert_eq!(installs[0].copies.observations().len(), 2);
+        assert!(matching.is_dir());
+        assert_eq!(installs[1].finding, InstallFinding::Absent);
     }
 
     #[test]
     fn a_copy_with_an_extra_file_is_not_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         let copy = install(&skills, "first-skill");
         fs::write(copy.join("added.md"), "").unwrap();
 
         assert_eq!(
             decide(&skills, &["first-skill"], &[], &source(root.path())),
-            [(InstallEvidence::Differing, Verdict::Fail)]
+            [(InstallFinding::Differing, Verdict::Fail)]
         );
     }
 
     #[test]
     fn a_skill_named_only_alike_is_another_skill() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         install(&skills, "first-skill-extra");
         install(&skills, "first-skill0123abcd");
         install(&skills, "first-skill-0123ABCD");
 
         assert_eq!(
             decide(&skills, &[], &["first-skill"], &source(root.path())),
-            [(InstallEvidence::Absent, Verdict::Pass)]
+            [(InstallFinding::Absent, Verdict::Pass)]
         );
     }
 
     #[test]
     fn a_skill_whose_own_name_looks_hashed_is_another_skill() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         copy_of(
             &skills,
             "first-skill-0123abcd",
@@ -763,14 +725,14 @@ mod tests {
 
         assert_eq!(
             decide(&skills, &[], &["first-skill"], &source(root.path())),
-            [(InstallEvidence::Absent, Verdict::Pass)]
+            [(InstallFinding::Absent, Verdict::Pass)]
         );
     }
 
     #[test]
     fn a_skill_without_a_source_cannot_be_decided_installed() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         install(&skills, "second-skill");
 
         assert_eq!(
@@ -781,8 +743,8 @@ mod tests {
                 &source(root.path())
             ),
             [
-                (InstallEvidence::NoSource, Verdict::Inconclusive),
-                (InstallEvidence::Present, Verdict::Fail)
+                (InstallFinding::Unknown, Verdict::Inconclusive),
+                (InstallFinding::Present, Verdict::Fail)
             ]
         );
     }
@@ -790,7 +752,7 @@ mod tests {
     #[test]
     fn a_hashed_copy_whose_name_has_a_comment_is_the_skills() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         copy_of(
             &skills,
             "first-skill-0123abcd",
@@ -799,7 +761,7 @@ mod tests {
 
         assert_eq!(
             decide(&skills, &[], &["first-skill"], &source(root.path())),
-            [(InstallEvidence::Present, Verdict::Fail)]
+            [(InstallFinding::Present, Verdict::Fail)]
         );
     }
 
@@ -810,7 +772,7 @@ mod tests {
             &[("SKILL.md", "---\nname: [first-skill\n---\n")][..],
         ] {
             let root = TempDir::new().unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             copy_of(&skills, "first-skill-0123abcd", files);
 
             assert_eq!(
@@ -821,8 +783,8 @@ mod tests {
                     &source(root.path())
                 ),
                 [
-                    (InstallEvidence::Unidentified, Verdict::Inconclusive),
-                    (InstallEvidence::Unidentified, Verdict::Inconclusive)
+                    (InstallFinding::Unknown, Verdict::Inconclusive),
+                    (InstallFinding::Unknown, Verdict::Inconclusive)
                 ],
                 "{files:?}"
             );
@@ -832,7 +794,7 @@ mod tests {
     #[test]
     fn a_known_copy_settles_what_an_unidentified_one_cannot() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         install(&skills, "first-skill");
         copy_of(&skills, "first-skill-0123abcd", &[("notes.md", "")]);
 
@@ -844,8 +806,8 @@ mod tests {
                 &source(root.path())
             ),
             [
-                (InstallEvidence::Matching, Verdict::Pass),
-                (InstallEvidence::Present, Verdict::Fail)
+                (InstallFinding::Matching, Verdict::Pass),
+                (InstallFinding::Present, Verdict::Fail)
             ]
         );
     }
@@ -853,7 +815,7 @@ mod tests {
     #[test]
     fn a_known_copy_settles_what_an_unreadable_one_cannot() {
         let root = TempDir::new().unwrap();
-        let skills = root.path().join("skills");
+        let skills = root.path().join("project/.claude/skills");
         install(&skills, "first-skill");
         let unreadable = copy_of(&skills, "first-skill-0123abcd", &[("notes.md", "")]);
         fs::create_dir(unreadable.join("SKILL.md")).unwrap();
@@ -866,8 +828,8 @@ mod tests {
                 &source(root.path())
             ),
             [
-                (InstallEvidence::Matching, Verdict::Pass),
-                (InstallEvidence::Present, Verdict::Fail)
+                (InstallFinding::Matching, Verdict::Pass),
+                (InstallFinding::Present, Verdict::Fail)
             ]
         );
     }
@@ -886,15 +848,21 @@ mod tests {
         fn a_named_pipe_in_a_hashed_copy_does_not_block_inspection() {
             const CHILD_SKILLS: &str = "SYMPOSIUM_EVAL_INSTALLED_FIFO_SKILLS";
             if let Some(skills) = std::env::var_os(CHILD_SKILLS) {
-                assert_eq!(
-                    presence(Path::new(&skills), &skill("first-skill")),
-                    InstallEvidence::Unreadable
-                );
+                let claim = InstallClaim {
+                    skill: skill("first-skill"),
+                    assertion: InstallAssertion::NotInstalled,
+                    copies: install_observations::InstalledNamespace::read(
+                        project_of(Path::new(&skills)),
+                        ".claude/skills",
+                    )
+                    .copies(&skill("first-skill"), TrustedSource::NotRequired),
+                };
+                assert_eq!(assess(claim).finding, InstallFinding::Unknown);
                 return;
             }
 
             let root = TempDir::new().unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             let copy = copy_of(&skills, "first-skill-0123abcd", &[("notes.md", "")]);
             let pipe = copy.join("SKILL.md");
             let name = std::ffi::CString::new(pipe.as_os_str().as_bytes()).unwrap();
@@ -953,13 +921,13 @@ mod tests {
                 source.join("references/guide.md"),
             )
             .unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             let copy = install(&skills, "first-skill");
             fs::write(copy.join("references/guide.md"), "shared").unwrap();
 
             assert_eq!(
                 decide(&skills, &["first-skill"], &[], &source),
-                [(InstallEvidence::Matching, Verdict::Pass)]
+                [(InstallFinding::Matching, Verdict::Pass)]
             );
         }
 
@@ -970,14 +938,33 @@ mod tests {
             fs::create_dir(root.path().join("shared")).unwrap();
             fs::write(root.path().join("shared/extra.md"), "extra").unwrap();
             symlink(root.path().join("shared"), source.join("shared")).unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             let copy = install(&skills, "first-skill");
             fs::create_dir(copy.join("shared")).unwrap();
             fs::write(copy.join("shared/extra.md"), "extra").unwrap();
 
             assert_eq!(
                 decide(&skills, &["first-skill"], &[], &source),
-                [(InstallEvidence::Matching, Verdict::Pass)]
+                [(InstallFinding::Matching, Verdict::Pass)]
+            );
+        }
+
+        #[test]
+        fn a_linked_file_in_the_candidate_is_not_a_materialized_copy() {
+            let root = TempDir::new().unwrap();
+            let source = source(root.path());
+            let skills = root.path().join("project/.claude/skills");
+            let copy = install(&skills, "first-skill");
+            fs::remove_file(copy.join("references/notes.md")).unwrap();
+            symlink(
+                source.join("references/notes.md"),
+                copy.join("references/notes.md"),
+            )
+            .unwrap();
+
+            assert_eq!(
+                decide(&skills, &["first-skill"], &[], &source),
+                [(InstallFinding::Differing, Verdict::Fail)]
             );
         }
 
@@ -987,33 +974,47 @@ mod tests {
             let source = source(root.path());
             symlink(root.path().join("absent.md"), source.join("broken.md")).unwrap();
             symlink(&source, source.join("references/loop")).unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             install(&skills, "first-skill");
 
             assert_eq!(
                 decide(&skills, &["first-skill"], &[], &source),
-                [(InstallEvidence::Matching, Verdict::Pass)]
+                [(InstallFinding::Matching, Verdict::Pass)]
             );
         }
 
         #[test]
         fn a_link_in_the_skill_directory_is_not_a_copy() {
             let root = TempDir::new().unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             let elsewhere = install(&root.path().join("elsewhere"), "first-skill");
             fs::create_dir_all(&skills).unwrap();
             symlink(&elsewhere, skills.join("first-skill")).unwrap();
 
             assert_eq!(
                 decide(&skills, &[], &["first-skill"], &source(root.path())),
-                [(InstallEvidence::Absent, Verdict::Pass)]
+                [(InstallFinding::Absent, Verdict::Pass)]
+            );
+        }
+
+        #[test]
+        fn a_dangling_marker_link_does_not_mark_a_copy() {
+            let root = TempDir::new().unwrap();
+            let skills = root.path().join("project/.claude/skills");
+            let copy = install(&skills, "first-skill");
+            fs::remove_file(copy.join(MARKER)).unwrap();
+            symlink(root.path().join("missing-marker"), copy.join(MARKER)).unwrap();
+
+            assert_eq!(
+                decide(&skills, &["first-skill"], &[], &source(root.path())),
+                [(InstallFinding::Absent, Verdict::Fail)]
             );
         }
 
         #[test]
         fn a_copy_that_cannot_be_inspected_cannot_pass_not_installed() {
             let root = TempDir::new().unwrap();
-            let skills = root.path().join("skills");
+            let skills = root.path().join("project/.claude/skills");
             let copy = install(&skills, "first-skill");
             fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
             // A privileged user reads it anyway, so there is nothing to test.
@@ -1032,8 +1033,8 @@ mod tests {
             assert_eq!(
                 decided,
                 [
-                    (InstallEvidence::Unreadable, Verdict::Inconclusive),
-                    (InstallEvidence::Unreadable, Verdict::Inconclusive)
+                    (InstallFinding::Unknown, Verdict::Inconclusive),
+                    (InstallFinding::Unknown, Verdict::Inconclusive)
                 ]
             );
         }
