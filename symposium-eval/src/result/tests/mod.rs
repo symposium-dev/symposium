@@ -5,6 +5,7 @@ mod refused;
 mod written;
 
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,18 +13,21 @@ use insta::assert_json_snapshot;
 
 use super::*;
 use crate::client::{
-    ClientError, Ended, Execution, HookEvent, HookEvidence, Load, Summary, Tokens, ToolActivity,
-    Usage,
+    ClientError, Ended, Execution, HookEvent, HookEvidence, Summary, Tokens, ToolActivity, Usage,
 };
 use crate::expect::crosscheck::{Concern, Reason};
 use crate::expect::decide::{Checked, Expectations, HookExpectation};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::log::CallEvidence;
 use crate::expect::sync::SyncEvidence;
-use crate::expect::{SkillUse, UseAssertion, Verdict};
+use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
+use crate::observe::skill::{
+    AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
+    TranscriptSpan,
+};
 use crate::run::test_support::{self, Host};
-use crate::task::{CheckName, ExpectedHook, HookName, SkillName};
+use crate::task::{CheckName, ExpectedHook, HookName, SkillExpectations, SkillName};
 
 pub(super) fn provenance() -> Provenance {
     Provenance {
@@ -41,12 +45,25 @@ pub(super) fn provenance() -> Provenance {
 }
 
 pub(super) fn execution(ended: Ended, usage: Usage) -> Execution {
+    let skill = SkillName::new("rust-formatting").unwrap();
     Execution {
         transcript: "transcript.jsonl".into(),
         stderr: "stderr.log".into(),
         ended,
         elapsed: Duration::from_millis(1500),
-        loads: vec![Load::Loaded],
+        skill_loads: SkillLoads::new(
+            vec![SkillLoadAttempt {
+                skill,
+                method: LoadMethod::SkillTool,
+                call_line: NonZeroUsize::new(4).unwrap(),
+                result: AttemptResult::Succeeded {
+                    result_line: NonZeroUsize::new(5).unwrap(),
+                },
+            }],
+            Completeness::Complete {
+                ending_line: NonZeroUsize::new(8).unwrap(),
+            },
+        ),
         hooks: HookEvidence::Unsupported,
         activity: ToolActivity::unread(),
         summary: Summary {
@@ -113,7 +130,11 @@ pub(super) fn expectations() -> Expectations {
         uses: vec![SkillUse {
             skill,
             assertion: UseAssertion::Used,
-            load: Load::Loaded,
+            finding: SkillLoadFinding::Loaded,
+            sources: vec![SkillUseSource::Attempt(TranscriptSpan {
+                call_line: NonZeroUsize::new(4).unwrap(),
+                result_line: Some(NonZeroUsize::new(5).unwrap()),
+            })],
             verdict: Verdict::Pass,
         }],
     }
@@ -197,6 +218,93 @@ fn a_graded_symposium_trial() {
 }
 
 #[test]
+fn every_skill_load_observation_has_a_stable_record() {
+    let loaded = SkillName::new("loaded").unwrap();
+    let attempted = SkillName::new("attempted").unwrap();
+    let unresolved = SkillName::new("unresolved").unwrap();
+    let absent = SkillName::new("absent").unwrap();
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.skill_loads = SkillLoads::new(
+        vec![
+            SkillLoadAttempt {
+                skill: loaded.clone(),
+                method: LoadMethod::SkillTool,
+                call_line: NonZeroUsize::new(4).unwrap(),
+                result: AttemptResult::Succeeded {
+                    result_line: NonZeroUsize::new(5).unwrap(),
+                },
+            },
+            SkillLoadAttempt {
+                skill: attempted.clone(),
+                method: LoadMethod::FileRead,
+                call_line: NonZeroUsize::new(6).unwrap(),
+                result: AttemptResult::Failed {
+                    result_line: NonZeroUsize::new(7).unwrap(),
+                },
+            },
+            SkillLoadAttempt {
+                skill: unresolved.clone(),
+                method: LoadMethod::FileRead,
+                call_line: NonZeroUsize::new(8).unwrap(),
+                result: AttemptResult::Unresolved,
+            },
+        ],
+        Completeness::Complete {
+            ending_line: NonZeroUsize::new(9).unwrap(),
+        },
+    );
+    let expected = SkillExpectations::using(vec![loaded, attempted, unresolved], vec![absent]);
+    let expectations = Expectations {
+        session_start: unconcerned(CallEvidence::Succeeded),
+        sync: unconcerned(SyncEvidence::Recorded),
+        hooks: Vec::new(),
+        installs: Vec::new(),
+        uses: crate::expect::skill_use(&expected, &execution.skill_loads),
+    };
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_skill_load_gap_has_a_stable_record() {
+    let uncertain = SkillName::new("uncertain").unwrap();
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    let gaps = vec![
+        EvidenceGap::TranscriptDamaged,
+        EvidenceGap::SessionEndMissing,
+        EvidenceGap::UnattributedAttempt {
+            call_line: NonZeroUsize::new(6).unwrap(),
+        },
+        EvidenceGap::UnreadableAttempt {
+            call_line: NonZeroUsize::new(7).unwrap(),
+        },
+    ];
+    execution.skill_loads = SkillLoads::new(Vec::new(), Completeness::from_gaps(gaps));
+    let expected = SkillExpectations::using(vec![uncertain], Vec::new());
+    let expectations = Expectations {
+        session_start: unconcerned(CallEvidence::Succeeded),
+        sync: unconcerned(SyncEvidence::Recorded),
+        hooks: Vec::new(),
+        installs: Vec::new(),
+        uses: crate::expect::skill_use(&expected, &execution.skill_loads),
+    };
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
 fn a_trial_stopped_before_launch() {
     let error = io::Error::other("the policy is missing");
     let reached = Reached::Setup {
@@ -215,7 +323,7 @@ pub(super) fn not_launched() -> Execution {
     };
     let mut execution = execution(Ended::NotLaunched(error.into()), Usage::Unknown);
     execution.elapsed = Duration::ZERO;
-    execution.loads = vec![Load::Unknown];
+    execution.skill_loads = SkillLoads::unread();
     execution.summary = Summary::unread(Usage::Unknown);
     execution
 }

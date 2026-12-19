@@ -48,8 +48,22 @@ expression: result
     "usage": {
       "status": "unknown"
     },
-    "observed_loads": {
-      "rust-formatting": "loaded"
+    "skill_loads": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "attempts": [
+        {
+          "skill": "rust-formatting",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": {
+            "call_line": 4,
+            "result_line": 5
+          }
+        }
+      ]
     }
   },
   "code": {

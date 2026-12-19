@@ -202,19 +202,19 @@ An expectation is the task author's assertion, in `[expected]`. The runner decid
 
 ### Skills used
 
-From the transcript, the adapter observes each skill's load as one of:
+The adapter retains attributable load attempts and whether its transcript record is complete. From those observations, the evaluator derives one finding per expected skill:
 
 - `loaded`: a successful `Skill` tool call naming it, or a successful read of its installed `SKILL.md`;
 - `attempted`: such a call that failed or was denied;
 - `not_observed`: neither appears in a transcript the adapter fully interpreted;
-- `unknown`: the adapter could not interpret the transcript.
+- `unknown`: a relevant call has no attributable result, or the observation record is incomplete. The result names the attempt or evidence gap that prevented a conclusion.
 
 | Assertion  | pass                          | fail                        | inconclusive |
 | ---------- | ----------------------------- | --------------------------- | ------------ |
 | `used`     | `loaded`                      | `attempted`, `not_observed` | `unknown`    |
 | `not_used` | `not_observed`, `attempted`   | `loaded`                    | `unknown`    |
 
-A failed or denied attempt never delivered the skill's content, so it satisfies `not_used`; it is still reported. A client could supply a skill in a way its adapter does not see, so each adapter documents what it detects.
+A failed or denied attempt never delivered the skill's content, so it satisfies `not_used`; it is still reported. `not_observed` is permitted only when the adapter reached a terminal event and nothing could have hidden a relevant call. A client could supply a skill in a way its adapter does not see, so each adapter documents what it detects.
 
 ### Synchronization and hooks
 
@@ -318,7 +318,17 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
     "ended": { "status": "completed", "error": null },
     "elapsed_secs": 94.2,
     "usage": { "status": "reported", "input_tokens": 30100, "output_tokens": 4100, "cache_read_tokens": 7000, "cache_write_tokens": 0 },
-    "observed_loads": { "fixture-store": "loaded" }
+    "skill_loads": {
+      "completeness": { "status": "complete", "ending_line": 22 },
+      "attempts": [
+        {
+          "skill": "fixture-store",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": { "call_line": 17, "result_line": 18 }
+        }
+      ]
+    }
   },
   "code": {
     "status": "graded",
@@ -332,7 +342,13 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
     "skills": {
       "fixture-store": {
         "installed": { "verdict": "pass", "evidence": "matching", "evidence_verdict": "pass", "concerns": [] },
-        "used": { "verdict": "pass", "observed_load": "loaded" }
+        "used": {
+          "verdict": "pass",
+          "finding": "loaded",
+          "sources": [
+            { "kind": "attempt", "call_line": 17, "result_line": 18 }
+          ]
+        }
       }
     },
     "hooks": {},
@@ -343,6 +359,8 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
   }
 }
 ```
+
+`session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. The expectation's `sources` then show the exact attempt, terminal line, or gaps from which its finding was derived.
 
 The batch's `benchmark.json`:
 

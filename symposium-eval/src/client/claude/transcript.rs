@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -24,7 +25,7 @@ use super::hooks::{HookFields, Hooks};
 use super::loads::Skills;
 use super::version::Version;
 use crate::client::{
-    Completion, InstalledSkill, Load, Malformation, ProvenanceError, Reading, SessionIntroduction,
+    Completion, InstalledSkill, Malformation, ProvenanceError, Reading, SessionIntroduction,
     Summary, Tokens, TranscriptError, Unusable, Usage,
 };
 use crate::jsonl::{self, Line, MAX_LINE};
@@ -202,6 +203,7 @@ impl<'a> Reader<'a> {
 
     /// Reads one event. An error is a line the ending may rest on that cannot be read.
     fn line(&mut self, line: &[u8], number: usize) -> Result<(), TranscriptError> {
+        let source_line = NonZeroUsize::new(number).expect("transcript lines start at one");
         let event: Event<'_> = parse(line, number)?;
         match &*event.kind {
             "system" => {
@@ -229,9 +231,9 @@ impl<'a> Reader<'a> {
                     _ => {}
                 }
             }
-            "result" => self.ending(parse(line, number)?),
+            "result" => self.ending(parse(line, number)?, source_line),
             kind @ ("assistant" | "user") => {
-                self.message(kind, event.session_id, event.message);
+                self.message(kind, event.session_id, event.message, source_line);
             }
             _ => {}
         }
@@ -251,7 +253,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn ending(&mut self, ending: Ending<'_>) {
+    fn ending(&mut self, ending: Ending<'_>, line: NonZeroUsize) {
         if !self.is_ours(&ending.session_id) {
             return;
         }
@@ -261,13 +263,19 @@ impl<'a> Reader<'a> {
         } else {
             self.usage = ending.usage();
             (self.completion, self.response) = ending.completion();
-            self.calls.finish();
+            self.calls.finish_at(line);
             self.hooks.finish();
         }
     }
 
     /// Hands a message of `kind` to the tool call evidence, if it is this session's.
-    fn message(&mut self, kind: &str, session_id: Option<&RawValue>, payload: Option<&RawValue>) {
+    fn message(
+        &mut self,
+        kind: &str,
+        session_id: Option<&RawValue>,
+        payload: Option<&RawValue>,
+        line: NonZeroUsize,
+    ) {
         let session_id = session_id.map_or(Ok(None), |raw| {
             serde_json::from_str::<Option<String>>(raw.get())
         });
@@ -277,10 +285,10 @@ impl<'a> Reader<'a> {
         match (session_id, kind) {
             (Some(session_id), _) => {
                 if self.is_ours(&session_id) {
-                    self.calls.message(payload, Scope::Session);
+                    self.calls.message_at(payload, Scope::Session, line);
                 }
             }
-            (None, "user") => self.calls.message(payload, Scope::Unscoped),
+            (None, "user") => self.calls.message_at(payload, Scope::Unscoped, line),
             // Nothing says whose calls these are.
             (None, _) => self.calls.damage(),
         }
@@ -353,10 +361,7 @@ impl<'a> Reader<'a> {
             },
             summary,
             completion: self.unusable.map_or(Ok(self.completion), Err),
-            loads: (self.calls.outcomes(&Skills::new(self.skills)))
-                .into_iter()
-                .map(Load::from)
-                .collect(),
+            skill_loads: Skills::new(self.skills).observations(&self.calls),
             activity: activity::activity(&self.calls),
             hooks: self.hooks.evidence(),
         }
