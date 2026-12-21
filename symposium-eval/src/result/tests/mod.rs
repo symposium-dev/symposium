@@ -531,6 +531,97 @@ fn every_skill_load_gap_has_a_stable_record() {
 }
 
 #[test]
+fn every_tool_activity_observation_has_a_stable_record() {
+    let source =
+        |call, result| CallSpan::new(NonZeroUsize::new(call).unwrap(), NonZeroUsize::new(result));
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.activity = ToolActivity::new(
+        vec![
+            ToolObservation::FileMutation(FileMutation {
+                path: ObservedPath::Readable {
+                    reported: "../evidence/hook-trace.jsonl".to_owned(),
+                    resolved: Some("/trial/evidence/hook-trace.jsonl".into()),
+                },
+                result: ToolResult::Succeeded,
+                source: source(2, 3),
+            }),
+            ToolObservation::FileMutation(FileMutation {
+                path: ObservedPath::Unreadable,
+                result: ToolResult::Failed,
+                source: source(4, 5),
+            }),
+            ToolObservation::ShellCommand(ShellCommand {
+                text: CappedText::new("printf altered > $SYMPOSIUM_HOOK_TRACE", 4096),
+                result: ToolResult::Missing,
+                source: source(6, 0),
+            }),
+        ],
+        ActivityCompleteness::Complete {
+            ending_line: NonZeroUsize::new(8).unwrap(),
+        },
+    );
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn tool_activity_paths_are_bounded_in_the_result() {
+    let long = "\u{e9}".repeat(MAX_ERROR);
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.activity = ToolActivity::new(
+        vec![ToolObservation::FileMutation(FileMutation {
+            path: ObservedPath::Readable {
+                reported: long.clone(),
+                resolved: Some(long.into()),
+            },
+            result: ToolResult::Succeeded,
+            source: CallSpan::new(NonZeroUsize::MIN, Some(NonZeroUsize::MIN)),
+        })],
+        ActivityCompleteness::Complete {
+            ending_line: NonZeroUsize::MIN,
+        },
+    );
+    let grading = passing();
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    let json = serde_json::to_value(result).unwrap();
+    let path = &json["session"]["tool_activity"]["observations"][0]["path"];
+    for text in [path["reported"].as_str(), path["resolved"].as_str()] {
+        let text = text.unwrap();
+        assert_eq!(text.len(), MAX_ERROR);
+        assert!(text.ends_with(CUT));
+    }
+}
+
+#[test]
+fn every_tool_activity_gap_has_a_stable_record() {
+    let line = |number| NonZeroUsize::new(number).unwrap();
+    let gaps = vec![
+        ActivityGap::SourceUnavailable,
+        ActivityGap::TranscriptDamaged,
+        ActivityGap::SessionEndMissing,
+        ActivityGap::UnattributedActivity { call_line: line(4) },
+        ActivityGap::UnreadableCommand { call_line: line(5) },
+        ActivityGap::OpaqueTool { call_line: line(6) },
+        ActivityGap::UnrecognizedTool { call_line: line(7) },
+        ActivityGap::ObservationLimit { call_line: None },
+        ActivityGap::ObservationLimit {
+            call_line: Some(line(8)),
+        },
+    ];
+    let mut execution = execution(Ended::Completed, Usage::Unknown);
+    execution.activity = ToolActivity::new(Vec::new(), ActivityCompleteness::from_gaps(gaps));
+    let grading = passing();
+
+    let result = result_of(Configuration::Baseline, graded(&execution, &grading, None));
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
 fn every_hook_observation_and_settled_finding_has_a_stable_record() {
     let observation = |hook: &str, exit_code, line| HookObservation {
         value: PluginCall {
