@@ -9,8 +9,6 @@
 
 pub(crate) mod claude;
 mod error;
-mod path_identity;
-pub(crate) mod paths;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -23,6 +21,7 @@ pub(crate) use error::{
 
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation};
+use crate::observe::path::PathIdentity;
 use crate::observe::skill::SkillLoads;
 use crate::run::Trial;
 use crate::run::client::Client;
@@ -250,7 +249,7 @@ pub(crate) struct InstalledSkill {
     pub(crate) name: SkillName,
     /// The exact identifier the selected client uses when loading this skill.
     load_name: String,
-    skill_md: path_identity::FileIdentity,
+    skill_md: PathIdentity,
 }
 
 impl InstalledSkill {
@@ -264,7 +263,7 @@ impl InstalledSkill {
         Self {
             name,
             load_name,
-            skill_md: path_identity::FileIdentity::before_launch(project, skill_md),
+            skill_md: PathIdentity::under(project, skill_md),
         }
     }
 

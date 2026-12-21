@@ -1,180 +1,223 @@
-//! Whether Symposium recorded a successful sync for the trial's project (RFD reference,
-//! "Synchronization and hooks").
-//!
-//! Symposium writes `<dir>/state.json` under its cache's `workspaces/` only after a sync
-//! succeeds, one per directory a session started in, with `"last-sync"` naming the
-//! workspace `root`. This reader is the checker's own, not Symposium's `WorkspaceState`,
-//! which reads an unreadable or malformed file as "never synced". The agent can write
-//! under the home, so nothing here follows a link, and a file is read only up to a size.
-//! A test runs the real hook and reads its record, so a change in the format fails loudly.
+//! The `sync_recorded` finding derived from retained cache observations.
 
-use std::fs;
-use std::io;
-use std::path::{Component, Path, PathBuf};
+use crate::observe::path::PathIdentity;
+use crate::observe::sync::{Completeness, EvidenceGap, SyncRecords, SyncSource as CacheSource};
 
-use serde::{Deserialize, Deserializer};
+use super::crosscheck::{Check, Concern, Reason, Source as CrosscheckSource};
+use super::{Finding, FindingStatus, Premise, Proof, RulesetVersion};
 
-use super::{Verdict, file};
+// Bump this when the cache-to-finding or cross-check-to-claim rules change meaning.
+const RULESET_VERSION: RulesetVersion = RulesetVersion::new(1);
 
-/// Larger than any record Symposium writes, which lists a workspace's members,
-/// dependencies and input files.
-const MAX_RECORD: u64 = 1024 * 1024;
-
-/// What the trial's home showed about a sync.
+/// What the retained cache establishes about a successful sync of this project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[must_use]
-pub(crate) enum SyncEvidence {
-    /// A record whose root is the trial's project.
+pub(crate) enum SyncFinding {
     Recorded,
-    /// No record for the project, and nothing that could be one.
     NotRecorded,
-    /// No record for the project, and a file or link that could not be read as one.
     Unknown,
 }
 
-impl SyncEvidence {
-    /// The home held no record before launch, so a missing one means no sync succeeded.
-    pub(crate) fn verdict(self) -> Verdict {
-        match self {
-            Self::Recorded => Verdict::Pass,
-            Self::NotRecorded => Verdict::Fail,
-            Self::Unknown => Verdict::Inconclusive,
-        }
-    }
-}
-
-/// The part of a record this reader relies on. `"last-sync"` must be present, as
-/// Symposium always writes it; other fields are left for Symposium to add.
-#[derive(Debug, Deserialize)]
-struct State {
-    #[serde(rename = "last-sync", deserialize_with = "present")]
-    last_sync: Option<LastSync>,
-}
-
-#[derive(Debug, Deserialize)]
-struct LastSync {
-    root: PathBuf,
-}
-
-/// Reads a field that may be `null` but not missing: a custom reader is what stops
-/// serde from reading a missing `Option` field as `None`.
-fn present<'de, D: Deserializer<'de>>(fields: D) -> Result<Option<LastSync>, D::Error> {
-    Option::deserialize(fields)
-}
-
-/// What one directory's record says.
-enum Record {
-    /// It names the project.
-    Project,
-    /// There is none, or it names another root.
-    Elsewhere,
-    Unreadable,
-}
-
-/// Decides whether `records`, under `home`, holds a sync of `project`. A record of the
-/// project settles it, whatever else is there; otherwise anything unreadable makes it
-/// unknown.
-pub(crate) fn sync_record(home: &Path, records: &Path, project: &Path) -> SyncEvidence {
-    scan(home, records, project).unwrap_or(SyncEvidence::Unknown)
-}
-
-fn scan(home: &Path, records: &Path, project: &Path) -> io::Result<SyncEvidence> {
-    match way_down(home, records)? {
-        Way::Real => {}
-        Way::Missing => return Ok(SyncEvidence::NotRecorded),
-        Way::NotReal => return Ok(SyncEvidence::Unknown),
-    }
-    let project = fs::canonicalize(project)?;
-    let mut unknown = false;
-    for entry in fs::read_dir(records)? {
-        let entry = entry?;
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            // Symposium makes directories here; a link is someone else's.
-            unknown = true;
-        } else if kind.is_dir() {
-            match record(&entry.path().join("state.json"), &project) {
-                Record::Project => return Ok(SyncEvidence::Recorded),
-                Record::Elsewhere => {}
-                Record::Unreadable => unknown = true,
-            }
-        }
-    }
-    Ok(if unknown {
-        SyncEvidence::Unknown
-    } else {
-        SyncEvidence::NotRecorded
-    })
-}
-
-/// What the directories from the home down to the records are.
+/// The rule that turns the cache finding and its cross-checks into the claim status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
-    Real,
-    /// One is missing, so there are no records.
-    Missing,
-    /// One is a link or a file.
-    NotReal,
+pub(crate) enum SyncRule {
+    MatchingRecordSatisfiesSync,
+    CompleteScanContradictsSync,
+    CacheEvidenceIncomplete,
+    EvidenceContested,
 }
 
-/// Inspects `home` and every directory below it down to `dir`, following no link.
-fn way_down(home: &Path, dir: &Path) -> io::Result<Way> {
-    let below = dir
-        .strip_prefix(home)
-        .expect("the records are under the home");
-    let mut walked = home.to_owned();
-    let mut steps = vec![walked.clone()];
-    for component in below.components() {
-        let Component::Normal(name) = component else {
-            return Ok(Way::NotReal);
-        };
-        walked.push(name);
-        steps.push(walked.clone());
+/// One derivation step in the proof of the `sync_recorded` claim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncStep {
+    Rule(SyncRule),
+    CacheFinding(SyncFinding),
+    /// Why an observation outside the cache weakens that cache's evidence.
+    EvidenceIntegrity(Reason),
+}
+
+/// One retained fact supporting the cache finding or an integrity cross-check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncEvidence {
+    /// A readable record named the project.
+    Record(CacheSource),
+    /// The cache was fully enumerable and contained no matching record.
+    CompleteScan(CacheSource),
+    /// A gap could have hidden a matching record.
+    EvidenceGap(EvidenceGap),
+    /// The observation outside the cache from which an integrity step was derived.
+    Crosscheck(CrosscheckSource),
+}
+
+/// The observation record and the finding purely derived from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyncAssessment {
+    finding: SyncFinding,
+    sources: Vec<SyncEvidence>,
+    records: SyncRecords,
+}
+
+impl SyncAssessment {
+    pub(crate) fn finding(&self) -> SyncFinding {
+        self.finding
     }
-    for step in steps {
-        match fs::symlink_metadata(&step) {
-            Ok(metadata) if metadata.is_dir() => {}
-            Ok(_) => return Ok(Way::NotReal),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Way::Missing),
-            Err(error) => return Err(error),
+
+    #[cfg(test)]
+    pub(crate) fn from_parts(
+        finding: SyncFinding,
+        sources: Vec<SyncEvidence>,
+        records: SyncRecords,
+    ) -> Self {
+        Self {
+            finding,
+            sources,
+            records,
         }
     }
-    Ok(Way::Real)
 }
 
-fn record(path: &Path, project: &Path) -> Record {
-    let text = match file::read(path, MAX_RECORD) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Record::Elsewhere,
-        Err(_) => return Record::Unreadable,
-    };
-    let Ok(state) = serde_json::from_slice::<State>(&text) else {
-        return Record::Unreadable;
-    };
-    match state.last_sync {
-        None => Record::Elsewhere,
-        // Symposium records an absolute root; a relative one says nothing certain.
-        Some(last) if !last.root.is_absolute() => Record::Unreadable,
-        // A root that no longer resolves may have been the project, reached by a link.
-        Some(last) => match fs::canonicalize(&last.root) {
-            Ok(root) if root == project => Record::Project,
-            Ok(_) => Record::Elsewhere,
-            Err(_) => Record::Unreadable,
-        },
+/// The claim that Symposium recorded a successful sync, with its complete derivation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SyncRecorded {
+    finding: Finding<SyncRecordedClaim, SyncStep, SyncEvidence>,
+    records: SyncRecords,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SyncRecordedClaim;
+
+impl SyncRecorded {
+    pub(crate) fn status(&self) -> FindingStatus {
+        self.finding.status()
     }
+
+    pub(crate) fn ruleset_version(&self) -> u32 {
+        self.finding.ruleset().get()
+    }
+
+    pub(crate) fn proof(&self) -> &Proof<SyncStep, SyncEvidence> {
+        self.finding.proof()
+    }
+
+    pub(crate) fn records(&self) -> &SyncRecords {
+        &self.records
+    }
+}
+
+/// Infers what the retained cache says about a successful sync of `project`.
+///
+/// A matching record settles the positive claim even when another record is damaged.
+/// Absence is conclusive only after a complete scan.
+pub(crate) fn assess(records: SyncRecords, project: &PathIdentity) -> SyncAssessment {
+    let matching = records
+        .observations()
+        .iter()
+        .filter_map(|observation| match observation {
+            crate::observe::sync::SyncObservation::Successful { source, root }
+                if project.matches(root) =>
+            {
+                Some(SyncEvidence::Record(source.clone()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let (finding, sources) = if matching.is_empty() {
+        match records.completeness() {
+            Completeness::Complete { source } => (
+                SyncFinding::NotRecorded,
+                vec![SyncEvidence::CompleteScan(source.clone())],
+            ),
+            Completeness::Incomplete { .. } => (
+                SyncFinding::Unknown,
+                records
+                    .completeness()
+                    .gaps()
+                    .cloned()
+                    .map(SyncEvidence::EvidenceGap)
+                    .collect(),
+            ),
+        }
+    } else {
+        (SyncFinding::Recorded, matching)
+    };
+    SyncAssessment {
+        finding,
+        sources,
+        records,
+    }
+}
+
+/// Decides the `sync_recorded` claim from the cache assessment and every check made
+/// against observations outside that cache.
+pub(crate) fn decide(assessment: SyncAssessment, checks: Vec<Check>) -> SyncRecorded {
+    let SyncAssessment {
+        finding,
+        sources,
+        records,
+    } = assessment;
+    let cache_status = match finding {
+        SyncFinding::Recorded | SyncFinding::NotRecorded => FindingStatus::Satisfied,
+        SyncFinding::Unknown => FindingStatus::Unknown,
+    };
+    let cache = Proof::derived(
+        SyncStep::CacheFinding(finding),
+        cache_status,
+        sources.into_iter().map(Premise::evidence).collect(),
+    );
+    let (rule, status) = if checks.is_empty() {
+        match finding {
+            SyncFinding::Recorded => (
+                SyncRule::MatchingRecordSatisfiesSync,
+                FindingStatus::Satisfied,
+            ),
+            SyncFinding::NotRecorded => (
+                SyncRule::CompleteScanContradictsSync,
+                FindingStatus::Contradicted,
+            ),
+            SyncFinding::Unknown => (SyncRule::CacheEvidenceIncomplete, FindingStatus::Unknown),
+        }
+    } else {
+        (SyncRule::EvidenceContested, FindingStatus::Unknown)
+    };
+    let mut premises = Vec::with_capacity(1 + checks.len());
+    premises.push(Premise::derived(cache));
+    premises.extend(checks.into_iter().map(integrity_proof));
+    let proof = Proof::derived(SyncStep::Rule(rule), status, premises);
+    SyncRecorded {
+        finding: Finding::new(SyncRecordedClaim, RULESET_VERSION, proof),
+        records,
+    }
+}
+
+fn integrity_proof(check: Check) -> Premise<SyncStep, SyncEvidence> {
+    let (concern, source) = check.into_parts();
+    let (status, reason) = match concern {
+        Concern::Contradiction(reason) => (FindingStatus::Contradicted, reason),
+        Concern::Uncertainty(reason) => (FindingStatus::Unknown, reason),
+    };
+    Premise::derived(Proof::derived(
+        SyncStep::EvidenceIntegrity(reason),
+        status,
+        vec![Premise::evidence(SyncEvidence::Crosscheck(source))],
+    ))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
     use tempfile::TempDir;
 
     use super::*;
+    use crate::client::{HookEvent, HookEvidence, HookRuns};
+    use crate::expect::crosscheck::Source as CrosscheckSource;
+    use crate::observe::sync;
 
-    /// A trial's home and project, as the runner lays them out.
     struct Trial {
         _root: TempDir,
         home: PathBuf,
         project: PathBuf,
+        project_identity: PathIdentity,
     }
 
     impl Trial {
@@ -184,10 +227,12 @@ mod tests {
             let project = root.path().join("project");
             fs::create_dir_all(&home).unwrap();
             fs::create_dir_all(&project).unwrap();
+            let project_identity = PathIdentity::before_launch(&project);
             Self {
                 _root: root,
                 home,
                 project,
+                project_identity,
             }
         }
 
@@ -195,206 +240,350 @@ mod tests {
             self.home.join(".symposium/cache/workspaces")
         }
 
-        /// Writes `contents` as the record of the directory `name`.
-        fn record(&self, name: &str, contents: &str) -> PathBuf {
-            let dir = self.records().join(name);
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("state.json"), contents).unwrap();
-            dir.join("state.json")
+        fn record(&self, name: &str, contents: &str) {
+            let path = self.records().join(name).join("state.json");
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
         }
 
-        /// A record whose root is `root`, with the fields Symposium writes beside it.
         fn synced(&self, name: &str, root: &Path) {
-            let state = serde_json::json!({
-                "last-sync": {
-                    "root": root,
-                    "members": [root],
-                    "deps": [],
-                    "inputs": { root.join("Cargo.lock").to_string_lossy(): 1 },
+            self.record(
+                name,
+                &serde_json::json!({ "last-sync": { "root": root } }).to_string(),
+            );
+        }
+
+        fn assess(&self) -> SyncAssessment {
+            assess(
+                sync::read(&self.home, &self.records()),
+                &self.project_identity,
+            )
+        }
+    }
+
+    fn assessment(finding: SyncFinding) -> SyncAssessment {
+        let scan = CacheSource::named("sync-records");
+        let (sources, completeness) = match finding {
+            SyncFinding::Recorded => (
+                vec![SyncEvidence::Record(CacheSource::named(
+                    "sync-records/project-a/state.json",
+                ))],
+                Completeness::Complete {
+                    source: scan.clone(),
                 },
-            });
-            self.record(name, &state.to_string());
-        }
-
-        fn evidence(&self) -> SyncEvidence {
-            sync_record(&self.home, &self.records(), &self.project)
-        }
+            ),
+            SyncFinding::NotRecorded => (
+                vec![SyncEvidence::CompleteScan(scan.clone())],
+                Completeness::Complete {
+                    source: scan.clone(),
+                },
+            ),
+            SyncFinding::Unknown => {
+                let gap = EvidenceGap {
+                    source: CacheSource::named("sync-records/broken-a/state.json"),
+                    reason: crate::observe::sync::GapReason::Malformed,
+                };
+                (
+                    vec![SyncEvidence::EvidenceGap(gap.clone())],
+                    Completeness::Incomplete {
+                        first: gap,
+                        additional: Vec::new(),
+                    },
+                )
+            }
+        };
+        SyncAssessment::from_parts(finding, sources, SyncRecords::new(Vec::new(), completeness))
     }
 
     #[test]
-    fn a_record_of_the_project_is_recorded() {
+    fn a_matching_observation_establishes_a_successful_sync() {
         let trial = Trial::new();
-        trial.synced("project-0123abcd", &trial.project);
-
-        assert_eq!(trial.evidence(), SyncEvidence::Recorded);
-    }
-
-    #[test]
-    fn no_records_is_not_recorded() {
-        let trial = Trial::new();
-        assert_eq!(trial.evidence(), SyncEvidence::NotRecorded);
-
-        fs::create_dir_all(trial.records().join("project-0123abcd")).unwrap();
-        assert_eq!(trial.evidence(), SyncEvidence::NotRecorded);
-    }
-
-    #[test]
-    fn a_record_with_no_sync_is_not_recorded() {
-        let trial = Trial::new();
-        trial.record("project-0123abcd", r#"{"last-sync":null}"#);
-
-        assert_eq!(trial.evidence(), SyncEvidence::NotRecorded);
-    }
-
-    #[test]
-    fn a_record_of_another_root_is_not_the_projects() {
-        let trial = Trial::new();
-        let elsewhere = trial.home.join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        trial.synced("elsewhere-0123abcd", &elsewhere);
-
-        assert_eq!(trial.evidence(), SyncEvidence::NotRecorded);
-    }
-
-    #[test]
-    fn a_root_that_no_longer_resolves_is_unknown() {
-        let trial = Trial::new();
-        trial.synced("absent-0123abcd", &trial.home.join("absent"));
-
-        assert_eq!(trial.evidence(), SyncEvidence::Unknown);
-    }
-
-    #[test]
-    fn a_relative_root_is_unknown() {
-        let trial = Trial::new();
-        trial.synced("project-0123abcd", Path::new("project"));
-
-        assert_eq!(trial.evidence(), SyncEvidence::Unknown);
-    }
-
-    #[test]
-    fn a_record_that_cannot_be_read_is_unknown() {
-        for contents in [
-            "not json",
-            "{}",
-            r#"{"last-sync":"yesterday"}"#,
-            r#"{"last-sync":{}}"#,
-            r#"{"last-sync":{"root":7}}"#,
-        ] {
-            let trial = Trial::new();
-            trial.record("project-0123abcd", contents);
-
-            assert_eq!(trial.evidence(), SyncEvidence::Unknown, "{contents}");
-        }
-    }
-
-    #[test]
-    fn a_record_larger_than_any_sync_writes_is_unknown() {
-        let trial = Trial::new();
-        let padding = " ".repeat(MAX_RECORD as usize);
-        let root = serde_json::to_string(&trial.project).unwrap();
-        trial.record(
-            "project-0123abcd",
-            &format!(r#"{{"last-sync":{{"root":{root}}}}}{padding}"#),
+        let record = CacheSource::named("sync-records/project-a/state.json");
+        let records = SyncRecords::new(
+            vec![crate::observe::sync::SyncObservation::Successful {
+                source: record,
+                root: trial.project.clone(),
+            }],
+            Completeness::Complete {
+                source: CacheSource::named("sync-records"),
+            },
         );
 
-        assert_eq!(trial.evidence(), SyncEvidence::Unknown);
+        let assessment = assess(records, &trial.project_identity);
+
+        assert_eq!(assessment.finding, SyncFinding::Recorded);
+        assert!(matches!(assessment.sources[..], [SyncEvidence::Record(_)]));
     }
 
     #[test]
-    fn a_record_of_the_project_settles_it_whatever_else_is_there() {
+    fn a_complete_observation_without_a_match_establishes_absence() {
         let trial = Trial::new();
-        trial.record("broken-0123abcd", "not json");
-        trial.synced("project-0123abcd", &trial.project);
-        trial.record("zbroken-0123abcd", "not json");
+        let elsewhere = trial.home.join("elsewhere");
+        let scan = CacheSource::named("sync-records");
+        let records = SyncRecords::new(
+            vec![crate::observe::sync::SyncObservation::Successful {
+                source: CacheSource::named("sync-records/elsewhere-a/state.json"),
+                root: elsewhere,
+            }],
+            Completeness::Complete {
+                source: scan.clone(),
+            },
+        );
 
-        assert_eq!(trial.evidence(), SyncEvidence::Recorded);
+        let assessment = assess(records, &trial.project_identity);
+
+        assert_eq!(assessment.finding, SyncFinding::NotRecorded);
+        assert!(matches!(
+            assessment.sources[..],
+            [SyncEvidence::CompleteScan(_)]
+        ));
     }
 
     #[test]
-    fn the_verdict_follows_from_the_evidence() {
-        assert_eq!(SyncEvidence::Recorded.verdict(), Verdict::Pass);
-        assert_eq!(SyncEvidence::NotRecorded.verdict(), Verdict::Fail);
-        assert_eq!(SyncEvidence::Unknown.verdict(), Verdict::Inconclusive);
+    fn an_incomplete_observation_without_a_match_leaves_the_claim_unknown() {
+        let trial = Trial::new();
+        let gap = EvidenceGap {
+            source: CacheSource::named("sync-records/broken-a/state.json"),
+            reason: crate::observe::sync::GapReason::Malformed,
+        };
+        let records = SyncRecords::new(
+            Vec::new(),
+            Completeness::Incomplete {
+                first: gap,
+                additional: Vec::new(),
+            },
+        );
+
+        let assessment = assess(records, &trial.project_identity);
+
+        assert_eq!(assessment.finding, SyncFinding::Unknown);
+        assert!(matches!(
+            assessment.sources[..],
+            [SyncEvidence::EvidenceGap(_)]
+        ));
     }
 
-    /// Links need developer mode or elevation on Windows.
-    #[cfg(unix)]
-    mod links {
-        use std::os::unix::fs::symlink;
+    #[test]
+    fn a_matching_observation_settles_the_claim_despite_an_unrelated_gap() {
+        let trial = Trial::new();
+        let records = SyncRecords::new(
+            vec![crate::observe::sync::SyncObservation::Successful {
+                source: CacheSource::named("sync-records/project-b/state.json"),
+                root: trial.project.clone(),
+            }],
+            Completeness::Incomplete {
+                first: EvidenceGap {
+                    source: CacheSource::named("sync-records/broken-a/state.json"),
+                    reason: crate::observe::sync::GapReason::Malformed,
+                },
+                additional: Vec::new(),
+            },
+        );
 
-        use super::*;
+        let assessment = assess(records, &trial.project_identity);
 
-        #[test]
-        fn a_linked_record_is_unknown() {
-            let trial = Trial::new();
-            let forged = trial.home.join("forged.json");
-            let root = serde_json::to_string(&trial.project).unwrap();
-            fs::write(&forged, format!(r#"{{"last-sync":{{"root":{root}}}}}"#)).unwrap();
-            let dir = trial.records().join("project-0123abcd");
-            fs::create_dir_all(&dir).unwrap();
-            symlink(&forged, dir.join("state.json")).unwrap();
+        assert_eq!(assessment.finding, SyncFinding::Recorded);
+        assert!(matches!(assessment.sources[..], [SyncEvidence::Record(_)]));
+        assert_eq!(assessment.records.completeness().gaps().count(), 1);
+    }
 
-            assert_eq!(trial.evidence(), SyncEvidence::Unknown);
+    #[test]
+    fn every_cache_finding_has_an_explicit_rule_and_status() {
+        let cases = [
+            (
+                SyncFinding::Recorded,
+                SyncRule::MatchingRecordSatisfiesSync,
+                FindingStatus::Satisfied,
+                FindingStatus::Satisfied,
+            ),
+            (
+                SyncFinding::NotRecorded,
+                SyncRule::CompleteScanContradictsSync,
+                FindingStatus::Contradicted,
+                FindingStatus::Satisfied,
+            ),
+            (
+                SyncFinding::Unknown,
+                SyncRule::CacheEvidenceIncomplete,
+                FindingStatus::Unknown,
+                FindingStatus::Unknown,
+            ),
+        ];
+
+        for (cache_finding, rule, status, cache_status) in cases {
+            let assessment = assessment(cache_finding);
+            let sources = assessment.sources.clone();
+
+            let recorded = decide(assessment, Vec::new());
+            let cache = Proof::derived(
+                SyncStep::CacheFinding(cache_finding),
+                cache_status,
+                sources.into_iter().map(Premise::evidence).collect(),
+            );
+            let expected =
+                Proof::derived(SyncStep::Rule(rule), status, vec![Premise::derived(cache)]);
+
+            assert_eq!(recorded.status(), status);
+            assert_eq!(recorded.ruleset_version(), 1);
+            assert_eq!(recorded.proof(), &expected);
         }
+    }
 
-        #[test]
-        fn a_linked_directory_on_the_way_is_unknown() {
-            for linked in [
-                ".symposium",
-                ".symposium/cache",
-                ".symposium/cache/workspaces",
-            ] {
-                let trial = Trial::new();
-                let elsewhere = trial.home.join("elsewhere");
-                fs::create_dir_all(&elsewhere).unwrap();
-                let link = trial.home.join(linked);
-                fs::create_dir_all(link.parent().unwrap()).unwrap();
-                symlink(&elsewhere, &link).unwrap();
+    #[test]
+    fn concerns_are_integrity_steps_and_leave_the_claim_unknown() {
+        let contradiction = Reason::HookAbsent {
+            event: HookEvent::SessionStart,
+        };
+        let assessment = assessment(SyncFinding::Recorded);
+        let cache_sources = assessment.sources.clone();
+        let hooks = HookEvidence::Reported(HookRuns {
+            runs: Vec::new(),
+            observed: &[HookEvent::SessionStart],
+            complete: true,
+        });
 
-                assert_eq!(trial.evidence(), SyncEvidence::Unknown, "{linked}");
+        let recorded = decide(
+            assessment,
+            crate::expect::crosscheck::sync_record(SyncFinding::Recorded, &hooks),
+        );
+        let cache = Proof::derived(
+            SyncStep::CacheFinding(SyncFinding::Recorded),
+            FindingStatus::Satisfied,
+            cache_sources.into_iter().map(Premise::evidence).collect(),
+        );
+        let integrity = Premise::derived(Proof::derived(
+            SyncStep::EvidenceIntegrity(contradiction),
+            FindingStatus::Contradicted,
+            vec![Premise::evidence(SyncEvidence::Crosscheck(
+                CrosscheckSource::HookRecord {
+                    event: HookEvent::SessionStart,
+                    results: Vec::new(),
+                    complete: true,
+                },
+            ))],
+        ));
+        let expected = Proof::derived(
+            SyncStep::Rule(SyncRule::EvidenceContested),
+            FindingStatus::Unknown,
+            vec![Premise::derived(cache), integrity],
+        );
+
+        assert_eq!(recorded.status(), FindingStatus::Unknown);
+        assert_eq!(recorded.proof(), &expected);
+    }
+
+    #[test]
+    fn every_cache_finding_becomes_unknown_when_integrity_is_contested() {
+        let cases = [
+            (
+                Concern::Contradiction(Reason::HookAbsent {
+                    event: HookEvent::SessionStart,
+                }),
+                CrosscheckSource::HookRecord {
+                    event: HookEvent::SessionStart,
+                    results: Vec::new(),
+                    complete: true,
+                },
+                FindingStatus::Contradicted,
+            ),
+            (
+                Concern::Uncertainty(Reason::HookRecordIncomplete {
+                    event: HookEvent::SessionStart,
+                }),
+                CrosscheckSource::HookRecord {
+                    event: HookEvent::SessionStart,
+                    results: Vec::new(),
+                    complete: false,
+                },
+                FindingStatus::Unknown,
+            ),
+        ];
+
+        for cache_finding in [
+            SyncFinding::Recorded,
+            SyncFinding::NotRecorded,
+            SyncFinding::Unknown,
+        ] {
+            for (concern, source, integrity_status) in &cases {
+                let recorded = decide(
+                    assessment(cache_finding),
+                    vec![Check::from_parts(concern.clone(), source.clone())],
+                );
+                let proof = recorded.proof();
+
+                assert_eq!(recorded.status(), FindingStatus::Unknown);
+                assert_eq!(proof.step(), &SyncStep::Rule(SyncRule::EvidenceContested));
+                assert_eq!(proof.premises().len(), 2);
+                let Premise::Derived(integrity) = &proof.premises()[1] else {
+                    panic!("the outside check must remain a derived integrity step");
+                };
+                assert_eq!(integrity.status(), *integrity_status);
+                assert_eq!(
+                    integrity.premises(),
+                    [Premise::evidence(SyncEvidence::Crosscheck(source.clone()))]
+                );
             }
         }
-
-        #[test]
-        fn a_linked_home_is_unknown() {
-            let trial = Trial::new();
-            let real_home = trial.home.with_file_name("real-home");
-            fs::rename(&trial.home, &real_home).unwrap();
-            symlink(&real_home, &trial.home).unwrap();
-            trial.synced("project-0123abcd", &trial.project);
-
-            assert_eq!(trial.evidence(), SyncEvidence::Unknown);
-        }
-
-        #[test]
-        fn a_linked_record_directory_is_unknown() {
-            let trial = Trial::new();
-            let elsewhere = trial.home.join("elsewhere");
-            fs::create_dir_all(&elsewhere).unwrap();
-            fs::create_dir_all(trial.records()).unwrap();
-            symlink(&elsewhere, trial.records().join("project-0123abcd")).unwrap();
-
-            assert_eq!(trial.evidence(), SyncEvidence::Unknown);
-        }
-
-        #[test]
-        fn a_project_reached_through_a_link_is_the_same_project() {
-            let trial = Trial::new();
-            let linked = trial.home.join("linked-project");
-            symlink(&trial.project, &linked).unwrap();
-            trial.synced("project-0123abcd", &linked);
-
-            assert_eq!(trial.evidence(), SyncEvidence::Recorded);
-        }
     }
 
-    /// The real hook's record, read by this reader: the contract between them. Runs
-    /// the `symposium` built from this checkout in a trial under real `srt`.
+    #[test]
+    fn a_historical_path_is_compared_by_its_pre_launch_identity() {
+        let trial = Trial::new();
+        let absent = trial.home.join("absent");
+        trial.synced("absent-a", &absent);
+
+        let assessment = trial.assess();
+
+        assert_eq!(assessment.finding, SyncFinding::NotRecorded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_alias_captured_before_launch_matches_without_being_resolved_afterward() {
+        use std::os::unix::fs::symlink;
+
+        let root = TempDir::new().unwrap();
+        let real = root.path().join("real-project");
+        fs::create_dir(&real).unwrap();
+        let linked = root.path().join("linked-project");
+        symlink(&real, &linked).unwrap();
+        let identity = PathIdentity::before_launch(&linked);
+        let home = root.path().join("home");
+        let records = home.join(".symposium/cache/workspaces");
+        let state = records.join("project-a/state.json");
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(
+            &state,
+            serde_json::json!({ "last-sync": { "root": real } }).to_string(),
+        )
+        .unwrap();
+
+        let assessment = assess(sync::read(&home, &records), &identity);
+
+        assert_eq!(assessment.finding, SyncFinding::Recorded);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_added_after_launch_cannot_relabel_a_historical_root() {
+        use std::os::unix::fs::symlink;
+
+        let trial = Trial::new();
+        let decoy = trial.home.join("decoy-project");
+        symlink(&trial.project, &decoy).unwrap();
+        trial.synced("decoy-a", &decoy);
+
+        let assessment = trial.assess();
+
+        assert_eq!(assessment.finding, SyncFinding::NotRecorded);
+    }
+
+    /// The real hook's record, read by this reader and interpreted by this rule: the
+    /// contract between the producer, observation layer, and expectation layer.
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs node, srt, and bubblewrap installed, and builds symposium"]
-    fn the_session_start_hook_records_a_sync_this_reader_reads() {
+    fn the_session_start_hook_records_a_sync_this_rule_recognizes() {
         use crate::run::Configuration;
         use crate::run::client::Client;
         use crate::run::stage::{Audience, Tool};
@@ -406,13 +595,13 @@ mod tests {
         let trial = real.trial(1, Configuration::Symposium);
         real.set_up_symposium(&trial, Client::ClaudeCode);
         let records = trial.sync_records();
+        let project = PathIdentity::before_launch(&trial.project());
         assert!(!records.exists(), "a record before the hook ran");
         let finished = real.run_session_start(&trial);
 
         assert!(finished.succeeded(), "{}", finished.stderr.tail());
-        assert_eq!(
-            sync_record(&trial.home(), &records, &trial.project()),
-            SyncEvidence::Recorded
-        );
+        let assessment = assess(sync::read(&trial.home(), &records), &project);
+        let recorded = decide(assessment, Vec::new());
+        assert_eq!(recorded.status(), FindingStatus::Satisfied);
     }
 }
