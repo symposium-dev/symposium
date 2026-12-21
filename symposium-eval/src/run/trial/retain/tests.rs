@@ -152,6 +152,60 @@ fn readable_sync_sources_name_the_raw_retained_files() {
 }
 
 #[test]
+fn hook_observation_sources_name_the_raw_retained_files() {
+    use crate::observe::hook;
+
+    let temp = TempDir::new().unwrap();
+    let root = finished_trial(temp.path());
+    fs::write(
+        root.join("evidence/hook-trace.jsonl"),
+        concat!(
+            r#"{"event":"SessionStart","agent":"claude","exit_code":0}"#,
+            "\nnot json",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("evidence/hook-records.jsonl"),
+        concat!(r#"{"hook":"format-on-stop","exit_code":0}"#, "\nnot json"),
+    )
+    .unwrap();
+    let trace = hook::trace(&root.join("evidence/hook-trace.jsonl"));
+    let records = hook::records(&root.join("evidence/hook-records.jsonl"));
+    let kept = temp.path().join("kept");
+
+    done(&root, Configuration::Symposium, true)
+        .retain(&kept)
+        .unwrap();
+
+    for source in trace
+        .observations()
+        .iter()
+        .map(|observation| &observation.source)
+        .chain(
+            records
+                .observations()
+                .iter()
+                .map(|observation| &observation.source),
+        )
+    {
+        assert!(kept.join(source.path()).is_file(), "{}", source.path());
+    }
+    for gap in trace
+        .completeness()
+        .gaps()
+        .chain(records.completeness().gaps())
+    {
+        assert_eq!(gap.reason, hook::GapReason::Malformed);
+        assert!(
+            kept.join(gap.source.path()).is_file(),
+            "{}",
+            gap.source.path()
+        );
+    }
+}
+
+#[test]
 fn reserved_hook_log_names_are_never_retained_as_trees() {
     let temp = TempDir::new().unwrap();
     let root = finished_trial(temp.path());
@@ -181,7 +235,7 @@ fn reserved_hook_log_names_are_never_retained_as_trees() {
 
 #[test]
 fn over_limit_hook_logs_are_not_retained() {
-    use super::MAX_HOOK_LOG_BYTES;
+    use crate::observe::hook::MAX_LOG_BYTES;
 
     let temp = TempDir::new().unwrap();
     let root = finished_trial(temp.path());
@@ -193,7 +247,7 @@ fn over_limit_hook_logs_are_not_retained() {
             .write(true)
             .open(path)
             .unwrap()
-            .set_len(MAX_HOOK_LOG_BYTES + 1)
+            .set_len(MAX_LOG_BYTES + 1)
             .unwrap();
     }
     let kept = temp.path().join("kept");

@@ -136,6 +136,7 @@ impl<S: Sandbox> Driver<'_, S> {
                 symposium,
                 client,
                 project,
+                task.expected_hooks(),
                 facts,
                 outside,
                 self.uses(&execution),

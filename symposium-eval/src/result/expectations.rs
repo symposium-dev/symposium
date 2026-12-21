@@ -5,17 +5,24 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::concern::{ConcernRecord, ReasonRecord};
+use super::hook::{HookResultRecord, event_name};
 use super::session::EvidenceGapRecord;
-use crate::client::{HookEvent, HookResult, ObservedPath, ToolResult};
+use crate::client::{ObservedPath, ToolResult};
 use crate::expect::config::{Change as ConfigChangeKind, Root as ConfigRoot};
 use crate::expect::crosscheck::Source as CrosscheckSource;
 use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
+use crate::expect::hooks::{
+    HookEvidence as HookProofEvidence, HookFinding, HookRule, HookStep, HookSucceeded,
+};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
-use crate::expect::log::CallEvidence;
 use crate::expect::sync::{SyncEvidence, SyncFinding, SyncRecorded, SyncRule, SyncStep};
 use crate::expect::{
     FindingStatus, Premise, Proof, SkillLoadFinding, SkillUse, SkillUseRule, SkillUseSource,
     SkillUseStep, UseAssertion, Verdict,
+};
+use crate::observe::hook::{
+    Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
+    HookLog, HookObservation, PluginCall, TraceCall,
 };
 use crate::observe::sync::{
     Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
@@ -24,13 +31,14 @@ use crate::observe::sync::{
 #[derive(Debug, Serialize)]
 pub(super) struct ExpectationsRecord {
     skills: BTreeMap<String, SkillRecord>,
-    hooks: BTreeMap<String, HookRecord>,
+    hooks: HooksRecord,
     sync: SyncRecord,
 }
 
 #[derive(Debug, Serialize)]
 struct SyncRecord {
-    session_start: EvidenceRecord,
+    hook_trace: HookTraceRecord,
+    session_start: HookSucceededRecord,
     sync_recorded: SyncRecordedRecord,
 }
 
@@ -41,6 +49,173 @@ struct SyncRecordedRecord {
     proof: SyncProofRecord,
     observations: Vec<SyncObservationRecord>,
     completeness: SyncCompletenessRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct HooksRecord {
+    observations: Vec<PluginObservationRecord>,
+    completeness: HookCompletenessRecord,
+    expectations: BTreeMap<String, ExpectedHookRecord>,
+}
+
+#[derive(Debug, Serialize)]
+struct HookTraceRecord {
+    observations: Vec<TraceObservationRecord>,
+    completeness: HookCompletenessRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct HookSucceededRecord {
+    status: FindingStatusRecord,
+    ruleset_version: u32,
+    proof: HookProofRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct HookProofRecord {
+    status: FindingStatusRecord,
+    #[serde(flatten)]
+    step: HookStepRecord,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    premises: Vec<HookPremiseRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HookStepRecord {
+    Rule {
+        rule: HookRuleRecord,
+    },
+    LogFinding {
+        finding: HookFindingRecord,
+    },
+    EvidenceIntegrity {
+        #[serde(flatten)]
+        reason: ReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum HookPremiseRecord {
+    Derived(HookProofRecord),
+    Evidence(HookEvidenceRecord),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HookEvidenceRecord {
+    Evidence { source: HookSourceRecord },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HookRuleRecord {
+    SuccessfulCallSatisfiesHook,
+    FailedCallContradictsHook,
+    CompleteScanContradictsHook,
+    HookEvidenceIncomplete,
+    EvidenceContested,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HookFindingRecord {
+    Succeeded,
+    Failed,
+    NotObserved,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum HookSourceRecord {
+    Log(HookLogSourceRecord),
+    Crosscheck(IntegritySourceRecord),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum HookLogSourceRecord {
+    Observation {
+        source: String,
+        line: usize,
+    },
+    CompleteScan {
+        source: String,
+    },
+    EvidenceGap {
+        source: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        line: Option<usize>,
+        reason: HookGapReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum IntegritySourceRecord {
+    HookRecord {
+        event: String,
+        results: Vec<HookResultRecord>,
+        complete: bool,
+    },
+    ActivityIncomplete,
+    Mutation {
+        path: ObservedPathRecord,
+        result: ToolResultRecord,
+    },
+    Command {
+        text: CappedTextRecord,
+        result: ToolResultRecord,
+    },
+    ConfigChange {
+        root: ConfigRootRecord,
+        file: &'static str,
+        change: ConfigChangeRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct TraceObservationRecord {
+    source: String,
+    line: usize,
+    event: String,
+    agent: String,
+    exit_code: u8,
+}
+
+#[derive(Debug, Serialize)]
+struct PluginObservationRecord {
+    source: String,
+    line: usize,
+    hook: String,
+    exit_code: u8,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum HookCompletenessRecord {
+    Complete { source: String },
+    Incomplete { gaps: Vec<HookGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+struct HookGapRecord {
+    source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+    reason: HookGapReasonRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HookGapReasonRecord {
+    Unreadable,
+    Malformed,
+    LineTooLong,
+    Truncated,
+    ScanLimitExceeded,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,8 +273,15 @@ enum SyncFindingRecord {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(untagged)]
 enum SyncSourceRecord {
+    Cache(SyncCacheSourceRecord),
+    Crosscheck(IntegritySourceRecord),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum SyncCacheSourceRecord {
     Record {
         source: String,
     },
@@ -109,44 +291,6 @@ enum SyncSourceRecord {
     EvidenceGap {
         source: String,
         reason: SyncGapReasonRecord,
-    },
-    HookRecord {
-        event: String,
-        results: Vec<HookResultRecord>,
-        complete: bool,
-    },
-    ActivityIncomplete,
-    Mutation {
-        path: ObservedPathRecord,
-        result: ToolResultRecord,
-    },
-    Command {
-        text: CappedTextRecord,
-        result: ToolResultRecord,
-    },
-    ConfigChange {
-        root: ConfigRootRecord,
-        file: &'static str,
-        change: ConfigChangeRecord,
-    },
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-enum HookResultRecord {
-    Succeeded {
-        exit_code: Option<i32>,
-    },
-    Failed {
-        exit_code: Option<i32>,
-    },
-    Cancelled {
-        exit_code: Option<i32>,
-    },
-    NoResponse,
-    Other {
-        outcome: String,
-        exit_code: Option<i32>,
     },
 }
 
@@ -243,10 +387,6 @@ enum VerdictRecord {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum EvidenceKind {
-    Succeeded,
-    Failed,
-    Missing,
-    Unknown,
     Absent,
     Matching,
     Differing,
@@ -257,9 +397,9 @@ enum EvidenceKind {
 }
 
 #[derive(Debug, Serialize)]
-struct HookRecord {
+struct ExpectedHookRecord {
     #[serde(flatten)]
-    expectation: EvidenceRecord,
+    expectation: HookSucceededRecord,
     event: String,
     records: usize,
 }
@@ -360,21 +500,25 @@ impl From<&Expectations> for ExpectationsRecord {
     fn from(expectations: &Expectations) -> Self {
         Self {
             skills: skills(&expectations.installs, &expectations.uses),
-            hooks: expectations
-                .hooks
-                .iter()
-                .map(|checked| {
-                    (
-                        checked.decided.hook.name.to_string(),
-                        HookRecord::from(checked),
-                    )
-                })
-                .collect(),
-            sync: SyncRecord {
-                session_start: EvidenceRecord::new(
-                    &expectations.session_start,
-                    EvidenceKind::from(expectations.session_start.decided),
+            hooks: HooksRecord {
+                observations: expectations
+                    .hook_records
+                    .observations()
+                    .iter()
+                    .map(PluginObservationRecord::from)
+                    .collect(),
+                completeness: HookCompletenessRecord::from(
+                    expectations.hook_records.completeness(),
                 ),
+                expectations: expectations
+                    .hooks
+                    .iter()
+                    .map(|hook| (hook.hook().name.to_string(), ExpectedHookRecord::from(hook)))
+                    .collect(),
+            },
+            sync: SyncRecord {
+                hook_trace: HookTraceRecord::from(&expectations.hook_trace),
+                session_start: HookSucceededRecord::from(&expectations.session_start),
                 sync_recorded: SyncRecordedRecord::from(&expectations.sync),
             },
         }
@@ -418,13 +562,25 @@ impl EvidenceRecord {
     }
 }
 
-impl From<&Checked<HookExpectation>> for HookRecord {
-    fn from(checked: &Checked<HookExpectation>) -> Self {
-        let hook = &checked.decided;
+impl From<&HookExpectation> for ExpectedHookRecord {
+    fn from(hook: &HookExpectation) -> Self {
         Self {
-            expectation: EvidenceRecord::new(checked, EvidenceKind::from(hook.evidence)),
-            event: event_name(&hook.hook.event).to_owned(),
+            expectation: HookSucceededRecord::from(&hook.finding),
+            event: event_name(&hook.hook().event).to_owned(),
             records: hook.records,
+        }
+    }
+}
+
+impl From<&HookLog<TraceCall>> for HookTraceRecord {
+    fn from(log: &HookLog<TraceCall>) -> Self {
+        Self {
+            observations: log
+                .observations()
+                .iter()
+                .map(TraceObservationRecord::from)
+                .collect(),
+            completeness: HookCompletenessRecord::from(log.completeness()),
         }
     }
 }
@@ -535,17 +691,6 @@ impl From<Verdict> for VerdictRecord {
     }
 }
 
-impl From<CallEvidence> for EvidenceKind {
-    fn from(evidence: CallEvidence) -> Self {
-        match evidence {
-            CallEvidence::Succeeded => Self::Succeeded,
-            CallEvidence::Failed => Self::Failed,
-            CallEvidence::Missing => Self::Missing,
-            CallEvidence::Unknown => Self::Unknown,
-        }
-    }
-}
-
 impl From<InstallEvidence> for EvidenceKind {
     fn from(evidence: InstallEvidence) -> Self {
         match evidence {
@@ -556,6 +701,208 @@ impl From<InstallEvidence> for EvidenceKind {
             InstallEvidence::Unreadable => Self::Unreadable,
             InstallEvidence::Unidentified => Self::Unidentified,
             InstallEvidence::NoSource => Self::NoSource,
+        }
+    }
+}
+
+impl<C> From<&HookSucceeded<C>> for HookSucceededRecord {
+    fn from(succeeded: &HookSucceeded<C>) -> Self {
+        Self {
+            status: FindingStatusRecord::from(succeeded.status()),
+            ruleset_version: succeeded.ruleset_version(),
+            proof: HookProofRecord::from(succeeded.proof()),
+        }
+    }
+}
+
+impl From<&Proof<HookStep, HookProofEvidence>> for HookProofRecord {
+    fn from(proof: &Proof<HookStep, HookProofEvidence>) -> Self {
+        Self {
+            status: FindingStatusRecord::from(proof.status()),
+            step: HookStepRecord::from(proof.step()),
+            premises: proof
+                .premises()
+                .iter()
+                .map(HookPremiseRecord::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&Premise<HookStep, HookProofEvidence>> for HookPremiseRecord {
+    fn from(premise: &Premise<HookStep, HookProofEvidence>) -> Self {
+        match premise {
+            Premise::Derived(proof) => Self::Derived(HookProofRecord::from(proof)),
+            Premise::Evidence(source) => Self::Evidence(HookEvidenceRecord::Evidence {
+                source: HookSourceRecord::from(source),
+            }),
+        }
+    }
+}
+
+impl From<&HookStep> for HookStepRecord {
+    fn from(step: &HookStep) -> Self {
+        match step {
+            HookStep::Rule(rule) => Self::Rule {
+                rule: HookRuleRecord::from(*rule),
+            },
+            HookStep::LogFinding(finding) => Self::LogFinding {
+                finding: HookFindingRecord::from(*finding),
+            },
+            HookStep::EvidenceIntegrity(reason) => Self::EvidenceIntegrity {
+                reason: ReasonRecord::from(reason),
+            },
+        }
+    }
+}
+
+impl From<HookRule> for HookRuleRecord {
+    fn from(rule: HookRule) -> Self {
+        match rule {
+            HookRule::SuccessfulCallSatisfiesHook => Self::SuccessfulCallSatisfiesHook,
+            HookRule::FailedCallContradictsHook => Self::FailedCallContradictsHook,
+            HookRule::CompleteScanContradictsHook => Self::CompleteScanContradictsHook,
+            HookRule::HookEvidenceIncomplete => Self::HookEvidenceIncomplete,
+            HookRule::EvidenceContested => Self::EvidenceContested,
+        }
+    }
+}
+
+impl From<HookFinding> for HookFindingRecord {
+    fn from(finding: HookFinding) -> Self {
+        match finding {
+            HookFinding::Succeeded => Self::Succeeded,
+            HookFinding::Failed => Self::Failed,
+            HookFinding::NotObserved => Self::NotObserved,
+            HookFinding::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<&HookProofEvidence> for HookSourceRecord {
+    fn from(source: &HookProofEvidence) -> Self {
+        match source {
+            HookProofEvidence::Observation(source) => Self::Log(HookLogSourceRecord::Observation {
+                source: source.path().to_owned(),
+                line: source
+                    .line_number()
+                    .expect("a hook observation names its line")
+                    .get(),
+            }),
+            HookProofEvidence::CompleteScan(source) => {
+                Self::Log(HookLogSourceRecord::CompleteScan {
+                    source: source.path().to_owned(),
+                })
+            }
+            HookProofEvidence::EvidenceGap(gap) => Self::Log(HookLogSourceRecord::EvidenceGap {
+                source: gap.source.path().to_owned(),
+                line: gap.source.line_number().map(std::num::NonZeroUsize::get),
+                reason: HookGapReasonRecord::from(gap.reason),
+            }),
+            HookProofEvidence::Crosscheck(source) => {
+                Self::Crosscheck(IntegritySourceRecord::from(source))
+            }
+        }
+    }
+}
+
+impl From<&CrosscheckSource> for IntegritySourceRecord {
+    fn from(source: &CrosscheckSource) -> Self {
+        match source {
+            CrosscheckSource::HookRecord {
+                event,
+                results,
+                complete,
+            } => Self::HookRecord {
+                event: event_name(event).to_owned(),
+                results: results.iter().map(HookResultRecord::from).collect(),
+                complete: *complete,
+            },
+            CrosscheckSource::ActivityIncomplete => Self::ActivityIncomplete,
+            CrosscheckSource::Mutation(mutation) => Self::Mutation {
+                path: ObservedPathRecord::from(&mutation.path),
+                result: ToolResultRecord::from(mutation.result),
+            },
+            CrosscheckSource::Command(command) => Self::Command {
+                text: CappedTextRecord {
+                    prefix: command.text.prefix.clone(),
+                    original_bytes: command.text.original_bytes,
+                },
+                result: ToolResultRecord::from(command.result),
+            },
+            CrosscheckSource::ConfigChange(change) => Self::ConfigChange {
+                root: ConfigRootRecord::from(change.root),
+                file: change.file,
+                change: ConfigChangeRecord::from(change.change),
+            },
+        }
+    }
+}
+
+impl From<&HookObservation<TraceCall>> for TraceObservationRecord {
+    fn from(observation: &HookObservation<TraceCall>) -> Self {
+        let call = &observation.value;
+        Self {
+            source: observation.source.path().to_owned(),
+            line: observation
+                .source
+                .line_number()
+                .expect("a hook observation names its line")
+                .get(),
+            event: call.event.clone(),
+            agent: call.agent.clone(),
+            exit_code: call.exit_code,
+        }
+    }
+}
+
+impl From<&HookObservation<PluginCall>> for PluginObservationRecord {
+    fn from(observation: &HookObservation<PluginCall>) -> Self {
+        let call = &observation.value;
+        Self {
+            source: observation.source.path().to_owned(),
+            line: observation
+                .source
+                .line_number()
+                .expect("a hook observation names its line")
+                .get(),
+            hook: call.hook.clone(),
+            exit_code: call.exit_code,
+        }
+    }
+}
+
+impl From<&HookCompleteness> for HookCompletenessRecord {
+    fn from(completeness: &HookCompleteness) -> Self {
+        match completeness {
+            HookCompleteness::Complete { source } => Self::Complete {
+                source: source.path().to_owned(),
+            },
+            HookCompleteness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(HookGapRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<&HookEvidenceGap> for HookGapRecord {
+    fn from(gap: &HookEvidenceGap) -> Self {
+        Self {
+            source: gap.source.path().to_owned(),
+            line: gap.source.line_number().map(std::num::NonZeroUsize::get),
+            reason: HookGapReasonRecord::from(gap.reason),
+        }
+    }
+}
+
+impl From<HookGapReason> for HookGapReasonRecord {
+    fn from(reason: HookGapReason) -> Self {
+        match reason {
+            HookGapReason::Unreadable => Self::Unreadable,
+            HookGapReason::Malformed => Self::Malformed,
+            HookGapReason::LineTooLong => Self::LineTooLong,
+            HookGapReason::Truncated => Self::Truncated,
+            HookGapReason::ScanLimitExceeded => Self::ScanLimitExceeded,
         }
     }
 }
@@ -642,71 +989,21 @@ impl From<SyncFinding> for SyncFindingRecord {
 impl From<&SyncEvidence> for SyncSourceRecord {
     fn from(source: &SyncEvidence) -> Self {
         match source {
-            SyncEvidence::Record(source) => Self::Record {
+            SyncEvidence::Record(source) => Self::Cache(SyncCacheSourceRecord::Record {
                 source: source.as_str().to_owned(),
-            },
-            SyncEvidence::CompleteScan(source) => Self::CompleteScan {
-                source: source.as_str().to_owned(),
-            },
-            SyncEvidence::EvidenceGap(gap) => Self::EvidenceGap {
+            }),
+            SyncEvidence::CompleteScan(source) => {
+                Self::Cache(SyncCacheSourceRecord::CompleteScan {
+                    source: source.as_str().to_owned(),
+                })
+            }
+            SyncEvidence::EvidenceGap(gap) => Self::Cache(SyncCacheSourceRecord::EvidenceGap {
                 source: gap.source.as_str().to_owned(),
                 reason: SyncGapReasonRecord::from(gap.reason),
-            },
-            SyncEvidence::Crosscheck(source) => Self::from(source),
-        }
-    }
-}
-
-impl From<&CrosscheckSource> for SyncSourceRecord {
-    fn from(source: &CrosscheckSource) -> Self {
-        match source {
-            CrosscheckSource::HookRecord {
-                event,
-                results,
-                complete,
-            } => Self::HookRecord {
-                event: event_name(event).to_owned(),
-                results: results.iter().map(HookResultRecord::from).collect(),
-                complete: *complete,
-            },
-            CrosscheckSource::ActivityIncomplete => Self::ActivityIncomplete,
-            CrosscheckSource::Mutation(mutation) => Self::Mutation {
-                path: ObservedPathRecord::from(&mutation.path),
-                result: ToolResultRecord::from(mutation.result),
-            },
-            CrosscheckSource::Command(command) => Self::Command {
-                text: CappedTextRecord {
-                    prefix: command.text.prefix.clone(),
-                    original_bytes: command.text.original_bytes,
-                },
-                result: ToolResultRecord::from(command.result),
-            },
-            CrosscheckSource::ConfigChange(change) => Self::ConfigChange {
-                root: ConfigRootRecord::from(change.root),
-                file: change.file,
-                change: ConfigChangeRecord::from(change.change),
-            },
-        }
-    }
-}
-
-impl From<&HookResult> for HookResultRecord {
-    fn from(result: &HookResult) -> Self {
-        match result {
-            HookResult::Succeeded { exit_code } => Self::Succeeded {
-                exit_code: *exit_code,
-            },
-            HookResult::Failed { exit_code } => Self::Failed {
-                exit_code: *exit_code,
-            },
-            HookResult::Cancelled { exit_code } => Self::Cancelled {
-                exit_code: *exit_code,
-            },
-            HookResult::NoResponse => Self::NoResponse,
-            HookResult::Other { outcome, exit_code } => Self::Other {
-                outcome: outcome.clone(),
-                exit_code: *exit_code,
-            },
+            }),
+            SyncEvidence::Crosscheck(source) => {
+                Self::Crosscheck(IntegritySourceRecord::from(source))
+            }
         }
     }
 }
@@ -801,14 +1098,5 @@ impl From<GapReason> for SyncGapReasonRecord {
             GapReason::ScanLimitExceeded => Self::ScanLimitExceeded,
             GapReason::UnrepresentableEntry => Self::UnrepresentableEntry,
         }
-    }
-}
-
-/// An event by Symposium's name for it.
-pub(super) fn event_name(event: &HookEvent) -> &str {
-    match event {
-        HookEvent::SessionStart => "SessionStart",
-        HookEvent::Stop => "Stop",
-        HookEvent::Other(name) => name,
     }
 }

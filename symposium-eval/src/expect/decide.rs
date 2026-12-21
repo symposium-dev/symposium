@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 
 use super::config::ConfigChange;
 use super::crosscheck::{self, Concern, Extent, Protected, ProtectedRoot};
+use super::hooks::{Counted, HookSucceeded};
 use super::installed::{self, SkillInstall};
-use super::log::{CallEvidence, Counted};
 use super::sync::{self, SyncRecorded};
-use super::{SkillUse, Verdict, hooks, trace};
+use super::{SkillUse, Verdict, hooks};
 use crate::client::{HookEvent, HookEvidence, InstalledSkill, ToolActivity};
+use crate::observe::hook::{self as hook_observations, HookLog, PluginCall, TraceCall};
 use crate::observe::path::PathIdentity;
 use crate::observe::sync::{self as sync_observations, SyncRecords};
 use crate::run::client::Client;
@@ -34,12 +35,6 @@ impl<'a> SymposiumTrial<'a> {
 /// Evidence that decides an expectation on its own.
 pub(crate) trait HasVerdict {
     fn verdict(&self) -> Verdict;
-}
-
-impl HasVerdict for CallEvidence {
-    fn verdict(&self) -> Verdict {
-        CallEvidence::verdict(*self)
-    }
 }
 
 impl HasVerdict for SkillInstall {
@@ -73,26 +68,25 @@ impl<T: HasVerdict> Checked<T> {
 }
 
 /// One `[expected] hooks` entry and what the hook records showed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct HookExpectation {
-    pub(crate) hook: ExpectedHook,
-    pub(crate) evidence: CallEvidence,
+    pub(crate) finding: HookSucceeded<ExpectedHook>,
     /// How many records the hook left, among those that can be read.
     pub(crate) records: usize,
 }
 
-impl HasVerdict for HookExpectation {
-    fn verdict(&self) -> Verdict {
-        self.evidence.verdict()
+impl HookExpectation {
+    pub(crate) fn hook(&self) -> &ExpectedHook {
+        self.finding.claim()
     }
 }
 
 /// What a Symposium trial left, read once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Facts {
-    pub(crate) session_start: CallEvidence,
+    pub(crate) hook_trace: HookLog<TraceCall>,
+    pub(crate) hook_records: HookLog<PluginCall>,
     pub(crate) sync: SyncRecords,
-    pub(crate) hooks: Vec<HookExpectation>,
     pub(crate) installs: Vec<SkillInstall>,
 }
 
@@ -105,11 +99,13 @@ pub(crate) struct Outside<'a> {
 }
 
 /// Every expectation of a Symposium trial, decided.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Expectations {
-    pub(crate) session_start: Checked<CallEvidence>,
+    pub(crate) hook_trace: HookLog<TraceCall>,
+    pub(crate) session_start: HookSucceeded<Client>,
     pub(crate) sync: SyncRecorded,
-    pub(crate) hooks: Vec<Checked<HookExpectation>>,
+    pub(crate) hook_records: HookLog<PluginCall>,
+    pub(crate) hooks: Vec<HookExpectation>,
     pub(crate) installs: Vec<Checked<SkillInstall>>,
     /// Decided from the transcript itself, so nothing can raise a concern about them.
     pub(crate) uses: Vec<SkillUse>,
@@ -119,10 +115,14 @@ impl Expectations {
     /// Every expectation's reported verdict, for the trial's outcome.
     pub(crate) fn verdicts(&self) -> Vec<Verdict> {
         let mut verdicts = vec![
-            self.session_start.verdict(),
+            Verdict::from(self.session_start.status()),
             Verdict::from(self.sync.status()),
         ];
-        verdicts.extend(self.hooks.iter().map(Checked::verdict));
+        verdicts.extend(
+            self.hooks
+                .iter()
+                .map(|hook| Verdict::from(hook.finding.status())),
+        );
         verdicts.extend(self.installs.iter().map(Checked::verdict));
         verdicts.extend(self.uses.iter().map(|used| Verdict::from(used.status())));
         verdicts
@@ -137,19 +137,10 @@ pub(crate) fn gather(
     task: &Task,
     source_of: impl Fn(&SkillName) -> Option<PathBuf>,
 ) -> Facts {
-    let expected = task
-        .expected_hooks()
-        .iter()
-        .map(|hook| HookExpectation {
-            hook: hook.clone(),
-            evidence: hooks::hook_record(&trial.hook_records(), &hook.name, counted(&hook.event)),
-            records: hooks::record_count(&trial.hook_records(), &hook.name),
-        })
-        .collect();
     Facts {
-        session_start: trace::session_start(&trial.hook_trace(), client.symposium_name()),
+        hook_trace: hook_observations::trace(&trial.hook_trace()),
+        hook_records: hook_observations::records(&trial.hook_records()),
         sync: sync_observations::read(&trial.home(), &trial.sync_records()),
-        hooks: expected,
         installs: installed::skill_installs(
             &skills_dir(trial, client),
             task.expected_skills(),
@@ -209,6 +200,7 @@ pub(crate) fn decide(
     SymposiumTrial(trial): SymposiumTrial<'_>,
     client: Client,
     project: &PathIdentity,
+    expected_hooks: &[ExpectedHook],
     facts: Facts,
     outside: Outside<'_>,
     uses: Vec<SkillUse>,
@@ -220,16 +212,25 @@ pub(crate) fn decide(
         concerns
     };
 
-    let mut concerns = crosscheck::session_start_trace(facts.session_start, outside.hooks);
-    concerns.extend(protected(
+    let protected_checks = |protected, extent, path: &Path| {
+        let root = ProtectedRoot::new(trial.batch(), protected, extent, path);
+        let mut checks = crosscheck::activity_checks(&root, outside.activity);
+        checks.extend(crosscheck::config_checks(outside.changes));
+        checks
+    };
+
+    let session_start_assessment = hooks::assess(&facts.hook_trace, client, Counted::Any, |call| {
+        (call.event == "SessionStart" && call.agent == client.symposium_name())
+            .then_some(call.exit_code)
+    });
+    let mut checks =
+        crosscheck::session_start_trace(session_start_assessment.finding(), outside.hooks);
+    checks.extend(protected_checks(
         Protected::HookTrace,
         Extent::File,
         &trial.hook_trace(),
     ));
-    let session_start = Checked {
-        decided: facts.session_start,
-        concerns,
-    };
+    let session_start = hooks::decide(session_start_assessment, checks);
 
     let sync_assessment = sync::assess(facts.sync, project);
     let mut checks = crosscheck::sync_record(sync_assessment.finding(), outside.hooks);
@@ -243,21 +244,29 @@ pub(crate) fn decide(
     checks.extend(crosscheck::config_checks(outside.changes));
     let sync = sync::decide(sync_assessment, checks);
 
-    let records = protected(Protected::HookRecords, Extent::File, &trial.hook_records());
-    let hooks = facts
-        .hooks
-        .into_iter()
-        .map(|expectation| {
-            let mut concerns = crosscheck::plugin_hook_record(
-                expectation.evidence,
-                expectation.records,
-                &expectation.hook.event,
+    let record_checks =
+        protected_checks(Protected::HookRecords, Extent::File, &trial.hook_records());
+    let hooks = expected_hooks
+        .iter()
+        .map(|hook| {
+            let assessment = hooks::assess(
+                &facts.hook_records,
+                hook.clone(),
+                counted(&hook.event),
+                |call| (call.hook == hook.name.as_ref()).then_some(call.exit_code),
+            );
+            let record_count =
+                hooks::count(&facts.hook_records, |call| call.hook == hook.name.as_ref());
+            let mut checks = crosscheck::plugin_hook_record(
+                assessment.finding(),
+                record_count,
+                &hook.event,
                 outside.hooks,
             );
-            concerns.extend(records.iter().cloned());
-            Checked {
-                decided: expectation,
-                concerns,
+            checks.extend(record_checks.iter().cloned());
+            HookExpectation {
+                finding: hooks::decide(assessment, checks),
+                records: record_count,
             }
         })
         .collect();
@@ -277,8 +286,10 @@ pub(crate) fn decide(
         .collect();
 
     Expectations {
+        hook_trace: facts.hook_trace,
         session_start,
         sync,
+        hook_records: facts.hook_records,
         hooks,
         installs,
         uses,
@@ -294,6 +305,7 @@ mod tests {
     use crate::expect::config::{Change, Root};
     use crate::expect::crosscheck::Reason;
     use crate::expect::installed::{InstallAssertion, InstallEvidence};
+    use crate::observe::hook::{Completeness as HookCompleteness, HookObservation, HookSource};
     use crate::run::setup::SYMPOSIUM_CONFIG;
     use crate::run::test_support::{self, Host};
     use crate::task::HookName;
@@ -315,6 +327,53 @@ mod tests {
         }
     }
 
+    fn trace_log(calls: Vec<TraceCall>) -> HookLog<TraceCall> {
+        HookLog::new(
+            calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| HookObservation {
+                    value,
+                    source: HookSource::trace(index + 1),
+                })
+                .collect(),
+            HookCompleteness::Complete {
+                source: HookSource::trace_root(),
+            },
+        )
+    }
+
+    fn record_log(calls: Vec<PluginCall>) -> HookLog<PluginCall> {
+        HookLog::new(
+            calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, value)| HookObservation {
+                    value,
+                    source: HookSource::records(index + 1),
+                })
+                .collect(),
+            HookCompleteness::Complete {
+                source: HookSource::records_root(),
+            },
+        )
+    }
+
+    fn session_start(exit_code: u8) -> TraceCall {
+        TraceCall {
+            event: "SessionStart".to_owned(),
+            agent: "claude".to_owned(),
+            exit_code,
+        }
+    }
+
+    fn hook_call(exit_code: u8) -> PluginCall {
+        PluginCall {
+            hook: "on-stop".to_owned(),
+            exit_code,
+        }
+    }
+
     /// Facts whose evidence all passes.
     fn passing(trial: &Trial) -> Facts {
         let state = trial.sync_records().join("project-a/state.json");
@@ -325,13 +384,9 @@ mod tests {
         )
         .unwrap();
         Facts {
-            session_start: CallEvidence::Succeeded,
+            hook_trace: trace_log(vec![session_start(0)]),
+            hook_records: record_log(vec![hook_call(0)]),
             sync: sync_observations::read(&trial.home(), &trial.sync_records()),
-            hooks: vec![HookExpectation {
-                hook: on_stop(),
-                evidence: CallEvidence::Succeeded,
-                records: 1,
-            }],
             installs: vec![SkillInstall {
                 skill: SkillName::new("first-skill").unwrap(),
                 assertion: InstallAssertion::Installed,
@@ -387,10 +442,12 @@ mod tests {
             activity,
             changes,
         };
+        let expected_hooks = [on_stop()];
         decide(
             symposium(trial),
             Client::ClaudeCode,
             &PathIdentity::before_launch(&trial.project()),
+            &expected_hooks,
             facts,
             outside,
             Vec::new(),
@@ -399,9 +456,9 @@ mod tests {
 
     fn verdicts(expectations: &Expectations) -> [Verdict; 4] {
         [
-            expectations.session_start.verdict(),
+            Verdict::from(expectations.session_start.status()),
             Verdict::from(expectations.sync.status()),
-            expectations.hooks[0].verdict(),
+            Verdict::from(expectations.hooks[0].finding.status()),
             expectations.installs[0].verdict(),
         ]
     }
@@ -413,7 +470,7 @@ mod tests {
         let mut facts = passing(&trial);
         // A record the agent wrote before the hook's own, through a script the transcript
         // does not show writing it.
-        facts.hooks[0].records = 2;
+        facts.hook_records = record_log(vec![hook_call(0), hook_call(0)]);
 
         let expectations = decided(&trial, facts, &both_ran(), &quiet(), &[]);
 
@@ -426,7 +483,18 @@ mod tests {
                 Verdict::Pass
             ]
         );
-        assert_eq!(expectations.hooks[0].evidence_verdict(), Verdict::Pass);
+        let proof = expectations.hooks[0].finding.proof();
+        let crate::expect::Premise::Derived(log_finding) = &proof.premises()[0] else {
+            panic!("the hook rule must retain its log finding")
+        };
+        assert_eq!(
+            log_finding.step(),
+            &hooks::HookStep::LogFinding(hooks::HookFinding::Succeeded)
+        );
+        assert_eq!(
+            log_finding.status(),
+            crate::expect::FindingStatus::Satisfied
+        );
     }
 
     #[test]
@@ -442,7 +510,7 @@ mod tests {
         let host = Host::new();
         let trial = trial(&host);
         let mut facts = passing(&trial);
-        facts.hooks[0].records = 2;
+        facts.hook_records = record_log(vec![hook_call(0), hook_call(0)]);
 
         let expectations = decided(&trial, facts, &both_ran(), &quiet(), &[]);
 
@@ -472,7 +540,7 @@ mod tests {
         let host = Host::new();
         let trial = trial(&host);
         let mut facts = passing(&trial);
-        facts.session_start = CallEvidence::Missing;
+        facts.hook_trace = trace_log(Vec::new());
         let hooks = HookEvidence::Reported(HookRuns {
             runs: Vec::new(),
             observed: OBSERVED,
@@ -481,8 +549,14 @@ mod tests {
 
         let expectations = decided(&trial, facts, &hooks, &quiet(), &[]);
 
-        assert_eq!(expectations.session_start.verdict(), Verdict::Fail);
-        assert_eq!(expectations.session_start.concerns, []);
+        assert_eq!(
+            expectations.session_start.status(),
+            crate::expect::FindingStatus::Contradicted
+        );
+        assert_eq!(
+            expectations.session_start.proof().step(),
+            &hooks::HookStep::Rule(hooks::HookRule::CompleteScanContradictsHook)
+        );
     }
 
     #[test]
@@ -498,13 +572,23 @@ mod tests {
         let expectations = decided(&trial, passing(&trial), &hooks, &quiet(), &[]);
         let session_start = &expectations.session_start;
 
-        assert_eq!(session_start.evidence_verdict(), Verdict::Pass);
-        assert_eq!(session_start.verdict(), Verdict::Inconclusive);
         assert_eq!(
-            session_start.concerns,
-            [Concern::Contradiction(Reason::HookAbsent {
-                event: HookEvent::SessionStart
-            })]
+            session_start.status(),
+            crate::expect::FindingStatus::Unknown
+        );
+        assert_eq!(
+            session_start.proof().step(),
+            &hooks::HookStep::Rule(hooks::HookRule::EvidenceContested)
+        );
+        let crate::expect::Premise::Derived(integrity) = &session_start.proof().premises()[1]
+        else {
+            panic!("the hook rule must retain its integrity check")
+        };
+        assert_eq!(
+            integrity.step(),
+            &hooks::HookStep::EvidenceIntegrity(Reason::HookAbsent {
+                event: HookEvent::SessionStart,
+            })
         );
     }
 
@@ -707,7 +791,17 @@ mod tests {
 
         let facts = gather(symposium(&trial), Client::ClaudeCode, task, |_| None);
 
-        assert_eq!(facts.hooks[0].hook.event, HookEvent::Stop);
-        assert_eq!(facts.hooks[0].evidence, CallEvidence::Failed);
+        let expected = ExpectedHook {
+            name: HookName::new("format-on-stop").unwrap(),
+            event: HookEvent::Stop,
+        };
+        let finding = hooks::assess(
+            &facts.hook_records,
+            expected.clone(),
+            Counted::First,
+            |call| (call.hook == "format-on-stop").then_some(call.exit_code),
+        );
+        assert_eq!(finding.claim(), &expected);
+        assert_eq!(finding.finding(), hooks::HookFinding::Failed);
     }
 }

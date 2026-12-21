@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use super::capped;
-use super::expectations::event_name;
+use super::hook::event_name;
 use crate::expect::crosscheck::{Concern, Reason};
 
 #[derive(Debug, Serialize)]

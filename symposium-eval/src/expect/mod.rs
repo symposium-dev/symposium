@@ -9,11 +9,9 @@ pub(crate) mod decide;
 mod finding;
 pub(crate) mod hooks;
 pub(crate) mod installed;
-pub(crate) mod log;
 pub(crate) mod ownership;
 mod skill_use;
 pub(crate) mod sync;
-pub(crate) mod trace;
 pub(crate) use finding::{Finding, FindingStatus, Premise, Proof, RulesetVersion};
 #[cfg(test)]
 pub(crate) use skill_use::finding;

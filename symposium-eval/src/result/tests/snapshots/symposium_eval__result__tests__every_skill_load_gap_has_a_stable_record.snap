@@ -73,6 +73,9 @@ expression: result
         ]
       },
       "attempts": []
+    },
+    "hooks": {
+      "status": "unsupported"
     }
   },
   "code": {
@@ -138,13 +141,55 @@ expression: result
         }
       }
     },
-    "hooks": {},
+    "hooks": {
+      "observations": [],
+      "completeness": {
+        "status": "complete",
+        "source": "evidence/hook-records.jsonl"
+      },
+      "expectations": {}
+    },
     "sync": {
+      "hook_trace": {
+        "observations": [
+          {
+            "source": "hook-trace.jsonl",
+            "line": 1,
+            "event": "SessionStart",
+            "agent": "claude",
+            "exit_code": 0
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "hook-trace.jsonl"
+        }
+      },
       "session_start": {
-        "verdict": "pass",
-        "evidence": "succeeded",
-        "evidence_verdict": "pass",
-        "concerns": []
+        "status": "satisfied",
+        "ruleset_version": 1,
+        "proof": {
+          "status": "satisfied",
+          "kind": "rule",
+          "rule": "successful_call_satisfies_hook",
+          "premises": [
+            {
+              "status": "satisfied",
+              "kind": "log_finding",
+              "finding": "succeeded",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "observation",
+                    "source": "hook-trace.jsonl",
+                    "line": 1
+                  }
+                }
+              ]
+            }
+          ]
+        }
       },
       "sync_recorded": {
         "status": "satisfied",

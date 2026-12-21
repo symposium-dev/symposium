@@ -22,13 +22,12 @@ use thiserror::Error;
 
 use super::{Done, RESULT_FILE};
 use crate::observe::file;
+use crate::observe::hook::MAX_LOG_BYTES;
 use crate::observe::sync::{MAX_CACHE_ENTRIES, MAX_RECORD_BYTES, RETAINED_ROOT};
 use crate::run::Configuration;
 use crate::tree::{EntryKind, TreeEntry, WalkError};
 
 pub(crate) const SKIPPED_FILE: &str = "retention-skipped.txt";
-
-const MAX_HOOK_LOG_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub(crate) enum RetainError {
@@ -122,7 +121,7 @@ impl Done {
             keeper.file_bounded(
                 Path::new("evidence/hook-trace.jsonl"),
                 "hook-trace.jsonl",
-                MAX_HOOK_LOG_BYTES,
+                MAX_LOG_BYTES,
             )?;
             keeper.tree(Path::new("evidence"), "evidence", |path| {
                 !path.starts_with("hook-trace.jsonl") && !path.starts_with("hook-records.jsonl")
@@ -130,7 +129,7 @@ impl Done {
             keeper.file_bounded(
                 Path::new("evidence/hook-records.jsonl"),
                 "evidence/hook-records.jsonl",
-                MAX_HOOK_LOG_BYTES,
+                MAX_LOG_BYTES,
             )?;
             keeper.joined_logs(Path::new("home/.symposium/logs"), "symposium.log")?;
             if self.session.is_some() {
