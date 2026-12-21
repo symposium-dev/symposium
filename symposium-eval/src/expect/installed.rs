@@ -443,6 +443,159 @@ mod tests {
         }
     }
 
+    fn assessment(assertion: InstallAssertion, finding: InstallFinding) -> InstallAssessment {
+        let root = InstallSource::named("submission/.claude/skills");
+        let copy = InstallSource::named("submission/.claude/skills/first-skill");
+        let gap = gap(
+            "submission/.claude/skills/unreadable",
+            crate::observe::install::GapReason::Unreadable,
+        );
+        let sources = match finding {
+            InstallFinding::Absent => vec![InstallEvidence::CompleteScan(root.clone())],
+            InstallFinding::Matching | InstallFinding::Differing | InstallFinding::Present => {
+                vec![InstallEvidence::Observation(copy)]
+            }
+            InstallFinding::Unknown => vec![InstallEvidence::EvidenceGap(gap)],
+        };
+        InstallAssessment::from_parts(
+            skill("first-skill"),
+            assertion,
+            finding,
+            sources,
+            InstalledCopies::new(
+                Vec::new(),
+                Completeness::Complete { source: root },
+                ComparisonBasis::Available,
+            ),
+        )
+    }
+
+    #[test]
+    fn every_namespace_finding_has_an_explicit_rule_and_status() {
+        use FindingStatus::{Contradicted, Satisfied, Unknown};
+        use InstallAssertion::{Installed, NotInstalled};
+        use InstallFinding::{Absent, Differing, Matching, Present};
+        use InstallRule::{
+            CompleteScanContradictsInstalled, CompleteScanSatisfiesNotInstalled,
+            DifferingCopyContradictsInstalled, InstallEvidenceIncomplete,
+            MatchingCopySatisfiesInstalled, ObservedCopyContradictsNotInstalled,
+        };
+
+        let cases = [
+            (
+                Installed,
+                Matching,
+                MatchingCopySatisfiesInstalled,
+                Satisfied,
+            ),
+            (
+                Installed,
+                Absent,
+                CompleteScanContradictsInstalled,
+                Contradicted,
+            ),
+            (
+                Installed,
+                Differing,
+                DifferingCopyContradictsInstalled,
+                Contradicted,
+            ),
+            (Installed, Present, InstallEvidenceIncomplete, Unknown),
+            (
+                Installed,
+                InstallFinding::Unknown,
+                InstallEvidenceIncomplete,
+                Unknown,
+            ),
+            (
+                NotInstalled,
+                Absent,
+                CompleteScanSatisfiesNotInstalled,
+                Satisfied,
+            ),
+            (
+                NotInstalled,
+                Matching,
+                ObservedCopyContradictsNotInstalled,
+                Contradicted,
+            ),
+            (
+                NotInstalled,
+                Differing,
+                ObservedCopyContradictsNotInstalled,
+                Contradicted,
+            ),
+            (
+                NotInstalled,
+                Present,
+                ObservedCopyContradictsNotInstalled,
+                Contradicted,
+            ),
+            (
+                NotInstalled,
+                InstallFinding::Unknown,
+                InstallEvidenceIncomplete,
+                Unknown,
+            ),
+        ];
+
+        for (assertion, namespace_finding, rule, status) in cases {
+            let assessment = assessment(assertion, namespace_finding);
+            let sources = assessment.sources.clone();
+            let namespace_status = if namespace_finding == InstallFinding::Unknown {
+                Unknown
+            } else {
+                Satisfied
+            };
+
+            let install = super::decide(assessment, Vec::new());
+            let namespace = Proof::derived(
+                InstallStep::NamespaceFinding(namespace_finding),
+                namespace_status,
+                sources.into_iter().map(Premise::evidence).collect(),
+            );
+            let expected = Proof::derived(
+                InstallStep::Rule(rule),
+                status,
+                vec![Premise::derived(namespace)],
+            );
+
+            assert_eq!(install.assertion(), assertion);
+            assert_eq!(install.status(), status);
+            assert_eq!(install.ruleset_version(), 1);
+            assert_eq!(install.proof(), &expected);
+        }
+    }
+
+    #[test]
+    fn an_integrity_check_is_a_sourced_premise_and_leaves_the_claim_unknown() {
+        let reason = Reason::ActivityIncomplete;
+        let source =
+            CrosscheckSource::ActivityGap(crate::observe::activity::EvidenceGap::TranscriptDamaged);
+        let install = super::decide(
+            assessment(InstallAssertion::Installed, InstallFinding::Matching),
+            vec![Check::from_parts(
+                Concern::Uncertainty(reason.clone()),
+                source.clone(),
+            )],
+        );
+
+        assert_eq!(install.status(), FindingStatus::Unknown);
+        assert_eq!(
+            install.proof().step(),
+            &InstallStep::Rule(InstallRule::EvidenceContested)
+        );
+        let Premise::Derived(integrity) = &install.proof().premises()[1] else {
+            panic!("the outside check must remain a derived integrity step")
+        };
+        assert_eq!(integrity.step(), &InstallStep::EvidenceIntegrity(reason));
+        assert_eq!(integrity.status(), FindingStatus::Unknown);
+        assert_eq!(
+            integrity.premises(),
+            [Premise::evidence(InstallEvidence::Crosscheck(source))]
+        );
+    }
+
     #[test]
     fn positive_observations_settle_claims_despite_an_unrelated_gap() {
         let missing = gap(

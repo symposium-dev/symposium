@@ -41,7 +41,8 @@ use crate::observe::hook::{
 };
 use crate::observe::install::{
     ComparisonBasis, Completeness as InstallCompleteness, CopyComparison, CopyObservation,
-    InstallSource, InstalledCopies,
+    EvidenceGap as InstallEvidenceGap, GapReason as InstallGapReason, InstallSource,
+    InstalledCopies, SourceGapReason,
 };
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
@@ -986,6 +987,179 @@ fn every_sync_crosscheck_source_has_a_stable_record() {
     ));
     checks.extend(crate::expect::crosscheck::config_checks(&[config]));
     expectations.sync = sync::decide(assessment, checks);
+    let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_install_observation_and_finding_has_a_stable_record() {
+    let root = || InstallSource::named("submission/.claude/skills");
+    let observed = |skill: &str, comparison| CopyObservation {
+        source: InstallSource::named(&format!("submission/.claude/skills/{skill}")),
+        comparison,
+    };
+    let assessment = |name: &str,
+                      assertion,
+                      finding,
+                      sources,
+                      comparison_basis,
+                      observations: Vec<CopyObservation>| {
+        installed::decide(
+            InstallAssessment::from_parts(
+                SkillName::new(name).unwrap(),
+                assertion,
+                finding,
+                sources,
+                InstalledCopies::new(
+                    observations,
+                    InstallCompleteness::Complete { source: root() },
+                    comparison_basis,
+                ),
+            ),
+            Vec::new(),
+        )
+    };
+    let matching = observed("matching", CopyComparison::Matching);
+    let differing = observed("differing", CopyComparison::Differing);
+    let present = observed("present", CopyComparison::NotCompared);
+    let mut expectations = expectations();
+    expectations.installs = vec![
+        assessment(
+            "matching",
+            InstallAssertion::Installed,
+            InstallFinding::Matching,
+            vec![InstallProofEvidence::Observation(matching.source.clone())],
+            ComparisonBasis::Available,
+            vec![matching],
+        ),
+        assessment(
+            "differing",
+            InstallAssertion::Installed,
+            InstallFinding::Differing,
+            vec![InstallProofEvidence::Observation(differing.source.clone())],
+            ComparisonBasis::Available,
+            vec![differing],
+        ),
+        assessment(
+            "absent",
+            InstallAssertion::NotInstalled,
+            InstallFinding::Absent,
+            vec![InstallProofEvidence::CompleteScan(root())],
+            ComparisonBasis::NotRequired,
+            Vec::new(),
+        ),
+        assessment(
+            "present",
+            InstallAssertion::NotInstalled,
+            InstallFinding::Present,
+            vec![InstallProofEvidence::Observation(present.source.clone())],
+            ComparisonBasis::NotRequired,
+            vec![present],
+        ),
+        assessment(
+            "source-not-provided",
+            InstallAssertion::Installed,
+            InstallFinding::Unknown,
+            vec![InstallProofEvidence::SourceUnavailable(
+                SourceGapReason::NotProvided,
+            )],
+            ComparisonBasis::Unavailable {
+                reason: SourceGapReason::NotProvided,
+            },
+            Vec::new(),
+        ),
+        assessment(
+            "source-unreadable",
+            InstallAssertion::Installed,
+            InstallFinding::Unknown,
+            vec![InstallProofEvidence::SourceUnavailable(
+                SourceGapReason::Unreadable,
+            )],
+            ComparisonBasis::Unavailable {
+                reason: SourceGapReason::Unreadable,
+            },
+            Vec::new(),
+        ),
+        assessment(
+            "source-over-entry-limit",
+            InstallAssertion::Installed,
+            InstallFinding::Unknown,
+            vec![InstallProofEvidence::SourceUnavailable(
+                SourceGapReason::ScanLimitExceeded,
+            )],
+            ComparisonBasis::Unavailable {
+                reason: SourceGapReason::ScanLimitExceeded,
+            },
+            Vec::new(),
+        ),
+        assessment(
+            "source-over-size-limit",
+            InstallAssertion::Installed,
+            InstallFinding::Unknown,
+            vec![InstallProofEvidence::SourceUnavailable(
+                SourceGapReason::SizeLimitExceeded,
+            )],
+            ComparisonBasis::Unavailable {
+                reason: SourceGapReason::SizeLimitExceeded,
+            },
+            Vec::new(),
+        ),
+    ];
+    expectations.uses.clear();
+    let execution = execution(Ended::Completed, Usage::Unknown);
+    let grading = passing();
+
+    let result = result_of(
+        Configuration::Symposium,
+        graded(&execution, &grading, Some(&expectations)),
+    );
+
+    assert_result_snapshot!(result);
+}
+
+#[test]
+fn every_install_gap_has_a_stable_record() {
+    let gap = |name, reason| InstallEvidenceGap {
+        source: InstallSource::named(&format!("submission/.claude/skills/{name}")),
+        reason,
+    };
+    let gaps = [
+        gap("linked", InstallGapReason::NotDirectory),
+        gap("unreadable", InstallGapReason::Unreadable),
+        gap("unidentified", InstallGapReason::Unidentified),
+        gap("too-many", InstallGapReason::ScanLimitExceeded),
+        gap("too-large", InstallGapReason::SizeLimitExceeded),
+        gap("unnamed", InstallGapReason::UnrepresentableEntry),
+    ];
+    let mut expectations = expectations();
+    expectations.installs = vec![installed::decide(
+        InstallAssessment::from_parts(
+            SkillName::new("unknown").unwrap(),
+            InstallAssertion::Installed,
+            InstallFinding::Unknown,
+            gaps.iter()
+                .cloned()
+                .map(InstallProofEvidence::EvidenceGap)
+                .collect(),
+            InstalledCopies::new(
+                Vec::new(),
+                InstallCompleteness::Incomplete {
+                    first: gaps[0].clone(),
+                    additional: gaps[1..].to_vec(),
+                },
+                ComparisonBasis::Available,
+            ),
+        ),
+        Vec::new(),
+    )];
+    expectations.uses.clear();
     let execution = execution(Ended::Completed, Usage::Unknown);
     let grading = passing();
 
