@@ -44,7 +44,7 @@ use crate::task::Task;
 
 /// Bumped only when a field is removed or changes meaning. A new field is additive and
 /// keeps the version, so a reader must ignore fields it does not know.
-pub(crate) const SCHEMA_VERSION: u32 = 1;
+pub(crate) const SCHEMA_VERSION: u32 = 2;
 
 /// The longest error message kept, in bytes, its cut marker included; the logs keep
 /// all of it.

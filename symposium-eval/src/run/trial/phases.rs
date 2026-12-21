@@ -164,7 +164,7 @@ impl<S: Sandbox> Driver<'_, S> {
         )
     }
 
-    /// The `used` and `not_used` verdicts derived from retained load attempts.
+    /// The `used` and `not_used` findings derived from retained load attempts.
     fn uses(&self, execution: &Execution) -> Vec<SkillUse> {
         let expected = self.inputs.task().expected_skills();
         skill_use(expected, &execution.skill_loads)

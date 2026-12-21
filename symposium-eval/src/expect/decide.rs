@@ -126,7 +126,7 @@ impl Expectations {
         let mut verdicts = vec![self.session_start.verdict(), self.sync.verdict()];
         verdicts.extend(self.hooks.iter().map(Checked::verdict));
         verdicts.extend(self.installs.iter().map(Checked::verdict));
-        verdicts.extend(self.uses.iter().map(|used| used.verdict));
+        verdicts.extend(self.uses.iter().map(|used| Verdict::from(used.status())));
         verdicts
     }
 }
