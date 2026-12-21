@@ -203,7 +203,6 @@ impl InstallSource {
         Self(format!("{}/{relative}", self.0))
     }
 
-    #[cfg(test)]
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }

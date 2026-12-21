@@ -15,15 +15,16 @@ use super::*;
 use crate::client::{ClientError, Ended, Execution, Summary, Tokens, Usage};
 use crate::expect::config::{Change as ConfigChangeKind, ConfigChange, Root as ConfigRoot};
 use crate::expect::crosscheck::{Extent, Protected, ProtectedRoot};
-use crate::expect::decide::{Checked, Expectations, HookExpectation};
+use crate::expect::decide::{Expectations, HookExpectation};
 use crate::expect::hooks::{
     self, HookAssessment, HookEvidence as HookProofEvidence, HookFinding, HookSucceeded,
 };
 use crate::expect::installed::{
-    FindingSource as InstallFindingSource, InstallAssertion, InstallFinding, SkillInstall,
+    self, InstallAssertion, InstallAssessment, InstallEvidence as InstallProofEvidence,
+    InstallFinding,
 };
+use crate::expect::skill_use;
 use crate::expect::sync::{self, SyncAssessment, SyncEvidence, SyncFinding, SyncRecorded};
-use crate::expect::{Verdict, skill_use};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
 use crate::observe::activity::{
     CappedText, Completeness as ActivityCompleteness, EvidenceGap as ActivityGap, FileMutation,
@@ -117,13 +118,6 @@ pub(super) fn passing() -> Grading {
             step(StepKind::Fmt),
         ],
     })
-}
-
-fn unconcerned<T>(decided: T) -> Checked<T> {
-    Checked {
-        decided,
-        concerns: Vec::new(),
-    }
 }
 
 fn recorded_sync() -> SyncRecorded {
@@ -266,29 +260,32 @@ pub(super) fn expectations() -> Expectations {
         records: 2,
     };
     let install_source = InstallSource::named("submission/.claude/skills/rust-formatting");
-    let install = SkillInstall {
-        skill: skill.clone(),
-        assertion: InstallAssertion::Installed,
-        finding: InstallFinding::Matching,
-        sources: vec![InstallFindingSource::Observation(install_source.clone())],
-        copies: InstalledCopies::new(
-            vec![CopyObservation {
-                source: install_source,
-                comparison: CopyComparison::Matching,
-            }],
-            InstallCompleteness::Complete {
-                source: InstallSource::named("submission/.claude/skills"),
-            },
-            ComparisonBasis::Available,
+    let install = installed::decide(
+        InstallAssessment::from_parts(
+            skill.clone(),
+            InstallAssertion::Installed,
+            InstallFinding::Matching,
+            vec![InstallProofEvidence::Observation(install_source.clone())],
+            InstalledCopies::new(
+                vec![CopyObservation {
+                    source: install_source,
+                    comparison: CopyComparison::Matching,
+                }],
+                InstallCompleteness::Complete {
+                    source: InstallSource::named("submission/.claude/skills"),
+                },
+                ComparisonBasis::Available,
+            ),
         ),
-    };
+        Vec::new(),
+    );
     Expectations {
         hook_trace: hook_trace(),
         session_start: successful_hook(Client::ClaudeCode, HookSource::trace(1)),
         sync: recorded_sync(),
         hook_records: hook_records(),
         hooks: vec![hook],
-        installs: vec![unconcerned(install)],
+        installs: vec![install],
         uses: skill_use(
             &SkillExpectations::using(vec![skill], Vec::new()),
             &SkillLoads::new(

@@ -367,7 +367,9 @@ fn hook_source(assessment: &ClientHookAssessment<'_>, event: HookEvent) -> Sourc
     }
 }
 
-/// What the agent's tool activity says about `root`.
+/// Test projection used to exercise the concern table without discarding sources in
+/// production.
+#[cfg(test)]
 pub(crate) fn activity(root: &ProtectedRoot, activity: &ToolActivity) -> Vec<Concern> {
     activity_checks(root, activity)
         .into_iter()
@@ -494,9 +496,9 @@ fn case_only(root: &ProtectedRoot, path: &Path, form: &Path) -> bool {
     }
 }
 
-/// A concern for each config change. Every watched file can make the client or Symposium
-/// run a command outside the agent's tool calls, which can write any evidence, so each
-/// change bears on every expectation.
+/// Test projection used to exercise config concerns without discarding sources in
+/// production.
+#[cfg(test)]
 pub(crate) fn config(changes: &[ConfigChange]) -> Vec<Concern> {
     config_checks(changes)
         .into_iter()
@@ -504,7 +506,11 @@ pub(crate) fn config(changes: &[ConfigChange]) -> Vec<Concern> {
         .collect()
 }
 
-/// Config changes with the exact change retained as the source of each concern.
+/// A sourced check for each config change.
+///
+/// Every watched file can make the client or Symposium run a command outside the
+/// agent's tool calls, which can write any evidence, so each change bears on every
+/// expectation.
 pub(crate) fn config_checks(changes: &[ConfigChange]) -> Vec<Check> {
     changes
         .iter()

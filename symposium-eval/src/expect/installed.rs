@@ -7,7 +7,8 @@
 
 use std::path::PathBuf;
 
-use super::Verdict;
+use super::crosscheck::{Check, Concern, Reason, Source as CrosscheckSource};
+use super::{Finding, FindingStatus, Premise, Proof, RulesetVersion};
 use crate::observe::install::{
     self as install_observations, ComparisonBasis, Completeness, CopyComparison, EvidenceGap,
     InstallSource, InstalledCopies, SourceGapReason, TrustedSource,
@@ -31,13 +32,38 @@ pub(crate) enum InstallFinding {
     Unknown,
 }
 
-/// The observation or gap from which a finding follows.
+// Bump this when namespace-to-finding or cross-check-to-claim rules change meaning.
+const RULESET_VERSION: RulesetVersion = RulesetVersion::new(1);
+
+/// The rule that turns a namespace finding and its cross-checks into a claim status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallRule {
+    MatchingCopySatisfiesInstalled,
+    CompleteScanContradictsInstalled,
+    DifferingCopyContradictsInstalled,
+    CompleteScanSatisfiesNotInstalled,
+    ObservedCopyContradictsNotInstalled,
+    InstallEvidenceIncomplete,
+    EvidenceContested,
+}
+
+/// One derivation step in an `installed` or `not_installed` proof.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum FindingSource {
+pub(crate) enum InstallStep {
+    Rule(InstallRule),
+    NamespaceFinding(InstallFinding),
+    /// Why an observation outside the namespace weakens its evidence.
+    EvidenceIntegrity(Reason),
+}
+
+/// A retained fact supporting a namespace finding or integrity cross-check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallEvidence {
     Observation(InstallSource),
     CompleteScan(InstallSource),
     EvidenceGap(EvidenceGap),
     SourceUnavailable(SourceGapReason),
+    Crosscheck(CrosscheckSource),
 }
 
 /// One installation claim with the neutral copy observations it reads.
@@ -48,33 +74,73 @@ pub(crate) struct InstallClaim {
     pub(crate) copies: InstalledCopies,
 }
 
-/// One skill's installation claim, decided from its retained observations.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SkillInstall {
-    pub(crate) skill: SkillName,
-    pub(crate) assertion: InstallAssertion,
-    pub(crate) finding: InstallFinding,
-    pub(crate) sources: Vec<FindingSource>,
-    pub(crate) copies: InstalledCopies,
+struct ExpectedInstall {
+    skill: SkillName,
+    assertion: InstallAssertion,
 }
 
-impl InstallAssertion {
-    fn decide(self, finding: InstallFinding) -> Verdict {
-        use InstallFinding::{Absent, Differing, Matching, Present, Unknown};
-        match (self, finding) {
-            (Self::Installed, Matching) | (Self::NotInstalled, Absent) => Verdict::Pass,
-            (Self::Installed, Absent | Differing)
-            | (Self::NotInstalled, Matching | Differing | Present) => Verdict::Fail,
-            (Self::Installed, Present | Unknown) | (Self::NotInstalled, Unknown) => {
-                Verdict::Inconclusive
-            }
+/// The observation record and finding purely derived from it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstallAssessment {
+    claim: ExpectedInstall,
+    finding: InstallFinding,
+    sources: Vec<InstallEvidence>,
+    copies: InstalledCopies,
+}
+
+impl InstallAssessment {
+    #[cfg(test)]
+    pub(crate) fn from_parts(
+        skill: SkillName,
+        assertion: InstallAssertion,
+        finding: InstallFinding,
+        sources: Vec<InstallEvidence>,
+        copies: InstalledCopies,
+    ) -> Self {
+        Self {
+            claim: ExpectedInstall { skill, assertion },
+            finding,
+            sources,
+            copies,
         }
     }
 }
 
+/// One skill's installation claim, with its complete derivation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillInstall {
+    finding: Finding<ExpectedInstall, InstallStep, InstallEvidence>,
+    copies: InstalledCopies,
+}
+
 impl SkillInstall {
-    pub(crate) fn verdict(&self) -> Verdict {
-        self.assertion.decide(self.finding)
+    pub(crate) fn skill(&self) -> &SkillName {
+        &self.finding.claim().skill
+    }
+
+    pub(crate) fn assertion(&self) -> InstallAssertion {
+        self.finding.claim().assertion
+    }
+
+    pub(crate) fn status(&self) -> FindingStatus {
+        self.finding.status()
+    }
+
+    pub(crate) fn ruleset_version(&self) -> u32 {
+        self.finding.ruleset().get()
+    }
+
+    pub(crate) fn proof(&self) -> &Proof<InstallStep, InstallEvidence> {
+        self.finding.proof()
+    }
+
+    pub(crate) fn comparison_basis(&self) -> ComparisonBasis {
+        self.copies.comparison_basis()
+    }
+
+    pub(crate) fn copies(&self) -> &InstalledCopies {
+        &self.copies
     }
 }
 
@@ -110,8 +176,8 @@ pub(crate) fn claims(
         .collect()
 }
 
-/// Purely derives the claim's finding from the observed copies.
-pub(crate) fn assess(claim: InstallClaim) -> SkillInstall {
+/// Purely derives a namespace finding from the observed copies.
+pub(crate) fn assess(claim: InstallClaim) -> InstallAssessment {
     let InstallClaim {
         skill,
         assertion,
@@ -131,13 +197,13 @@ pub(crate) fn assess(claim: InstallClaim) -> SkillInstall {
         observations
             .iter()
             .filter(|observation| observation.comparison == CopyComparison::Matching)
-            .map(|observation| FindingSource::Observation(observation.source.clone()))
+            .map(|observation| InstallEvidence::Observation(observation.source.clone()))
             .collect::<Vec<_>>()
     };
     let observed = || {
         observations
             .iter()
-            .map(|observation| FindingSource::Observation(observation.source.clone()))
+            .map(|observation| InstallEvidence::Observation(observation.source.clone()))
             .collect::<Vec<_>>()
     };
     let gaps = || {
@@ -145,7 +211,7 @@ pub(crate) fn assess(claim: InstallClaim) -> SkillInstall {
             .completeness()
             .gaps()
             .cloned()
-            .map(FindingSource::EvidenceGap)
+            .map(InstallEvidence::EvidenceGap)
             .collect::<Vec<_>>()
     };
 
@@ -155,7 +221,7 @@ pub(crate) fn assess(claim: InstallClaim) -> SkillInstall {
     } else if assertion == InstallAssertion::NotInstalled && !observations.is_empty() {
         (InstallFinding::Present, observed())
     } else if let ComparisonBasis::Unavailable { reason } = comparison_basis {
-        let mut sources = vec![FindingSource::SourceUnavailable(reason)];
+        let mut sources = vec![InstallEvidence::SourceUnavailable(reason)];
         sources.extend(gaps());
         (InstallFinding::Unknown, sources)
     } else {
@@ -168,20 +234,88 @@ pub(crate) fn assess(claim: InstallClaim) -> SkillInstall {
             };
             (
                 InstallFinding::Absent,
-                vec![FindingSource::CompleteScan(source.clone())],
+                vec![InstallEvidence::CompleteScan(source.clone())],
             )
         } else {
             (InstallFinding::Differing, observed())
         }
     };
 
-    SkillInstall {
-        skill,
-        assertion,
+    InstallAssessment {
+        claim: ExpectedInstall { skill, assertion },
         finding,
         sources,
         copies,
     }
+}
+
+/// Decides an installation claim from its namespace assessment and every check made
+/// against observations outside that namespace.
+pub(crate) fn decide(assessment: InstallAssessment, checks: Vec<Check>) -> SkillInstall {
+    let InstallAssessment {
+        claim,
+        finding,
+        sources,
+        copies,
+    } = assessment;
+    let namespace_status = if finding == InstallFinding::Unknown {
+        FindingStatus::Unknown
+    } else {
+        FindingStatus::Satisfied
+    };
+    let namespace = Proof::derived(
+        InstallStep::NamespaceFinding(finding),
+        namespace_status,
+        sources.into_iter().map(Premise::evidence).collect(),
+    );
+    let (rule, status) = if checks.is_empty() {
+        install_rule(claim.assertion, finding)
+    } else {
+        (InstallRule::EvidenceContested, FindingStatus::Unknown)
+    };
+    let mut premises = Vec::with_capacity(1 + checks.len());
+    premises.push(Premise::derived(namespace));
+    premises.extend(checks.into_iter().map(integrity_proof));
+    let proof = Proof::derived(InstallStep::Rule(rule), status, premises);
+    SkillInstall {
+        finding: Finding::new(claim, RULESET_VERSION, proof),
+        copies,
+    }
+}
+
+fn install_rule(
+    assertion: InstallAssertion,
+    finding: InstallFinding,
+) -> (InstallRule, FindingStatus) {
+    use FindingStatus::{Contradicted, Satisfied, Unknown};
+    use InstallAssertion::{Installed, NotInstalled};
+    use InstallFinding::{Absent, Differing, Matching, Present};
+
+    match (assertion, finding) {
+        (Installed, Matching) => (InstallRule::MatchingCopySatisfiesInstalled, Satisfied),
+        (Installed, Absent) => (InstallRule::CompleteScanContradictsInstalled, Contradicted),
+        (Installed, Differing) => (InstallRule::DifferingCopyContradictsInstalled, Contradicted),
+        (Installed, Present) => (InstallRule::InstallEvidenceIncomplete, Unknown),
+        (NotInstalled, Absent) => (InstallRule::CompleteScanSatisfiesNotInstalled, Satisfied),
+        (NotInstalled, Matching | Differing | Present) => (
+            InstallRule::ObservedCopyContradictsNotInstalled,
+            Contradicted,
+        ),
+        (_, InstallFinding::Unknown) => (InstallRule::InstallEvidenceIncomplete, Unknown),
+    }
+}
+
+fn integrity_proof(check: Check) -> Premise<InstallStep, InstallEvidence> {
+    let (concern, source) = check.into_parts();
+    let (status, reason) = match concern {
+        Concern::Contradiction(reason) => (FindingStatus::Contradicted, reason),
+        Concern::Uncertainty(reason) => (FindingStatus::Unknown, reason),
+    };
+    Premise::derived(Proof::derived(
+        InstallStep::EvidenceIntegrity(reason),
+        status,
+        vec![Premise::evidence(InstallEvidence::Crosscheck(source))],
+    ))
 }
 
 #[cfg(test)]
@@ -192,6 +326,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::expect::Verdict;
     use crate::expect::test_support::NativeBundle;
     use crate::observe::install::{CopyObservation, MARKER, same_bytes};
 
@@ -258,7 +393,11 @@ mod tests {
         })
         .into_iter()
         .map(assess)
-        .map(|install| (install.finding, install.verdict()))
+        .map(|assessment| {
+            let finding = assessment.finding;
+            let install = super::decide(assessment, Vec::new());
+            (finding, Verdict::from(install.status()))
+        })
         .collect()
     }
 
@@ -267,8 +406,10 @@ mod tests {
         use InstallFinding::{Absent, Differing, Matching, Present, Unknown};
         let all = [Absent, Matching, Differing, Present, Unknown];
 
-        let installed = all.map(|finding| InstallAssertion::Installed.decide(finding));
-        let not_installed = all.map(|finding| InstallAssertion::NotInstalled.decide(finding));
+        let installed =
+            all.map(|finding| Verdict::from(install_rule(InstallAssertion::Installed, finding).1));
+        let not_installed = all
+            .map(|finding| Verdict::from(install_rule(InstallAssertion::NotInstalled, finding).1));
 
         use Verdict::{Fail, Inconclusive, Pass};
         assert_eq!(installed, [Fail, Pass, Fail, Inconclusive, Inconclusive]);
@@ -339,7 +480,7 @@ mod tests {
         assert_eq!(installed.finding, InstallFinding::Matching);
         assert_eq!(
             installed.sources,
-            [FindingSource::Observation(InstallSource::named(
+            [InstallEvidence::Observation(InstallSource::named(
                 "submission/.claude/skills/first-skill"
             ))]
         );
@@ -383,12 +524,12 @@ mod tests {
         assert_eq!(known.finding, InstallFinding::Differing);
         assert_eq!(
             known.sources,
-            [FindingSource::Observation(InstallSource::named(
+            [InstallEvidence::Observation(InstallSource::named(
                 "submission/.claude/skills/first-skill"
             ))]
         );
         assert_eq!(unknown.finding, InstallFinding::Unknown);
-        assert_eq!(unknown.sources, [FindingSource::EvidenceGap(damaged)]);
+        assert_eq!(unknown.sources, [InstallEvidence::EvidenceGap(damaged)]);
     }
 
     #[test]
@@ -410,11 +551,14 @@ mod tests {
         assert_eq!(assessment.finding, InstallFinding::Unknown);
         assert_eq!(
             assessment.sources,
-            [FindingSource::SourceUnavailable(
+            [InstallEvidence::SourceUnavailable(
                 SourceGapReason::NotProvided
             )]
         );
-        assert_eq!(assessment.verdict(), Verdict::Inconclusive);
+        assert_eq!(
+            super::decide(assessment, Vec::new()).status(),
+            FindingStatus::Unknown
+        );
     }
 
     #[test]
@@ -478,20 +622,21 @@ mod tests {
         })
         .into_iter()
         .map(assess)
+        .map(|assessment| super::decide(assessment, Vec::new()))
         .collect::<Vec<_>>();
 
         assert!(
             installs
                 .iter()
-                .all(|install| install.verdict() == Verdict::Pass),
+                .all(|install| install.status() == FindingStatus::Satisfied),
             "{installs:?}"
         );
         assert_eq!(
-            installs[0].copies.observations()[0].source.as_str(),
+            installs[0].copies().observations()[0].source.as_str(),
             "submission/.claude/skills/first-skill"
         );
         assert_eq!(
-            installs[1].copies.observations()[0].source.as_str(),
+            installs[1].copies().observations()[0].source.as_str(),
             "submission/.claude/skills/a-plugin/skills/second-skill"
         );
         assert!(loose.is_dir());

@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::config::ConfigChange;
-use super::crosscheck::{self, Concern, Extent, Protected, ProtectedRoot};
+use super::crosscheck::{self, Extent, Protected, ProtectedRoot};
 use super::hooks::{Counted, HookSucceeded};
 use super::installed::{self, InstallClaim, SkillInstall};
 use super::sync::{self, SyncRecorded};
@@ -32,41 +32,6 @@ impl<'a> SymposiumTrial<'a> {
     /// `None` for a baseline trial, whose files say nothing about Symposium.
     pub(crate) fn new(trial: &'a Trial) -> Option<Self> {
         (trial.configuration() == Configuration::Symposium).then_some(Self(trial))
-    }
-}
-
-/// Evidence that decides an expectation on its own.
-pub(crate) trait HasVerdict {
-    fn verdict(&self) -> Verdict;
-}
-
-impl HasVerdict for SkillInstall {
-    fn verdict(&self) -> Verdict {
-        SkillInstall::verdict(self)
-    }
-}
-
-/// An expectation decided from its evidence, and every concern found about that
-/// evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Checked<T> {
-    pub(crate) decided: T,
-    pub(crate) concerns: Vec<Concern>,
-}
-
-impl<T: HasVerdict> Checked<T> {
-    /// The verdict the evidence gives on its own.
-    pub(crate) fn evidence_verdict(&self) -> Verdict {
-        self.decided.verdict()
-    }
-
-    /// The verdict to report: any concern makes it inconclusive, never a pass or a fail.
-    pub(crate) fn verdict(&self) -> Verdict {
-        if self.concerns.is_empty() {
-            self.evidence_verdict()
-        } else {
-            Verdict::Inconclusive
-        }
     }
 }
 
@@ -109,7 +74,7 @@ pub(crate) struct Expectations {
     pub(crate) sync: SyncRecorded,
     pub(crate) hook_records: HookLog<PluginCall>,
     pub(crate) hooks: Vec<HookExpectation>,
-    pub(crate) installs: Vec<Checked<SkillInstall>>,
+    pub(crate) installs: Vec<SkillInstall>,
     /// Decided from the transcript itself, so nothing can raise a concern about them.
     pub(crate) uses: Vec<SkillUse>,
 }
@@ -126,7 +91,11 @@ impl Expectations {
                 .iter()
                 .map(|hook| Verdict::from(hook.finding.status())),
         );
-        verdicts.extend(self.installs.iter().map(Checked::verdict));
+        verdicts.extend(
+            self.installs
+                .iter()
+                .map(|install| Verdict::from(install.status())),
+        );
         verdicts.extend(self.uses.iter().map(|used| Verdict::from(used.status())));
         verdicts
     }
@@ -204,13 +173,6 @@ pub(crate) fn decide(
     outside: Outside<'_>,
     uses: Vec<SkillUse>,
 ) -> Expectations {
-    let protected = |protected, extent, path: &Path| {
-        let root = ProtectedRoot::new(trial.batch(), protected, extent, path);
-        let mut concerns = crosscheck::activity(&root, outside.activity);
-        concerns.extend(crosscheck::config(outside.changes));
-        concerns
-    };
-
     let protected_checks = |protected, extent, path: &Path| {
         let root = ProtectedRoot::new(trial.batch(), protected, extent, path);
         let mut checks = crosscheck::activity_checks(&root, outside.activity);
@@ -270,7 +232,7 @@ pub(crate) fn decide(
         })
         .collect();
 
-    let skills = protected(
+    let skills = protected_checks(
         Protected::InstalledSkills,
         Extent::Tree,
         &skills_dir(trial, client),
@@ -278,10 +240,7 @@ pub(crate) fn decide(
     let installs = facts
         .installs
         .into_iter()
-        .map(|claim| Checked {
-            decided: installed::assess(claim),
-            concerns: skills.clone(),
-        })
+        .map(|claim| installed::decide(installed::assess(claim), skills.clone()))
         .collect();
 
     Expectations {
@@ -493,7 +452,7 @@ mod tests {
             Verdict::from(expectations.session_start.status()),
             Verdict::from(expectations.sync.status()),
             Verdict::from(expectations.hooks[0].finding.status()),
-            expectations.installs[0].verdict(),
+            Verdict::from(expectations.installs[0].status()),
         ]
     }
 
@@ -748,8 +707,16 @@ mod tests {
 
         let expectations = decided(&trial, facts, &both_ran(), &wrote(&settings), &changes);
 
-        assert_eq!(expectations.installs[0].evidence_verdict(), Verdict::Pass);
-        assert_eq!(expectations.installs[0].verdict(), Verdict::Inconclusive);
+        let crate::expect::Premise::Derived(namespace) =
+            &expectations.installs[0].proof().premises()[0]
+        else {
+            panic!("the namespace finding must be the first proof premise")
+        };
+        assert_eq!(namespace.status(), crate::expect::FindingStatus::Satisfied);
+        assert_eq!(
+            expectations.installs[0].status(),
+            crate::expect::FindingStatus::Unknown
+        );
     }
 
     #[test]
