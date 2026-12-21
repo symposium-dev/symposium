@@ -228,6 +228,7 @@ fn every_skill_load_observation_has_a_stable_record() {
     let attempted = SkillName::new("attempted").unwrap();
     let unresolved = SkillName::new("unresolved").unwrap();
     let absent = SkillName::new("absent").unwrap();
+    let unexpected = SkillName::new("unexpected").unwrap();
     let mut execution = execution(Ended::Completed, Usage::Unknown);
     execution.skill_loads = SkillLoads::new(
         vec![
@@ -253,12 +254,23 @@ fn every_skill_load_observation_has_a_stable_record() {
                 call_line: NonZeroUsize::new(8).unwrap(),
                 result: AttemptResult::Unresolved,
             },
+            SkillLoadAttempt {
+                skill: unexpected.clone(),
+                method: LoadMethod::SkillTool,
+                call_line: NonZeroUsize::new(9).unwrap(),
+                result: AttemptResult::Succeeded {
+                    result_line: NonZeroUsize::new(10).unwrap(),
+                },
+            },
         ],
         Completeness::Complete {
-            ending_line: NonZeroUsize::new(9).unwrap(),
+            ending_line: NonZeroUsize::new(11).unwrap(),
         },
     );
-    let expected = SkillExpectations::using(vec![loaded, attempted, unresolved], vec![absent]);
+    let expected = SkillExpectations::using(
+        vec![loaded, attempted, unresolved],
+        vec![absent, unexpected],
+    );
     let expectations = Expectations {
         session_start: unconcerned(CallEvidence::Succeeded),
         sync: unconcerned(SyncEvidence::Recorded),

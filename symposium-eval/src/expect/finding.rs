@@ -112,3 +112,42 @@ impl<S, E> Premise<S, E> {
         Self::Evidence(evidence)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_findings_status_is_its_root_step() {
+        let premise = Proof::derived(
+            "premise",
+            FindingStatus::Satisfied,
+            vec![Premise::evidence("observation")],
+        );
+        let proof = Proof::derived(
+            "rule",
+            FindingStatus::Contradicted,
+            vec![Premise::derived(premise)],
+        );
+        let finding = Finding::new("claim", RulesetVersion::new(3), proof);
+
+        assert_eq!(finding.status(), FindingStatus::Contradicted);
+        assert_eq!(finding.claim(), &"claim");
+        assert_eq!(finding.ruleset().get(), 3);
+        assert_eq!(finding.proof().premises().len(), 1);
+    }
+
+    #[test]
+    fn evidence_is_a_status_free_leaf() {
+        let proof = Proof::derived(
+            "step",
+            FindingStatus::Unknown,
+            vec![Premise::evidence("known gap")],
+        );
+
+        assert_eq!(
+            proof.premises(),
+            [Premise::Evidence("known gap")].as_slice()
+        );
+    }
+}

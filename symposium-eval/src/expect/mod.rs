@@ -43,3 +43,21 @@ impl From<FindingStatus> for Verdict {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finding_statuses_map_to_their_compatibility_verdicts() {
+        let cases = [
+            (FindingStatus::Satisfied, Verdict::Pass),
+            (FindingStatus::Contradicted, Verdict::Fail),
+            (FindingStatus::Unknown, Verdict::Inconclusive),
+        ];
+
+        for (status, verdict) in cases {
+            assert_eq!(Verdict::from(status), verdict);
+        }
+    }
+}

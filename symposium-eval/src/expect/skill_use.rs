@@ -479,6 +479,65 @@ mod tests {
     }
 
     #[test]
+    fn a_contradicted_claim_keeps_the_established_fact_that_contradicts_it() {
+        let unexpected = skill("rust-formatting");
+        let expected = SkillExpectations::using(Vec::new(), vec![unexpected.clone()]);
+        let loads = SkillLoads::new(
+            vec![succeeded(&unexpected, LoadMethod::SkillTool, 4, 5)],
+            Completeness::Complete {
+                ending_line: line(8),
+            },
+        );
+
+        let decisions = skill_use(&expected, &loads);
+        let [decision] = decisions.as_slice() else {
+            panic!("expected one skill-use decision")
+        };
+
+        assert_eq!(decision.status(), FindingStatus::Contradicted);
+        assert_eq!(
+            decision.proof(),
+            &expected_proof(
+                SkillUseRule::SuccessfulLoadContradictsNonUse,
+                FindingStatus::Contradicted,
+                SkillLoadFinding::Loaded,
+                FindingStatus::Satisfied,
+                [SkillUseSource::Attempt(TranscriptSpan {
+                    call_line: line(4),
+                    result_line: Some(line(5)),
+                })],
+            )
+        );
+    }
+
+    #[test]
+    fn an_evidence_gap_leaves_each_step_that_depends_on_it_unknown() {
+        let expected_skill = skill("rust-formatting");
+        let expected = SkillExpectations::using(vec![expected_skill], Vec::new());
+        let loads = SkillLoads::new(
+            Vec::new(),
+            Completeness::incomplete(EvidenceGap::TranscriptDamaged),
+        );
+
+        let decisions = skill_use(&expected, &loads);
+        let [decision] = decisions.as_slice() else {
+            panic!("expected one skill-use decision")
+        };
+
+        assert_eq!(decision.status(), FindingStatus::Unknown);
+        assert_eq!(
+            decision.proof(),
+            &expected_proof(
+                SkillUseRule::LoadNotSettled,
+                FindingStatus::Unknown,
+                SkillLoadFinding::Unknown,
+                FindingStatus::Unknown,
+                [SkillUseSource::EvidenceGap(EvidenceGap::TranscriptDamaged)],
+            )
+        );
+    }
+
+    #[test]
     fn a_successful_attempt_is_decisive_after_an_earlier_failure() {
         let expected = skill("rust-formatting");
         let failed_source = TranscriptSpan {

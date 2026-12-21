@@ -56,7 +56,7 @@ expression: result
     "skill_loads": {
       "completeness": {
         "status": "complete",
-        "ending_line": 9
+        "ending_line": 11
       },
       "attempts": [
         {
@@ -84,6 +84,15 @@ expression: result
           "source": {
             "call_line": 8,
             "result_line": null
+          }
+        },
+        {
+          "skill": "unexpected",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": {
+            "call_line": 9,
+            "result_line": 10
           }
         }
       ]
@@ -119,7 +128,7 @@ expression: result
                     "kind": "evidence",
                     "source": {
                       "kind": "transcript_end",
-                      "line": 9
+                      "line": 11
                     }
                   }
                 ]
@@ -154,7 +163,7 @@ expression: result
                     "kind": "evidence",
                     "source": {
                       "kind": "transcript_end",
-                      "line": 9
+                      "line": 11
                     }
                   }
                 ]
@@ -183,6 +192,34 @@ expression: result
                       "kind": "attempt",
                       "call_line": 4,
                       "result_line": 5
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "unexpected": {
+        "not_used": {
+          "status": "contradicted",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "contradicted",
+            "kind": "rule",
+            "rule": "successful_load_contradicts_non_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "loaded",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 9,
+                      "result_line": 10
                     }
                   }
                 ]
