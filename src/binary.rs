@@ -125,6 +125,7 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
     } else {
         cli.update
     };
+    let refresh_started = std::time::Instant::now();
     let refresh = plugins::ensure_registries(&sym, source_update);
     if !session_start {
         refresh.await;
@@ -137,6 +138,7 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
             SESSION_START_REFRESH.as_secs()
         );
     }
+    let hooks_budget = hook::PLUGIN_HOOKS_BUDGET.saturating_sub(refresh_started.elapsed());
 
     // Auto-update = "on": check for updates and re-exec if a new binary was
     // installed.  Skipped for self-update (which always checks explicitly),
@@ -157,7 +159,7 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
 
     match cli.command {
         // Commands that need direct I/O (stdin/stdout) stay in the binary
-        Some(Commands::Hook { agent, event }) => hook::run(&sym, agent, event).await,
+        Some(Commands::Hook { agent, event }) => hook::run(&sym, agent, event, hooks_budget).await,
 
         Some(Commands::Plugin { command }) if !matches!(command, PluginCommand::Try { .. }) => {
             let code = handle_plugin_command(&sym, command, &out).await;
