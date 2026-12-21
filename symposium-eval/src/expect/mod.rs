@@ -3,6 +3,7 @@
 //! boundary maps their status to [`Verdict`]. Evidence that cannot decide an assertion
 //! is never quietly turned into a pass or a fail.
 
+pub(crate) mod client_hooks;
 pub(crate) mod config;
 pub(crate) mod crosscheck;
 pub(crate) mod decide;

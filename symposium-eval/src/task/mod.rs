@@ -494,7 +494,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::client::HookEvent;
+    use crate::observe::client_hook::HookEvent;
 
     const ONE_CHECK: &str = "#[test]\nfn works() {}\n";
 

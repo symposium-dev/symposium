@@ -21,6 +21,7 @@ pub(crate) use error::{
 
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation};
+use crate::observe::client_hook::ClientHooks;
 use crate::observe::path::PathIdentity;
 use crate::observe::skill::SkillLoads;
 use crate::run::Trial;
@@ -47,7 +48,7 @@ pub(crate) trait ClientRunner {
 
     /// What a session's hooks are known to be when its transcript cannot be read: none
     /// seen, from a client that reports them, or unsupported.
-    fn unread_hooks(&self) -> HookEvidence;
+    fn unread_hooks(&self) -> ClientHooks;
 
     /// What a session's usage is known to be when its transcript cannot be read.
     fn unread_usage(&self) -> Usage;
@@ -65,7 +66,7 @@ pub(crate) struct Reading {
     pub(crate) completion: Result<Completion, Unusable>,
     /// Attributable skill-load attempts and whether their absence is meaningful.
     pub(crate) skill_loads: SkillLoads,
-    pub(crate) hooks: HookEvidence,
+    pub(crate) hooks: ClientHooks,
     pub(crate) activity: ToolActivity,
     pub(crate) summary: Summary,
 }
@@ -75,94 +76,6 @@ pub(crate) struct Reading {
 pub(crate) enum SessionIntroduction {
     Observed,
     NotObserved,
-}
-
-/// What a transcript says about the hooks its client ran, a record the agent cannot
-/// write (RFD reference, "What the evidence can and cannot show").
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HookEvidence {
-    /// The client's output does not report hook runs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "a client that reports no hooks comes with Codex")
-    )]
-    Unsupported,
-    Reported(HookRuns),
-}
-
-/// The hook runs a transcript reported.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HookRuns {
-    pub(crate) runs: Vec<HookRun>,
-    /// The events the adapter promises to report every run of. Absence of another
-    /// event never decides anything.
-    pub(crate) observed: &'static [HookEvent],
-    /// Every line was read, the session reached its ending, and nothing unreadable
-    /// could have hidden a run of an observed event.
-    pub(crate) complete: bool,
-}
-
-impl HookRuns {
-    /// No runs, from a transcript that could not be read.
-    pub(crate) fn unread(observed: &'static [HookEvent]) -> Self {
-        Self {
-            runs: Vec::new(),
-            observed,
-            complete: false,
-        }
-    }
-
-    /// Whether every run of `event` would be reported.
-    pub(crate) fn observes(&self, event: &HookEvent) -> bool {
-        self.observed.contains(event)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct HookRun {
-    pub(crate) event: HookEvent,
-    pub(crate) result: HookResult,
-}
-
-/// A hook event, by Symposium's names, which the clients share.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HookEvent {
-    SessionStart,
-    Stop,
-    /// Kept for diagnosis; no adapter observes these.
-    Other(String),
-}
-
-impl HookEvent {
-    pub(crate) fn named(name: &str) -> Self {
-        match name {
-            "SessionStart" => Self::SessionStart,
-            "Stop" => Self::Stop,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-}
-
-/// How one hook run ended, as its client reported it. Exit codes are detail: the
-/// client's outcome decides, and a missing code is never taken for 0.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HookResult {
-    Succeeded {
-        exit_code: Option<i32>,
-    },
-    Failed {
-        exit_code: Option<i32>,
-    },
-    Cancelled {
-        exit_code: Option<i32>,
-    },
-    /// It started, and the transcript ended without its response.
-    NoResponse,
-    /// An outcome the adapter does not know, which decides nothing.
-    Other {
-        outcome: String,
-        exit_code: Option<i32>,
-    },
 }
 
 /// The file mutations and shell commands a transcript shows the agent asking for, as
@@ -359,7 +272,7 @@ pub(crate) struct Execution {
     /// How long the backend ran the client, transcript reading left out.
     pub(crate) elapsed: Duration,
     pub(crate) skill_loads: SkillLoads,
-    pub(crate) hooks: HookEvidence,
+    pub(crate) hooks: ClientHooks,
     pub(crate) activity: ToolActivity,
     pub(crate) summary: Summary,
 }
@@ -548,8 +461,8 @@ mod tests {
             }
         }
 
-        fn unread_hooks(&self) -> HookEvidence {
-            HookEvidence::Unsupported
+        fn unread_hooks(&self) -> ClientHooks {
+            ClientHooks::Unsupported
         }
 
         fn unread_usage(&self) -> Usage {
@@ -601,7 +514,7 @@ mod tests {
                     })
                     .and_then(|text| one_line(&text)),
                 skill_loads,
-                hooks: HookEvidence::Unsupported,
+                hooks: ClientHooks::Unsupported,
                 activity: ToolActivity::unread(),
                 summary: Summary::unread(Usage::Unsupported),
             }
@@ -784,7 +697,7 @@ mod tests {
             OneLine.invocation(trial, prompt, env)
         }
 
-        fn unread_hooks(&self) -> HookEvidence {
+        fn unread_hooks(&self) -> ClientHooks {
             OneLine.unread_hooks()
         }
 
@@ -926,7 +839,7 @@ mod tests {
             "{execution:?}"
         );
         // No transcript was read, but the client still cannot report hooks.
-        assert_eq!(execution.hooks, HookEvidence::Unsupported);
+        assert_eq!(execution.hooks, ClientHooks::Unsupported);
     }
 
     #[test]

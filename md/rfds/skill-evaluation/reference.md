@@ -339,17 +339,19 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
     "hooks": {
       "status": "reported",
       "observed_events": ["SessionStart", "Stop"],
+      "completeness": { "status": "complete", "ending_line": 22 },
       "runs": [
         {
           "event": "SessionStart",
-          "result": { "status": "succeeded", "exit_code": 0 }
+          "result": { "status": "succeeded", "exit_code": 0 },
+          "source": { "started_line": 1, "response_line": 2 }
         },
         {
           "event": "Stop",
-          "result": { "status": "succeeded", "exit_code": 0 }
+          "result": { "status": "succeeded", "exit_code": 0 },
+          "source": { "started_line": 20, "response_line": 21 }
         }
-      ],
-      "complete": true
+      ]
     }
   },
   "code": {
@@ -482,7 +484,11 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 
 `session.skill_loads` and `session.hooks` are adapter observations, before an expectation interprets them. A complete skill-load record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. Hook evidence records whether the client supports reporting hooks, which events its adapter observes completely, every reported run and outcome, and whether anything could have hidden another observed run. Matching hook facts are retained even when they raise no integrity concern; they are not positive proof for an agent-writable hook log.
 
+`session.hooks` is the client-owned record of hook dispatch. A client that cannot report hooks records `unsupported`. A reporting client names the events for which it promises complete coverage, retains each run's start and response lines, and records ordered gaps instead of collapsing damaged or unfinished output into a boolean. Stable gap reasons distinguish unavailable or damaged input, a provenance mismatch, a missing session end, an unattributed, unpaired, or unreadable run, and the observation limit. The evaluator derives one finding per event from this record; filesystem hook traces, sync records, and plugin records consume that finding as a cross-check. Unknown event names and outcomes are retained for diagnosis within a fixed bound.
+
 A claim proof retains the deciding rule, its domain finding, and the exact observations or gaps behind that finding. Only derivation steps have statuses; evidence is a known, status-free leaf, even when it explains why a step's result is unknown. An `attempted` skill finding cites both the failed attempt and terminal line, because the latter proves no later successful load was hidden. Hook proofs likewise retain the exact hook-log observation, complete scan, or ordered gaps, followed by any outside integrity checks. The expected hook itself is the finding's claim; its report key and event are derived from that claim rather than parallel metadata, so a proof cannot be relabelled after derivation.
+
+`hooks` and `sync.hook_trace` are the corresponding observations from the task plugins' record log and Symposium's hook trace. Each readable JSONL line retains its source and line number. Their completeness becomes incomplete, with ordered gaps, when a line or file cannot be read reliably or the structured-entry bound is reached. Hook expectations and `sync.session_start` then name the exact observations, complete scan, or gaps from which their findings were derived. The same parsed plugin record log supplies every hook expectation and the record count used by the transcript cross-check.
 
 `sync.sync_recorded` likewise keeps the cache observations separate from the claim derived from them. Its proof retains the rule, the inferred cache finding, and the record, complete scan, or evidence gaps supporting that finding. If an outside observation contradicts or weakens the agent-writable cache evidence, the same proof retains an `evidence_integrity` step and leaves the claim `unknown`; the step names the derived reason, and its status-free leaf keeps the hook record, tool activity, or config change from which that reason was inferred. There is no second concern-based verdict beside the proof. Source paths are relative to the retained trial result. Readable `state.json` files used by the finding are copied under `sync-records/`; gaps name either the attempted path there or that collection's root when no exact entry can be represented.
 

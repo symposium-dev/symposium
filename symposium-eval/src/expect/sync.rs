@@ -204,13 +204,16 @@ fn integrity_proof(check: Check) -> Premise<SyncStep, SyncEvidence> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
 
     use tempfile::TempDir;
 
     use super::*;
-    use crate::client::{HookEvent, HookEvidence, HookRuns};
     use crate::expect::crosscheck::Source as CrosscheckSource;
+    use crate::observe::client_hook::{
+        ClientHooks, Completeness as HookCompleteness, HookEvent, HookRuns,
+    };
     use crate::observe::sync;
 
     struct Trial {
@@ -436,11 +439,13 @@ mod tests {
         };
         let assessment = assessment(SyncFinding::Recorded);
         let cache_sources = assessment.sources.clone();
-        let hooks = HookEvidence::Reported(HookRuns {
-            runs: Vec::new(),
-            observed: &[HookEvent::SessionStart],
-            complete: true,
-        });
+        let hooks = ClientHooks::Reported(HookRuns::new(
+            Vec::new(),
+            &[HookEvent::SessionStart],
+            HookCompleteness::Complete {
+                ending_line: NonZeroUsize::MIN,
+            },
+        ));
 
         let recorded = decide(
             assessment,
