@@ -21,6 +21,7 @@ pub(crate) use error::{
 
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation};
+use crate::observe::activity::ToolActivity;
 use crate::observe::client_hook::ClientHooks;
 use crate::observe::path::PathIdentity;
 use crate::observe::skill::SkillLoads;
@@ -76,83 +77,6 @@ pub(crate) struct Reading {
 pub(crate) enum SessionIntroduction {
     Observed,
     NotObserved,
-}
-
-/// The file mutations and shell commands a transcript shows the agent asking for, as
-/// facts to cross-check evidence with, not proof of what reached the disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ToolActivity {
-    pub(crate) mutations: Vec<FileMutation>,
-    pub(crate) commands: Vec<ShellCommand>,
-    /// Nothing could have hidden a mutation or command: the record was not damaged,
-    /// the session reached its ending, and every such call was read well enough to
-    /// keep. Only then does the absence of one say anything.
-    pub(crate) complete: bool,
-}
-
-impl ToolActivity {
-    /// No activity, from a transcript that could not be read.
-    pub(crate) fn unread() -> Self {
-        Self {
-            mutations: Vec::new(),
-            commands: Vec::new(),
-            complete: false,
-        }
-    }
-}
-
-/// A call to a tool that creates, changes or deletes the file at `path`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct FileMutation {
-    pub(crate) path: ObservedPath,
-    pub(crate) result: ToolResult,
-}
-
-/// The path a call named.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ObservedPath {
-    Readable {
-        reported: String,
-        /// Resolved by name against where the session ran (see [`paths`]); `None` when
-        /// that leaves it without a root.
-        resolved: Option<PathBuf>,
-    },
-    /// The call named no path that could be read, so it could have been any file.
-    Unreadable,
-}
-
-/// A shell command the agent asked to run. Only its text is known, never its effects.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ShellCommand {
-    pub(crate) text: CappedText,
-    pub(crate) result: ToolResult,
-}
-
-/// Text the agent chose, kept only up to a limit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CappedText {
-    /// Its first bytes, ending on a character boundary.
-    pub(crate) prefix: String,
-    pub(crate) original_bytes: usize,
-}
-
-impl CappedText {
-    pub(crate) fn new(text: &str, limit: usize) -> Self {
-        Self {
-            prefix: text[..text.floor_char_boundary(limit)].to_owned(),
-            original_bytes: text.len(),
-        }
-    }
-}
-
-/// How a tool call's result arrived.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolResult {
-    Succeeded,
-    /// An error, which is also how a denial arrives.
-    Failed,
-    /// No result in the transcript.
-    Missing,
 }
 
 /// A skill the runner looks for in a transcript, with its exact delivery path derived

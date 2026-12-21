@@ -14,8 +14,6 @@ use std::rc::Rc;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-use crate::client::ToolResult;
-
 /// Whose a message is, as far as the transcript says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Scope {
@@ -37,11 +35,10 @@ pub(super) enum CallResult {
 }
 
 impl CallResult {
-    pub(super) fn outcome(self) -> ToolResult {
+    pub(super) fn line(self) -> Option<NonZeroUsize> {
         match self {
-            Self::Succeeded { .. } => ToolResult::Succeeded,
-            Self::Failed { .. } => ToolResult::Failed,
-            Self::Missing => ToolResult::Missing,
+            Self::Succeeded { line } | Self::Failed { line } => Some(line),
+            Self::Missing => None,
         }
     }
 }
@@ -322,6 +319,7 @@ impl Calls {
     }
 
     /// Whether nothing could have hidden a call: no damage, and the session ended.
+    #[cfg(test)]
     pub(super) fn complete(&self) -> bool {
         self.finished_at.is_some() && !self.damaged
     }
@@ -344,6 +342,13 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ToolResult {
+        Succeeded,
+        Failed,
+        Missing,
+    }
 
     fn call(name: &str, id: &str) -> Value {
         json!({ "type": "tool_use", "id": id, "name": name, "input": {} })
@@ -372,7 +377,11 @@ mod tests {
         calls
             .iter()
             .filter(move |call| call.name == name && call.scope == Scope::Session)
-            .map(|call| call.result.outcome())
+            .map(|call| match call.result {
+                CallResult::Succeeded { .. } => ToolResult::Succeeded,
+                CallResult::Failed { .. } => ToolResult::Failed,
+                CallResult::Missing => ToolResult::Missing,
+            })
     }
 
     #[test]

@@ -71,6 +71,13 @@ expression: result
     },
     "hooks": {
       "status": "unsupported"
+    },
+    "tool_activity": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "observations": []
     }
   },
   "code": {
@@ -277,12 +284,13 @@ expression: result
               "status": "unknown",
               "kind": "evidence_integrity",
               "reason": "activity_incomplete",
-              "detail": "",
+              "detail": "tool activity record is incomplete",
               "premises": [
                 {
                   "kind": "evidence",
                   "source": {
-                    "kind": "activity_incomplete"
+                    "kind": "activity_gap",
+                    "reason": "transcript_damaged"
                   }
                 }
               ]
@@ -302,7 +310,11 @@ expression: result
                       "reported": "state.json",
                       "resolved": null
                     },
-                    "result": "missing"
+                    "result": "missing",
+                    "source": {
+                      "call_line": 2,
+                      "result_line": null
+                    }
                   }
                 }
               ]
@@ -321,7 +333,11 @@ expression: result
                       "prefix": "touch $SYNC_RECORD",
                       "original_bytes": 28
                     },
-                    "result": "failed"
+                    "result": "failed",
+                    "source": {
+                      "call_line": 3,
+                      "result_line": 4
+                    }
                   }
                 }
               ]

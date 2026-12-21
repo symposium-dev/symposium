@@ -65,6 +65,17 @@ expression: "result_of(Configuration::Symposium, reached)"
     },
     "hooks": {
       "status": "unsupported"
+    },
+    "tool_activity": {
+      "completeness": {
+        "status": "incomplete",
+        "gaps": [
+          {
+            "reason": "source_unavailable"
+          }
+        ]
+      },
+      "observations": []
     }
   },
   "code": null,

@@ -13,7 +13,8 @@ use super::hooks::{Counted, HookSucceeded};
 use super::installed::{self, SkillInstall};
 use super::sync::{self, SyncRecorded};
 use super::{SkillUse, Verdict, hooks};
-use crate::client::{InstalledSkill, ToolActivity};
+use crate::client::InstalledSkill;
+use crate::observe::activity::ToolActivity;
 use crate::observe::client_hook::{ClientHooks, HookEvent};
 use crate::observe::hook::{self as hook_observations, HookLog, PluginCall, TraceCall};
 use crate::observe::path::PathIdentity;
@@ -303,15 +304,19 @@ mod tests {
     use std::num::NonZeroUsize;
 
     use super::*;
-    use crate::client::{FileMutation, ObservedPath, ToolResult};
     use crate::expect::config::{Change, Root};
     use crate::expect::crosscheck::Reason;
     use crate::expect::installed::{InstallAssertion, InstallEvidence};
+    use crate::observe::activity::{
+        Completeness as ActivityCompleteness, FileMutation, ObservedPath, ToolObservation,
+        ToolResult,
+    };
     use crate::observe::client_hook::{
         ClientHooks, Completeness as ClientHookCompleteness, HookResult, HookRun, HookRuns,
         TranscriptSpan,
     };
     use crate::observe::hook::{Completeness as HookCompleteness, HookObservation, HookSource};
+    use crate::observe::transcript::CallSpan;
     use crate::run::setup::SYMPOSIUM_CONFIG;
     use crate::run::test_support::{self, Host};
     use crate::task::HookName;
@@ -427,23 +432,28 @@ mod tests {
     }
 
     fn quiet() -> ToolActivity {
-        ToolActivity {
-            mutations: Vec::new(),
-            commands: Vec::new(),
-            complete: true,
-        }
+        ToolActivity::new(
+            Vec::new(),
+            ActivityCompleteness::Complete {
+                ending_line: NonZeroUsize::MIN,
+            },
+        )
     }
 
     fn wrote(path: &Path) -> ToolActivity {
-        let mut activity = quiet();
-        activity.mutations.push(FileMutation {
-            path: ObservedPath::Readable {
-                reported: path.to_string_lossy().into_owned(),
-                resolved: Some(path.to_owned()),
+        ToolActivity::new(
+            vec![ToolObservation::FileMutation(FileMutation {
+                path: ObservedPath::Readable {
+                    reported: path.to_string_lossy().into_owned(),
+                    resolved: Some(path.to_owned()),
+                },
+                result: ToolResult::Succeeded,
+                source: CallSpan::new(NonZeroUsize::MIN, Some(NonZeroUsize::MIN)),
+            })],
+            ActivityCompleteness::Complete {
+                ending_line: NonZeroUsize::MIN,
             },
-            result: ToolResult::Succeeded,
-        });
-        activity
+        )
     }
 
     fn decided(

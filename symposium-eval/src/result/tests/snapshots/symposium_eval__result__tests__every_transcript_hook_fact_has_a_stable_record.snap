@@ -131,6 +131,13 @@ expression: result
           }
         }
       ]
+    },
+    "tool_activity": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "observations": []
     }
   },
   "code": {
