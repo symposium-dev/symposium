@@ -123,13 +123,11 @@ impl<S: Sandbox> Driver<'_, S> {
             .map(|(symposium, installs)| {
                 decide::gather(symposium, task, installs, |skill| self.source_of(skill))
             });
-        let copies = symposium.map_or_else(Vec::new, |_| {
-            ownership::symposium_copies(
-                &trial.project(),
-                &trial.project().join(client.skill_dir()),
-                task.provided_skills(),
-            )
-        });
+        let copies = symposium
+            .zip(installs.as_ref())
+            .map_or_else(Vec::new, |(_, installs)| {
+                ownership::symposium_copies(&trial.project(), installs, task.provided_skills())
+            });
         let grading = self.grade(trial, &copies);
         let expectations = symposium.zip(facts).map(|(symposium, facts)| {
             let outside = Outside {

@@ -8,20 +8,21 @@ use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use super::{GITIGNORE, GITIGNORE_CONTENTS, MARKER, relative, same_file};
+use super::{GITIGNORE, GITIGNORE_CONTENTS, MARKER, OwnershipBudget, relative};
 use crate::observe::file;
 use crate::task::{BundleIdentity, SkillName};
-use crate::tree::{self, EntryKind, TreeEntry};
+use crate::tree::{EntryKind, TreeEntry};
 
 type ExpectedTree = BTreeMap<String, EntryKind>;
 
 pub(super) fn symposium_bundles(
     project: &Path,
     source_of: &impl Fn(&SkillName) -> Option<(PathBuf, BundleIdentity)>,
+    budget: &mut OwnershipBudget,
 ) -> Vec<String> {
     let mut owned: Vec<_> = [".claude/skills", ".symposium/plugins"]
         .into_iter()
-        .flat_map(|root| owned_in(project, root, source_of))
+        .flat_map(|root| owned_in(project, root, source_of, budget))
         .collect();
     // Compilation creates only this file at the project metadata root. Exclude that
     // file individually, so an extra file beside `plugins/` remains an agent edit.
@@ -40,21 +41,21 @@ fn owned_in(
     project: &Path,
     root: &str,
     source_of: &impl Fn(&SkillName) -> Option<(PathBuf, BundleIdentity)>,
+    budget: &mut OwnershipBudget,
 ) -> Vec<String> {
     let root = project.join(root);
     // A tree walk does not follow child links; establish the same for its root.
     if !real_directories(project, &root) {
         return Vec::new();
     }
-    let Ok(entries) = fs::read_dir(root) else {
+    let Some(entries) = budget.directory_entries(&root) else {
         return Vec::new();
     };
     entries
-        .flatten()
+        .into_iter()
         .filter_map(|entry| {
             let bundle = entry.path();
-            exact_bundle(&bundle, source_of)
-                .unwrap_or(false)
+            exact_bundle(&bundle, source_of, budget)
                 .then(|| relative(project, &bundle))
                 .flatten()
         })
@@ -70,50 +71,52 @@ fn real_directories(project: &Path, root: &Path) -> bool {
 fn exact_bundle(
     bundle: &Path,
     source_of: &impl Fn(&SkillName) -> Option<(PathBuf, BundleIdentity)>,
-) -> io::Result<bool> {
-    if !fs::symlink_metadata(bundle)?.is_dir() {
-        return Ok(false);
+    budget: &mut OwnershipBudget,
+) -> bool {
+    if !fs::symlink_metadata(bundle).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
     }
-    let Ok(entries) = tree::walk(bundle) else {
-        return Ok(false);
+    let Some(entries) = budget.walk(bundle) else {
+        return false;
     };
     if entries
         .iter()
         .any(|entry| !matches!(entry.kind, EntryKind::File | EntryKind::Dir))
     {
-        return Ok(false);
+        return false;
     }
     let payloads = skill_payloads(&entries);
     if payloads.is_empty() {
-        return Ok(false);
+        return false;
     }
     let mut identity = None;
     let mut expected = ExpectedTree::new();
     for payload in payloads {
-        let Some((contents, payload_identity)) = payload_tree(bundle, &payload.path, source_of)?
+        let Some((contents, payload_identity)) =
+            payload_tree(bundle, &payload.path, source_of, budget)
         else {
-            return Ok(false);
+            return false;
         };
         if identity
             .as_ref()
             .is_some_and(|identity| identity != &payload_identity)
         {
-            return Ok(false);
+            return false;
         }
         identity = Some(payload_identity);
         expected.extend(contents);
     }
     let Some(identity) = identity else {
-        return Ok(false);
+        return false;
     };
-    let Some(metadata) = metadata_tree(bundle, &entries, &identity)? else {
-        return Ok(false);
+    let Ok(Some(metadata)) = metadata_tree(bundle, &entries, &identity) else {
+        return false;
     };
     expected.extend(metadata);
-    Ok(entries.len() == expected.len()
+    entries.len() == expected.len()
         && entries
             .iter()
-            .all(|entry| expected.get(&entry.path) == Some(&entry.kind)))
+            .all(|entry| expected.get(&entry.path) == Some(&entry.kind))
 }
 
 fn metadata_tree(
@@ -174,16 +177,13 @@ fn payload_tree(
     bundle: &Path,
     payload: &str,
     source_of: &impl Fn(&SkillName) -> Option<(PathBuf, BundleIdentity)>,
-) -> io::Result<Option<(ExpectedTree, BundleIdentity)>> {
+    budget: &mut OwnershipBudget,
+) -> Option<(ExpectedTree, BundleIdentity)> {
     let Ok(skill) = SkillName::new(&payload["skills/".len()..]) else {
-        return Ok(None);
+        return None;
     };
-    let Some((source, identity)) = source_of(&skill) else {
-        return Ok(None);
-    };
-    let Ok(contents) = tree::walk(&source) else {
-        return Ok(None);
-    };
+    let (source, identity) = source_of(&skill)?;
+    let contents = budget.walk_source(&source)?;
     let mut expected = BTreeMap::from([(payload.to_owned(), EntryKind::Dir)]);
     for entry in contents {
         if entry.path == MARKER || entry.path == GITIGNORE {
@@ -192,14 +192,14 @@ fn payload_tree(
         let path = format!("{payload}/{}", entry.path);
         if !matches!(entry.kind, EntryKind::File | EntryKind::Dir)
             || (entry.kind == EntryKind::File
-                && (!fs::symlink_metadata(bundle.join(&path))?.is_file()
-                    || !same_file(&bundle.join(&path), &source.join(&entry.path))?))
+                && (!fs::symlink_metadata(bundle.join(&path)).is_ok_and(|meta| meta.is_file())
+                    || !budget.same_file(&bundle.join(&path), &source.join(&entry.path))))
         {
-            return Ok(None);
+            return None;
         }
         expected.insert(path, entry.kind);
     }
-    Ok(Some((expected, identity)))
+    Some((expected, identity))
 }
 
 #[cfg(test)]

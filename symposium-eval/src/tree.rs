@@ -6,7 +6,7 @@
 use std::fmt;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
@@ -85,6 +85,8 @@ pub(crate) enum WalkError {
     },
     #[error("`{path}` is not valid UTF-8")]
     NonUtf8 { path: String },
+    #[error("the tree below `{path}` exceeds its entry limit")]
+    EntryLimit { path: String },
 }
 
 /// Every entry under `root`, depth first and sorted by name within each directory.
@@ -93,46 +95,98 @@ pub(crate) enum WalkError {
 /// # Errors
 ///
 /// When a directory cannot be listed, or a name is not valid UTF-8 and so cannot be
-/// matched against `/`-separated patterns.
+/// matched against `/`-separated patterns. A bounded walk also fails when its shared
+/// entry allowance is exhausted.
 pub(crate) fn walk(root: &Path) -> Result<Vec<TreeEntry>, WalkError> {
-    let mut entries = Vec::new();
-    walk_into(root, "", &mut entries)?;
-    Ok(entries)
+    let mut remaining = usize::MAX;
+    walk_bounded(root, &mut remaining)
 }
 
-fn walk_into(dir: &Path, prefix: &str, entries: &mut Vec<TreeEntry>) -> Result<(), WalkError> {
-    let shown = if prefix.is_empty() { "." } else { prefix };
-    let read_error = |source| WalkError::Read {
-        path: shown.to_owned(),
-        source,
-    };
-    let mut children = Vec::new();
-    for child in fs::read_dir(dir).map_err(read_error)? {
-        let child = child.map_err(read_error)?;
-        // Inspect by name without following it. On Windows, the metadata also exposes
-        // directory junctions and other reparse points.
-        let metadata = fs::symlink_metadata(child.path()).map_err(|source| WalkError::Inspect {
-            path: join(prefix, &child.file_name().to_string_lossy()),
-            source,
-        })?;
-        children.push((child.file_name(), EntryKind::of_metadata(&metadata)));
-    }
-    children.sort_by(|(left, _), (right, _)| left.cmp(right));
+/// Like [`walk`], sharing an entry budget with any other bounded walks that receive
+/// `remaining`. The directory iterator is closed before descending, so a deep tree
+/// cannot multiply open file descriptors.
+pub(crate) fn walk_bounded(
+    root: &Path,
+    remaining: &mut usize,
+) -> Result<Vec<TreeEntry>, WalkError> {
+    walk_bounded_where(root, remaining, |_| true)
+}
 
-    for (name, kind) in children {
+/// Like [`walk_bounded`], omitting an entry and its descendants when `include`
+/// returns false for its absolute path.
+pub(crate) fn walk_bounded_where(
+    root: &Path,
+    remaining: &mut usize,
+    mut include: impl FnMut(&Path) -> bool,
+) -> Result<Vec<TreeEntry>, WalkError> {
+    let mut entries = Vec::new();
+    let mut stack = vec![Frame::read(root.to_owned(), String::new(), remaining)?];
+    while let Some(frame) = stack.last_mut() {
+        let Some((name, kind)) = frame.children.next() else {
+            stack.pop();
+            continue;
+        };
         let name = name.into_string().map_err(|name| WalkError::NonUtf8 {
-            path: join(prefix, &name.to_string_lossy()),
+            path: join(&frame.prefix, &name.to_string_lossy()),
         })?;
-        let path = join(prefix, &name);
+        let path = join(&frame.prefix, &name);
+        let child = frame.dir.join(&name);
+        if !include(&child) {
+            continue;
+        }
         entries.push(TreeEntry {
             path: path.clone(),
             kind,
         });
         if kind == EntryKind::Dir {
-            walk_into(&dir.join(&name), &path, entries)?;
+            stack.push(Frame::read(child, path, remaining)?);
         }
     }
-    Ok(())
+    Ok(entries)
+}
+
+struct Frame {
+    dir: PathBuf,
+    prefix: String,
+    children: std::vec::IntoIter<(std::ffi::OsString, EntryKind)>,
+}
+
+impl Frame {
+    fn read(dir: PathBuf, prefix: String, remaining: &mut usize) -> Result<Self, WalkError> {
+        let shown = if prefix.is_empty() { "." } else { &prefix };
+        let read_error = |source| WalkError::Read {
+            path: shown.to_owned(),
+            source,
+        };
+        let mut children = fs::read_dir(&dir)
+            .map_err(read_error)?
+            .take(remaining.saturating_add(1))
+            .map(|child| {
+                let child = child.map_err(read_error)?;
+                // Inspect by name without following it. On Windows, the metadata also
+                // exposes directory junctions and other reparse points.
+                let metadata =
+                    fs::symlink_metadata(child.path()).map_err(|source| WalkError::Inspect {
+                        path: join(&prefix, &child.file_name().to_string_lossy()),
+                        source,
+                    })?;
+                Ok((child.file_name(), EntryKind::of_metadata(&metadata)))
+            })
+            .collect::<Result<Vec<_>, WalkError>>()?;
+        if children.len() > *remaining {
+            *remaining = 0;
+            return Err(WalkError::EntryLimit {
+                path: shown.to_owned(),
+            });
+        }
+        *remaining -= children.len();
+        children.sort_by(|(left, _), (right, _)| left.cmp(right));
+        Ok(Self {
+            dir,
+            prefix,
+            children: children.into_iter(),
+        })
+    }
 }
 
 fn join(prefix: &str, name: &str) -> String {
@@ -174,6 +228,45 @@ mod tests {
                 ("src/nested".to_owned(), EntryKind::Dir),
                 ("src/nested/deep.rs".to_owned(), EntryKind::File),
             ]
+        );
+    }
+
+    #[test]
+    fn bounded_walks_share_their_entry_budget() {
+        let root = TempDir::new().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        fs::write(first.join("one"), "").unwrap();
+        fs::write(second.join("two"), "").unwrap();
+        let mut remaining = 1;
+
+        assert_eq!(walk_bounded(&first, &mut remaining).unwrap().len(), 1);
+        assert!(matches!(
+            walk_bounded(&second, &mut remaining),
+            Err(WalkError::EntryLimit { .. })
+        ));
+    }
+
+    #[test]
+    fn a_refused_directory_is_not_entered() {
+        let root = TempDir::new().unwrap();
+        fs::create_dir_all(root.path().join("ignored/nested")).unwrap();
+        fs::write(root.path().join("ignored/nested/file"), "").unwrap();
+        fs::write(root.path().join("kept"), "").unwrap();
+        let ignored = root.path().join("ignored");
+        let mut remaining = 2;
+
+        let entries =
+            walk_bounded_where(root.path(), &mut remaining, |path| path != ignored).unwrap();
+
+        assert_eq!(
+            entries,
+            [TreeEntry {
+                path: "kept".to_owned(),
+                kind: EntryKind::File,
+            }]
         );
     }
 

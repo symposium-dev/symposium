@@ -1,50 +1,60 @@
 //! Which skill copies are wholly Symposium's, so grading leaves them out of the agent's
 //! edits.
 //!
-//! This is stricter than [`installed`](super::installed), which reads a copy as sync
-//! reads it, links followed: a copy that matches there can still hold an entry the agent
-//! made, such as a link to the right bytes. Here a copy is Symposium's only when its
-//! literal tree is exactly what sync writes from the source: real files and directories
-//! only, the source's entries and no others, an empty `.symposium`, and a `.gitignore`
-//! holding `*`. Anything else stays the agent's to account for.
+//! This is stricter than [`installed`](super::installed), which establishes that a
+//! real marked directory has the expected materialized content but ignores the bytes
+//! of Symposium's managed files. Here a copy is Symposium's only when its literal tree
+//! is exactly what sync writes from the source: real files and directories only, the
+//! source's entries and no others, an empty `.symposium`, and a `.gitignore` holding
+//! `*`. All checks share one bounded work budget. Anything unreadable, over-budget, or
+//! otherwise unproven stays the agent's to account for.
 
 use std::fs;
-use std::io;
 use std::path::{Component, Path};
 
 use crate::observe::install::{
-    GITIGNORE, GITIGNORE_CONTENTS, InstalledNamespace, MARKER, same_bytes,
+    GIT_CACHE_META, GITIGNORE, GITIGNORE_CONTENTS, InstalledNamespace, MARKER, same_bytes,
 };
 use crate::task::{SkillName, SkillSource};
 use crate::tree::{self, EntryKind, TreeEntry};
 
 mod bundles;
 
+/// Total post-session work strict ownership may spend across loose copies and native
+/// bundles. Exhaustion is conservative: an unverified copy remains an agent edit.
+const MAX_OWNERSHIP_ENTRIES: usize = 16 * 1024;
+const MAX_OWNERSHIP_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Discovers copies independently of assertions, comparing every candidate against
 /// the task's trusted providers. Returns `/`-joined paths relative to `project`.
 pub(crate) fn symposium_copies(
     project: &Path,
-    skills: &Path,
+    namespace: &InstalledNamespace,
     sources: &[SkillSource],
 ) -> Vec<String> {
-    let Some(skill_dir) = skills.strip_prefix(project).ok().and_then(Path::to_str) else {
-        return Vec::new();
-    };
-    let namespace = InstalledNamespace::read(project, skill_dir);
-    let mut owned = sources
-        .iter()
-        .flat_map(|source| {
-            SkillName::new(&source.name)
-                .ok()
-                .into_iter()
-                .flat_map(|name| namespace.loose_candidate_paths(&name))
-                .filter_map(|copy| {
-                    is_symposium_copy(&copy, &source.dir)
-                        .then(|| relative(project, &copy))
-                        .flatten()
-                })
-        })
-        .collect::<Vec<_>>();
+    let mut budget = OwnershipBudget::new();
+    symposium_copies_with_budget(project, namespace, sources, &mut budget)
+}
+
+fn symposium_copies_with_budget(
+    project: &Path,
+    namespace: &InstalledNamespace,
+    sources: &[SkillSource],
+    budget: &mut OwnershipBudget,
+) -> Vec<String> {
+    let mut owned = Vec::new();
+    for source in sources {
+        let Ok(name) = SkillName::new(&source.name) else {
+            continue;
+        };
+        for copy in namespace.loose_candidate_paths(&name) {
+            if exact_copy(&copy, &source.dir, budget)
+                && let Some(relative) = relative(project, &copy)
+            {
+                owned.push(relative);
+            }
+        }
+    }
     let source_of = |skill: &SkillName| {
         sources
             .iter()
@@ -56,65 +66,116 @@ pub(crate) fn symposium_copies(
                     .map(|bundle| (source.dir.clone(), bundle))
             })
     };
-    owned.extend(bundles::symposium_bundles(project, &source_of));
+    owned.extend(bundles::symposium_bundles(project, &source_of, budget));
     owned.sort();
     owned.dedup();
     owned
 }
 
-/// Whether `copy` is exactly what sync writes from `source`. One that cannot be read is
-/// not shown to be.
-fn is_symposium_copy(copy: &Path, source: &Path) -> bool {
-    exact_copy(copy, source).unwrap_or(false)
-}
-
-fn exact_copy(copy: &Path, source: &Path) -> io::Result<bool> {
-    if !fs::symlink_metadata(copy)?.is_dir() {
-        return Ok(false);
+/// Whether `copy` is exactly what sync writes from `source`. One that cannot be read
+/// within the shared budget is not shown to be.
+fn exact_copy(copy: &Path, source: &Path, budget: &mut OwnershipBudget) -> bool {
+    if !fs::symlink_metadata(copy).is_ok_and(|metadata| metadata.is_dir()) {
+        return false;
     }
-    let (Ok(copied), Ok(expected)) = (tree::walk(copy), tree::walk(source)) else {
-        return Ok(false);
+    let (Some(copied), Some(expected)) = (budget.walk(copy), budget.walk_source(source)) else {
+        return false;
     };
     if copied
         .iter()
         .any(|entry| !matches!(entry.kind, EntryKind::File | EntryKind::Dir))
     {
-        return Ok(false);
+        return false;
     }
     // Sync writes its own marker and `.gitignore` over any the source has.
     let unmanaged = |entry: &&TreeEntry| entry.path != MARKER && entry.path != GITIGNORE;
     let content: Vec<_> = copied.iter().filter(unmanaged).collect();
     let expected: Vec<_> = expected.iter().filter(unmanaged).collect();
-    if content != expected || !managed_files(copy)? {
-        return Ok(false);
+    if content != expected || !managed_files(copy) {
+        return false;
     }
     for entry in expected
         .iter()
         .filter(|entry| entry.kind == EntryKind::File)
     {
-        if !same_file(&copy.join(&entry.path), &source.join(&entry.path))? {
-            return Ok(false);
+        if !budget.same_file(&copy.join(&entry.path), &source.join(&entry.path)) {
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 /// Whether `copy` holds the marker and `.gitignore` exactly as sync writes them.
-fn managed_files(copy: &Path) -> io::Result<bool> {
-    let marker = fs::symlink_metadata(copy.join(MARKER))?;
+fn managed_files(copy: &Path) -> bool {
+    let Ok(marker) = fs::symlink_metadata(copy.join(MARKER)) else {
+        return false;
+    };
     let gitignore = copy.join(GITIGNORE);
-    let ignore = fs::symlink_metadata(&gitignore)?;
+    let Ok(ignore) = fs::symlink_metadata(&gitignore) else {
+        return false;
+    };
     // The size is checked first, since the agent chose the file's size.
-    Ok(marker.is_file()
+    marker.is_file()
         && marker.len() == 0
         && ignore.is_file()
         && ignore.len() == GITIGNORE_CONTENTS.len() as u64
-        && fs::read(gitignore)? == GITIGNORE_CONTENTS)
+        && fs::read(gitignore).is_ok_and(|contents| contents == GITIGNORE_CONTENTS)
 }
 
-fn same_file(copy: &Path, source: &Path) -> io::Result<bool> {
-    let len = fs::symlink_metadata(source)?.len();
-    Ok(fs::symlink_metadata(copy)?.len() == len && same_bytes(copy, source, len)?)
+pub(super) struct OwnershipBudget {
+    entries: usize,
+    bytes: u64,
+}
+
+impl OwnershipBudget {
+    fn new() -> Self {
+        Self {
+            entries: MAX_OWNERSHIP_ENTRIES,
+            bytes: MAX_OWNERSHIP_BYTES,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_limits(entries: usize, bytes: u64) -> Self {
+        Self { entries, bytes }
+    }
+
+    pub(super) fn walk(&mut self, root: &Path) -> Option<Vec<TreeEntry>> {
+        tree::walk_bounded(root, &mut self.entries).ok()
+    }
+
+    pub(super) fn walk_source(&mut self, root: &Path) -> Option<Vec<TreeEntry>> {
+        let cache_meta = root.join(GIT_CACHE_META);
+        tree::walk_bounded_where(root, &mut self.entries, |path| path != cache_meta).ok()
+    }
+
+    pub(super) fn directory_entries(&mut self, root: &Path) -> Option<Vec<fs::DirEntry>> {
+        let mut entries = fs::read_dir(root)
+            .ok()?
+            .take(self.entries.saturating_add(1))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        if entries.len() > self.entries {
+            self.entries = 0;
+            return None;
+        }
+        self.entries -= entries.len();
+        entries.sort_by_key(fs::DirEntry::file_name);
+        Some(entries)
+    }
+
+    pub(super) fn same_file(&mut self, copy: &Path, source: &Path) -> bool {
+        let Ok(len) = fs::symlink_metadata(source).map(|metadata| metadata.len()) else {
+            return false;
+        };
+        if !fs::symlink_metadata(copy).is_ok_and(|metadata| metadata.len() == len)
+            || self.bytes < len
+        {
+            return false;
+        }
+        self.bytes -= len;
+        same_bytes(copy, source, len).unwrap_or(false)
+    }
 }
 
 /// `path` relative to `project`, `/`-joined, when it is plainly inside it.
@@ -196,11 +257,8 @@ mod tests {
                 dir: self.source.clone(),
                 bundle: self.bundle.clone(),
             };
-            symposium_copies(
-                &self.project,
-                &self.project.join(".claude/skills"),
-                &[source],
-            )
+            let namespace = InstalledNamespace::read(&self.project, ".claude/skills");
+            symposium_copies(&self.project, &namespace, &[source])
         }
     }
 
@@ -224,12 +282,10 @@ mod tests {
                 .unwrap(),
         );
 
+        let namespace = InstalledNamespace::read(project.path(), ".claude/skills");
+
         assert_eq!(
-            symposium_copies(
-                project.path(),
-                &project.path().join(".claude/skills"),
-                task.provided_skills(),
-            ),
+            symposium_copies(project.path(), &namespace, task.provided_skills()),
             [".claude/skills/format-on-stop"]
         );
     }
@@ -263,11 +319,8 @@ mod tests {
             },
         ];
 
-        let owned = symposium_copies(
-            &installed.project,
-            &installed.project.join(".claude/skills"),
-            &sources,
-        );
+        let namespace = InstalledNamespace::read(&installed.project, ".claude/skills");
+        let owned = symposium_copies(&installed.project, &namespace, &sources);
 
         assert_eq!(
             owned,
@@ -284,6 +337,56 @@ mod tests {
         fs::write(installed.source.join(GITIGNORE), "drafts/\n").unwrap();
 
         assert_eq!(installed.owned(), [".claude/skills/first-skill"]);
+    }
+
+    #[test]
+    fn git_cache_metadata_in_the_source_is_not_part_of_the_copy() {
+        let installed = Installed::new();
+        fs::write(installed.source.join(GIT_CACHE_META), "{}").unwrap();
+
+        assert_eq!(installed.owned(), [".claude/skills/first-skill"]);
+    }
+
+    #[test]
+    fn git_cache_metadata_in_the_copy_remains_an_agent_edit() {
+        let installed = Installed::new();
+        fs::write(installed.copy.join(GIT_CACHE_META), "{}").unwrap();
+
+        assert!(installed.owned().is_empty());
+    }
+
+    #[test]
+    fn a_copy_beyond_the_shared_entry_budget_remains_an_agent_edit() {
+        let installed = Installed::new();
+        let source = SkillSource {
+            name: "first-skill".to_owned(),
+            dir: installed.source.clone(),
+            bundle: None,
+        };
+        let namespace = InstalledNamespace::read(&installed.project, ".claude/skills");
+        let mut budget = OwnershipBudget::with_limits(3, u64::MAX);
+
+        let owned =
+            symposium_copies_with_budget(&installed.project, &namespace, &[source], &mut budget);
+
+        assert!(owned.is_empty());
+    }
+
+    #[test]
+    fn a_copy_beyond_the_shared_content_budget_remains_an_agent_edit() {
+        let installed = Installed::new();
+        let source = SkillSource {
+            name: "first-skill".to_owned(),
+            dir: installed.source.clone(),
+            bundle: None,
+        };
+        let namespace = InstalledNamespace::read(&installed.project, ".claude/skills");
+        let mut budget = OwnershipBudget::with_limits(32, 0);
+
+        let owned =
+            symposium_copies_with_budget(&installed.project, &namespace, &[source], &mut budget);
+
+        assert!(owned.is_empty());
     }
 
     #[test]
@@ -323,11 +426,8 @@ mod tests {
     #[test]
     fn a_copy_without_a_provided_source_is_not_considered() {
         let installed = Installed::new();
-        let owned = symposium_copies(
-            &installed.project,
-            &installed.project.join(".claude/skills"),
-            &[],
-        );
+        let namespace = InstalledNamespace::read(&installed.project, ".claude/skills");
+        let owned = symposium_copies(&installed.project, &namespace, &[]);
 
         assert!(owned.is_empty());
     }
