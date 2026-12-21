@@ -4,6 +4,8 @@ use std::num::NonZeroUsize;
 
 use crate::task::SkillName;
 
+use super::transcript::CallSpan;
+
 pub(crate) type Completeness = super::transcript::Completeness<EvidenceGap>;
 
 /// Every attributable attempt to load a task skill, and whether absence is meaningful.
@@ -51,6 +53,10 @@ pub(crate) enum EvidenceGap {
     UnattributedAttempt { call_line: NonZeroUsize },
     /// A relevant call's input could not be interpreted.
     UnreadableAttempt { call_line: NonZeroUsize },
+    /// A tool may have loaded a skill through nested work absent from the parent transcript.
+    OpaqueTool { call_line: NonZeroUsize },
+    /// A tool unknown to this adapter may have loaded a skill.
+    UnrecognizedTool { call_line: NonZeroUsize },
 }
 
 /// One tool call attributable to loading a trusted, installed skill.
@@ -63,11 +69,8 @@ pub(crate) struct SkillLoadAttempt {
 }
 
 impl SkillLoadAttempt {
-    pub(crate) fn source(&self) -> TranscriptSpan {
-        TranscriptSpan {
-            call_line: self.call_line,
-            result_line: self.result.result_line(),
-        }
+    pub(crate) fn source(&self) -> CallSpan {
+        CallSpan::new(self.call_line, self.result.result_line())
     }
 }
 
@@ -93,11 +96,4 @@ impl AttemptResult {
             Self::Unresolved => None,
         }
     }
-}
-
-/// The lines containing a tool call and its attributable result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TranscriptSpan {
-    pub(crate) call_line: NonZeroUsize,
-    pub(crate) result_line: Option<NonZeroUsize>,
 }

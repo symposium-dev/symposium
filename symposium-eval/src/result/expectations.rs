@@ -6,8 +6,7 @@ use serde::Serialize;
 
 use super::concern::{ConcernRecord, ReasonRecord};
 use super::hook::{HookResultRecord, event_name};
-use super::session::EvidenceGapRecord;
-use crate::client::{ObservedPath, ToolResult};
+use super::session::{ActivityGapRecord, EvidenceGapRecord, TranscriptSpanRecord};
 use crate::expect::config::{Change as ConfigChangeKind, Root as ConfigRoot};
 use crate::expect::crosscheck::Source as CrosscheckSource;
 use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
@@ -20,6 +19,7 @@ use crate::expect::{
     FindingStatus, Premise, Proof, SkillLoadFinding, SkillUse, SkillUseRule, SkillUseSource,
     SkillUseStep, UseAssertion, Verdict,
 };
+use crate::observe::activity::{CappedText, ObservedPath, ToolResult};
 use crate::observe::hook::{
     Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
     HookLog, HookObservation, PluginCall, TraceCall,
@@ -160,14 +160,19 @@ enum IntegritySourceRecord {
         results: Vec<HookResultRecord>,
         complete: bool,
     },
-    ActivityIncomplete,
+    ActivityGap {
+        #[serde(flatten)]
+        gap: ActivityGapRecord,
+    },
     Mutation {
         path: ObservedPathRecord,
         result: ToolResultRecord,
+        source: TranscriptSpanRecord,
     },
     Command {
         text: CappedTextRecord,
         result: ToolResultRecord,
+        source: TranscriptSpanRecord,
     },
     ConfigChange {
         root: ConfigRootRecord,
@@ -659,8 +664,8 @@ impl From<SkillUseSource> for SkillUseSourceRecord {
     fn from(source: SkillUseSource) -> Self {
         match source {
             SkillUseSource::Attempt(span) => Self::Attempt {
-                call_line: span.call_line.get(),
-                result_line: span.result_line.map(std::num::NonZeroUsize::get),
+                call_line: span.call_line().get(),
+                result_line: span.result_line().map(std::num::NonZeroUsize::get),
             },
             SkillUseSource::TranscriptEnd { line } => Self::TranscriptEnd { line: line.get() },
             SkillUseSource::EvidenceGap(gap) => Self::EvidenceGap {
@@ -818,17 +823,18 @@ impl From<&CrosscheckSource> for IntegritySourceRecord {
                 results: results.iter().map(HookResultRecord::from).collect(),
                 complete: *complete,
             },
-            CrosscheckSource::ActivityIncomplete => Self::ActivityIncomplete,
+            CrosscheckSource::ActivityGap(gap) => Self::ActivityGap {
+                gap: ActivityGapRecord::from(*gap),
+            },
             CrosscheckSource::Mutation(mutation) => Self::Mutation {
                 path: ObservedPathRecord::from(&mutation.path),
                 result: ToolResultRecord::from(mutation.result),
+                source: TranscriptSpanRecord::from(mutation.source),
             },
             CrosscheckSource::Command(command) => Self::Command {
-                text: CappedTextRecord {
-                    prefix: command.text.prefix.clone(),
-                    original_bytes: command.text.original_bytes,
-                },
+                text: CappedTextRecord::from(&command.text),
                 result: ToolResultRecord::from(command.result),
+                source: TranscriptSpanRecord::from(command.source),
             },
             CrosscheckSource::ConfigChange(change) => Self::ConfigChange {
                 root: ConfigRootRecord::from(change.root),
@@ -1018,6 +1024,15 @@ impl From<&ObservedPath> for ObservedPathRecord {
                     .map(|path| path.to_string_lossy().into_owned()),
             },
             ObservedPath::Unreadable => Self::Unreadable,
+        }
+    }
+}
+
+impl From<&CappedText> for CappedTextRecord {
+    fn from(text: &CappedText) -> Self {
+        Self {
+            prefix: text.prefix.clone(),
+            original_bytes: text.original_bytes,
         }
     }
 }

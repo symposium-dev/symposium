@@ -12,10 +12,7 @@ use std::time::Duration;
 use insta::assert_json_snapshot;
 
 use super::*;
-use crate::client::{
-    CappedText, ClientError, Ended, Execution, FileMutation, ObservedPath, ShellCommand, Summary,
-    Tokens, ToolActivity, ToolResult, Usage,
-};
+use crate::client::{ClientError, Ended, Execution, Summary, Tokens, Usage};
 use crate::expect::config::{Change as ConfigChangeKind, ConfigChange, Root as ConfigRoot};
 use crate::expect::crosscheck::{Extent, Protected, ProtectedRoot};
 use crate::expect::decide::{Checked, Expectations, HookExpectation};
@@ -26,6 +23,10 @@ use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::sync::{self, SyncAssessment, SyncEvidence, SyncFinding, SyncRecorded};
 use crate::expect::{Verdict, skill_use};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
+use crate::observe::activity::{
+    CappedText, Completeness as ActivityCompleteness, EvidenceGap as ActivityGap, FileMutation,
+    ObservedPath, ShellCommand, ToolActivity, ToolObservation, ToolResult,
+};
 use crate::observe::client_hook::{
     ClientHooks, Completeness as ClientHookCompleteness, EvidenceGap as ClientHookGap, HookEvent,
     HookResult as ClientHookResult, HookRun as ClientHookRun, HookRuns as ClientHookRuns,
@@ -42,6 +43,7 @@ use crate::observe::sync::{
     Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
     SyncRecords, SyncSource,
 };
+use crate::observe::transcript::CallSpan;
 use crate::run::test_support::{self, Host};
 use crate::task::{CheckName, ExpectedHook, HookName, SkillExpectations, SkillName};
 
@@ -81,7 +83,12 @@ pub(super) fn execution(ended: Ended, usage: Usage) -> Execution {
             },
         ),
         hooks: ClientHooks::Unsupported,
-        activity: ToolActivity::unread(),
+        activity: ToolActivity::new(
+            Vec::new(),
+            ActivityCompleteness::Complete {
+                ending_line: NonZeroUsize::new(8).unwrap(),
+            },
+        ),
         summary: Summary {
             model: Some("claude-haiku-5-5".to_owned()),
             usage,
@@ -490,6 +497,12 @@ fn every_skill_load_gap_has_a_stable_record() {
         EvidenceGap::UnreadableAttempt {
             call_line: NonZeroUsize::new(7).unwrap(),
         },
+        EvidenceGap::OpaqueTool {
+            call_line: NonZeroUsize::new(8).unwrap(),
+        },
+        EvidenceGap::UnrecognizedTool {
+            call_line: NonZeroUsize::new(9).unwrap(),
+        },
     ];
     execution.skill_loads = SkillLoads::new(Vec::new(), Completeness::from_gaps(gaps));
     let expected = SkillExpectations::using(vec![uncertain], Vec::new());
@@ -638,21 +651,28 @@ fn every_hook_crosscheck_source_has_a_stable_record() {
             resolved: None,
         },
         result: ToolResult::Missing,
+        source: CallSpan::new(NonZeroUsize::new(2).unwrap(), None),
     };
     let command = ShellCommand {
         text: CappedText::new("touch $EVAL_EVIDENCE_DIR/hook-records.jsonl", 4096),
         result: ToolResult::Failed,
+        source: CallSpan::new(
+            NonZeroUsize::new(3).unwrap(),
+            Some(NonZeroUsize::new(4).unwrap()),
+        ),
     };
     let config = ConfigChange {
         root: ConfigRoot::Project,
         file: ".claude/settings.local.json",
         change: ConfigChangeKind::Modified,
     };
-    let activity = ToolActivity {
-        mutations: vec![mutation],
-        commands: vec![command],
-        complete: false,
-    };
+    let activity = ToolActivity::new(
+        vec![
+            ToolObservation::FileMutation(mutation),
+            ToolObservation::ShellCommand(command),
+        ],
+        ActivityCompleteness::incomplete(ActivityGap::TranscriptDamaged),
+    );
     let protected = ProtectedRoot::new(&batch, Protected::HookRecords, Extent::File, &hook_records);
     let mut checks = crate::expect::crosscheck::plugin_hook_record(
         HookFinding::Succeeded,
@@ -828,21 +848,28 @@ fn every_sync_crosscheck_source_has_a_stable_record() {
             resolved: None,
         },
         result: ToolResult::Missing,
+        source: CallSpan::new(NonZeroUsize::new(2).unwrap(), None),
     };
     let command = ShellCommand {
         text: CappedText::new("touch $SYNC_RECORD then-more", 18),
         result: ToolResult::Failed,
+        source: CallSpan::new(
+            NonZeroUsize::new(3).unwrap(),
+            Some(NonZeroUsize::new(4).unwrap()),
+        ),
     };
     let config = ConfigChange {
         root: ConfigRoot::Project,
         file: ".claude/settings.local.json",
         change: ConfigChangeKind::Modified,
     };
-    let activity = ToolActivity {
-        mutations: vec![mutation],
-        commands: vec![command],
-        complete: false,
-    };
+    let activity = ToolActivity::new(
+        vec![
+            ToolObservation::FileMutation(mutation),
+            ToolObservation::ShellCommand(command),
+        ],
+        ActivityCompleteness::incomplete(ActivityGap::TranscriptDamaged),
+    );
     let host = Host::new();
     let batch = host.batch();
     let sync_records = batch
@@ -886,6 +913,7 @@ pub(super) fn not_launched() -> Execution {
     let mut execution = execution(Ended::NotLaunched(error.into()), Usage::Unknown);
     execution.elapsed = Duration::ZERO;
     execution.skill_loads = SkillLoads::unread();
+    execution.activity = ToolActivity::unread();
     execution.summary = Summary::unread(Usage::Unknown);
     execution
 }

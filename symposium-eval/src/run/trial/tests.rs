@@ -14,11 +14,10 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::*;
-use crate::client::{
-    Completion, InstalledSkill, Reading, SessionIntroduction, Summary, ToolActivity, Usage,
-};
+use crate::client::{Completion, InstalledSkill, Reading, SessionIntroduction, Summary, Usage};
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation, Local};
+use crate::observe::activity::ToolActivity;
 use crate::observe::client_hook::ClientHooks;
 use crate::observe::skill::SkillLoads;
 use crate::result::{Deadlines, IsolationMode, SymposiumBuild};

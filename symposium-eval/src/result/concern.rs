@@ -104,7 +104,9 @@ fn detail(reason: &Reason) -> String {
             records,
             runs,
         } => format!("records: {records}, runs of {}: {runs}", event_name(event)),
-        Reason::Mutated { protected, path } => format!("{protected:?} at {}", path.display()),
+        Reason::Mutated { protected, path } => {
+            format!("{protected:?} at {}", path.display())
+        }
         Reason::MutationUnsettled {
             protected,
             path,
@@ -119,7 +121,7 @@ fn detail(reason: &Reason) -> String {
             let path = reported.as_deref().unwrap_or("an unreadable path");
             format!("{path} ({result:?})")
         }
-        Reason::ActivityIncomplete => String::new(),
+        Reason::ActivityIncomplete => "tool activity record is incomplete".to_owned(),
         Reason::CommandNamesProtected {
             protected,
             command,
