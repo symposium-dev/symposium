@@ -5,26 +5,12 @@ use serde::Serialize;
 
 use super::capped;
 use super::hook::event_name;
-use crate::expect::crosscheck::{Concern, Reason};
-
-#[derive(Debug, Serialize)]
-pub(super) struct ConcernRecord {
-    kind: ConcernKind,
-    #[serde(flatten)]
-    reason: ReasonRecord,
-}
+use crate::expect::crosscheck::Reason;
 
 #[derive(Debug, Serialize)]
 pub(super) struct ReasonRecord {
     reason: ReasonCode,
     detail: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum ConcernKind {
-    Contradiction,
-    Uncertainty,
 }
 
 #[derive(Debug, Serialize)]
@@ -44,19 +30,6 @@ enum ReasonCode {
     CommandNamesProtected,
     CommandTruncated,
     ConfigChanged,
-}
-
-impl From<&Concern> for ConcernRecord {
-    fn from(concern: &Concern) -> Self {
-        let (kind, reason) = match concern {
-            Concern::Contradiction(reason) => (ConcernKind::Contradiction, reason),
-            Concern::Uncertainty(reason) => (ConcernKind::Uncertainty, reason),
-        };
-        Self {
-            kind,
-            reason: ReasonRecord::from(reason),
-        }
-    }
 }
 
 impl From<&Reason> for ReasonRecord {

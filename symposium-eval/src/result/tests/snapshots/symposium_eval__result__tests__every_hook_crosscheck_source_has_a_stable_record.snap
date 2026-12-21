@@ -1,5 +1,6 @@
 ---
 source: symposium-eval/src/result/tests/mod.rs
+assertion_line: 811
 expression: result
 ---
 {
@@ -94,10 +95,42 @@ expression: result
     "skills": {
       "rust-formatting": {
         "installed": {
-          "verdict": "pass",
-          "evidence": "matching",
-          "evidence_verdict": "pass",
-          "concerns": []
+          "status": "satisfied",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "satisfied",
+            "kind": "rule",
+            "rule": "matching_copy_satisfies_installed",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "namespace_finding",
+                "finding": "matching",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "observation",
+                      "source": "submission/.claude/skills/rust-formatting"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "comparison_basis": {
+            "status": "available"
+          },
+          "observations": [
+            {
+              "source": "submission/.claude/skills/rust-formatting",
+              "comparison": "matching"
+            }
+          ],
+          "completeness": {
+            "status": "complete",
+            "source": "submission/.claude/skills"
+          }
         },
         "used": {
           "status": "satisfied",

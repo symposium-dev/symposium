@@ -4,25 +4,32 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use super::concern::{ConcernRecord, ReasonRecord};
+use super::concern::ReasonRecord;
 use super::hook::{HookResultRecord, event_name};
 use super::session::{ActivityGapRecord, EvidenceGapRecord, TranscriptSpanRecord};
 use crate::expect::config::{Change as ConfigChangeKind, Root as ConfigRoot};
 use crate::expect::crosscheck::Source as CrosscheckSource;
-use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
+use crate::expect::decide::{Expectations, HookExpectation};
 use crate::expect::hooks::{
     HookEvidence as HookProofEvidence, HookFinding, HookRule, HookStep, HookSucceeded,
 };
-use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
+use crate::expect::installed::{
+    InstallAssertion, InstallEvidence as InstallProofEvidence, InstallFinding, InstallRule,
+    InstallStep, SkillInstall,
+};
 use crate::expect::sync::{SyncEvidence, SyncFinding, SyncRecorded, SyncRule, SyncStep};
 use crate::expect::{
     FindingStatus, Premise, Proof, SkillLoadFinding, SkillUse, SkillUseRule, SkillUseSource,
-    SkillUseStep, UseAssertion, Verdict,
+    SkillUseStep, UseAssertion,
 };
 use crate::observe::activity::{CappedText, ObservedPath, ToolResult};
 use crate::observe::hook::{
     Completeness as HookCompleteness, EvidenceGap as HookEvidenceGap, GapReason as HookGapReason,
     HookLog, HookObservation, PluginCall, TraceCall,
+};
+use crate::observe::install::{
+    ComparisonBasis, Completeness as InstallCompleteness, CopyComparison, CopyObservation,
+    EvidenceGap as InstallEvidenceGap, GapReason as InstallGapReason, SourceGapReason,
 };
 use crate::observe::sync::{
     Completeness as SyncCompleteness, EvidenceGap as SyncEvidenceGap, GapReason, SyncObservation,
@@ -370,35 +377,156 @@ enum SyncGapReasonRecord {
     UnrepresentableEntry,
 }
 
-/// An expectation's reported verdict, the verdict its evidence gives alone, and every
-/// concern about that evidence.
+/// One installed or not-installed claim and the observations behind its proof.
 #[derive(Debug, Serialize)]
-struct EvidenceRecord {
-    verdict: VerdictRecord,
-    evidence: EvidenceKind,
-    evidence_verdict: VerdictRecord,
-    concerns: Vec<ConcernRecord>,
+struct InstallRecord {
+    status: FindingStatusRecord,
+    ruleset_version: u32,
+    proof: InstallProofRecord,
+    comparison_basis: InstallComparisonBasisRecord,
+    observations: Vec<InstallObservationRecord>,
+    completeness: InstallCompletenessRecord,
+}
+
+#[derive(Debug, Serialize)]
+struct InstallProofRecord {
+    status: FindingStatusRecord,
+    #[serde(flatten)]
+    step: InstallStepRecord,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    premises: Vec<InstallPremiseRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InstallStepRecord {
+    Rule {
+        rule: InstallRuleRecord,
+    },
+    NamespaceFinding {
+        finding: InstallFindingRecord,
+    },
+    EvidenceIntegrity {
+        #[serde(flatten)]
+        reason: ReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum InstallPremiseRecord {
+    Derived(InstallProofRecord),
+    Evidence(InstallEvidenceRecord),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InstallEvidenceRecord {
+    Evidence { source: InstallSourceRecord },
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum VerdictRecord {
-    Pass,
-    Fail,
-    Inconclusive,
+enum InstallRuleRecord {
+    MatchingCopySatisfiesInstalled,
+    CompleteScanContradictsInstalled,
+    DifferingCopyContradictsInstalled,
+    CompleteScanSatisfiesNotInstalled,
+    ObservedCopyContradictsNotInstalled,
+    InstallEvidenceIncomplete,
+    EvidenceContested,
 }
 
-/// What the evidence for one expectation showed.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum EvidenceKind {
+enum InstallFindingRecord {
     Absent,
     Matching,
     Differing,
     Present,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum InstallComparisonBasisRecord {
+    NotRequired,
+    Available,
+    Unavailable {
+        reason: InstallSourceGapReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum InstallNamespaceSourceRecord {
+    Observation {
+        source: String,
+    },
+    CompleteScan {
+        source: String,
+    },
+    EvidenceGap {
+        source: String,
+        reason: InstallGapReasonRecord,
+    },
+    SourceUnavailable {
+        reason: InstallSourceGapReasonRecord,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum InstallSourceRecord {
+    Namespace(InstallNamespaceSourceRecord),
+    Crosscheck(IntegritySourceRecord),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InstallSourceGapReasonRecord {
+    NotProvided,
+    Unreadable,
+    ScanLimitExceeded,
+    SizeLimitExceeded,
+}
+
+#[derive(Debug, Serialize)]
+struct InstallObservationRecord {
+    source: String,
+    comparison: InstallComparisonRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InstallComparisonRecord {
+    NotCompared,
+    Matching,
+    Differing,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum InstallCompletenessRecord {
+    Complete { source: String },
+    Incomplete { gaps: Vec<InstallGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+struct InstallGapRecord {
+    source: String,
+    reason: InstallGapReasonRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum InstallGapReasonRecord {
+    NotDirectory,
     Unreadable,
     Unidentified,
-    NoSource,
+    ScanLimitExceeded,
+    SizeLimitExceeded,
+    UnrepresentableEntry,
 }
 
 #[derive(Debug, Serialize)]
@@ -413,9 +541,9 @@ struct ExpectedHookRecord {
 #[derive(Debug, Default, Serialize)]
 struct SkillRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
-    installed: Option<EvidenceRecord>,
+    installed: Option<InstallRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    not_installed: Option<EvidenceRecord>,
+    not_installed: Option<InstallRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     used: Option<UseRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -531,16 +659,12 @@ impl From<&Expectations> for ExpectationsRecord {
 }
 
 /// Every skill's assertions, keyed by the skill.
-fn skills(installs: &[Checked<SkillInstall>], uses: &[SkillUse]) -> BTreeMap<String, SkillRecord> {
+fn skills(installs: &[SkillInstall], uses: &[SkillUse]) -> BTreeMap<String, SkillRecord> {
     let mut skills: BTreeMap<String, SkillRecord> = BTreeMap::new();
-    for checked in installs {
-        let install = &checked.decided;
-        let record = Some(EvidenceRecord::new(
-            checked,
-            EvidenceKind::from(install.evidence),
-        ));
-        let entry = skills.entry(install.skill.to_string()).or_default();
-        match install.assertion {
+    for install in installs {
+        let record = Some(InstallRecord::from(install));
+        let entry = skills.entry(install.skill().to_string()).or_default();
+        match install.assertion() {
             InstallAssertion::Installed => entry.installed = record,
             InstallAssertion::NotInstalled => entry.not_installed = record,
         }
@@ -556,13 +680,20 @@ fn skills(installs: &[Checked<SkillInstall>], uses: &[SkillUse]) -> BTreeMap<Str
     skills
 }
 
-impl EvidenceRecord {
-    fn new<T: HasVerdict>(checked: &Checked<T>, evidence: EvidenceKind) -> Self {
+impl From<&SkillInstall> for InstallRecord {
+    fn from(install: &SkillInstall) -> Self {
         Self {
-            verdict: VerdictRecord::from(checked.verdict()),
-            evidence,
-            evidence_verdict: VerdictRecord::from(checked.evidence_verdict()),
-            concerns: checked.concerns.iter().map(ConcernRecord::from).collect(),
+            status: FindingStatusRecord::from(install.status()),
+            ruleset_version: install.ruleset_version(),
+            proof: InstallProofRecord::from(install.proof()),
+            comparison_basis: InstallComparisonBasisRecord::from(install.comparison_basis()),
+            observations: install
+                .copies()
+                .observations()
+                .iter()
+                .map(InstallObservationRecord::from)
+                .collect(),
+            completeness: InstallCompletenessRecord::from(install.copies().completeness()),
         }
     }
 }
@@ -686,36 +817,148 @@ impl From<SkillLoadFinding> for SkillLoadFindingRecord {
     }
 }
 
-impl From<Verdict> for VerdictRecord {
-    fn from(verdict: Verdict) -> Self {
-        match verdict {
-            Verdict::Pass => Self::Pass,
-            Verdict::Fail => Self::Fail,
-            Verdict::Inconclusive => Self::Inconclusive,
-        }
-    }
-}
-
-impl From<InstallEvidence> for EvidenceKind {
-    fn from(evidence: InstallEvidence) -> Self {
-        match evidence {
-            InstallEvidence::Absent => Self::Absent,
-            InstallEvidence::Matching => Self::Matching,
-            InstallEvidence::Differing => Self::Differing,
-            InstallEvidence::Present => Self::Present,
-            InstallEvidence::Unreadable => Self::Unreadable,
-            InstallEvidence::Unidentified => Self::Unidentified,
-            InstallEvidence::NoSource => Self::NoSource,
-        }
-    }
-}
-
 impl<C> From<&HookSucceeded<C>> for HookSucceededRecord {
     fn from(succeeded: &HookSucceeded<C>) -> Self {
         Self {
             status: FindingStatusRecord::from(succeeded.status()),
             ruleset_version: succeeded.ruleset_version(),
             proof: HookProofRecord::from(succeeded.proof()),
+        }
+    }
+}
+
+impl From<InstallFinding> for InstallFindingRecord {
+    fn from(finding: InstallFinding) -> Self {
+        match finding {
+            InstallFinding::Absent => Self::Absent,
+            InstallFinding::Matching => Self::Matching,
+            InstallFinding::Differing => Self::Differing,
+            InstallFinding::Present => Self::Present,
+            InstallFinding::Unknown => Self::Unknown,
+        }
+    }
+}
+
+impl From<ComparisonBasis> for InstallComparisonBasisRecord {
+    fn from(basis: ComparisonBasis) -> Self {
+        match basis {
+            ComparisonBasis::NotRequired => Self::NotRequired,
+            ComparisonBasis::Available => Self::Available,
+            ComparisonBasis::Unavailable { reason } => Self::Unavailable {
+                reason: InstallSourceGapReasonRecord::from(reason),
+            },
+        }
+    }
+}
+
+impl From<&InstallProofEvidence> for InstallSourceRecord {
+    fn from(source: &InstallProofEvidence) -> Self {
+        match source {
+            InstallProofEvidence::Observation(source) => {
+                Self::Namespace(InstallNamespaceSourceRecord::Observation {
+                    source: source.as_str().to_owned(),
+                })
+            }
+            InstallProofEvidence::CompleteScan(source) => {
+                Self::Namespace(InstallNamespaceSourceRecord::CompleteScan {
+                    source: source.as_str().to_owned(),
+                })
+            }
+            InstallProofEvidence::EvidenceGap(gap) => {
+                Self::Namespace(InstallNamespaceSourceRecord::EvidenceGap {
+                    source: gap.source.as_str().to_owned(),
+                    reason: InstallGapReasonRecord::from(gap.reason),
+                })
+            }
+            InstallProofEvidence::SourceUnavailable(reason) => {
+                Self::Namespace(InstallNamespaceSourceRecord::SourceUnavailable {
+                    reason: InstallSourceGapReasonRecord::from(*reason),
+                })
+            }
+            InstallProofEvidence::Crosscheck(source) => {
+                Self::Crosscheck(IntegritySourceRecord::from(source))
+            }
+        }
+    }
+}
+
+impl From<&Proof<InstallStep, InstallProofEvidence>> for InstallProofRecord {
+    fn from(proof: &Proof<InstallStep, InstallProofEvidence>) -> Self {
+        Self {
+            status: FindingStatusRecord::from(proof.status()),
+            step: InstallStepRecord::from(proof.step()),
+            premises: proof
+                .premises()
+                .iter()
+                .map(InstallPremiseRecord::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&Premise<InstallStep, InstallProofEvidence>> for InstallPremiseRecord {
+    fn from(premise: &Premise<InstallStep, InstallProofEvidence>) -> Self {
+        match premise {
+            Premise::Derived(proof) => Self::Derived(InstallProofRecord::from(proof)),
+            Premise::Evidence(source) => Self::Evidence(InstallEvidenceRecord::Evidence {
+                source: InstallSourceRecord::from(source),
+            }),
+        }
+    }
+}
+
+impl From<&InstallStep> for InstallStepRecord {
+    fn from(step: &InstallStep) -> Self {
+        match step {
+            InstallStep::Rule(rule) => Self::Rule {
+                rule: InstallRuleRecord::from(*rule),
+            },
+            InstallStep::NamespaceFinding(finding) => Self::NamespaceFinding {
+                finding: InstallFindingRecord::from(*finding),
+            },
+            InstallStep::EvidenceIntegrity(reason) => Self::EvidenceIntegrity {
+                reason: ReasonRecord::from(reason),
+            },
+        }
+    }
+}
+
+impl From<InstallRule> for InstallRuleRecord {
+    fn from(rule: InstallRule) -> Self {
+        match rule {
+            InstallRule::MatchingCopySatisfiesInstalled => Self::MatchingCopySatisfiesInstalled,
+            InstallRule::CompleteScanContradictsInstalled => Self::CompleteScanContradictsInstalled,
+            InstallRule::DifferingCopyContradictsInstalled => {
+                Self::DifferingCopyContradictsInstalled
+            }
+            InstallRule::CompleteScanSatisfiesNotInstalled => {
+                Self::CompleteScanSatisfiesNotInstalled
+            }
+            InstallRule::ObservedCopyContradictsNotInstalled => {
+                Self::ObservedCopyContradictsNotInstalled
+            }
+            InstallRule::InstallEvidenceIncomplete => Self::InstallEvidenceIncomplete,
+            InstallRule::EvidenceContested => Self::EvidenceContested,
+        }
+    }
+}
+
+impl From<SourceGapReason> for InstallSourceGapReasonRecord {
+    fn from(reason: SourceGapReason) -> Self {
+        match reason {
+            SourceGapReason::NotProvided => Self::NotProvided,
+            SourceGapReason::Unreadable => Self::Unreadable,
+            SourceGapReason::ScanLimitExceeded => Self::ScanLimitExceeded,
+            SourceGapReason::SizeLimitExceeded => Self::SizeLimitExceeded,
+        }
+    }
+}
+
+impl From<&CopyObservation> for InstallObservationRecord {
+    fn from(observation: &CopyObservation) -> Self {
+        Self {
+            source: observation.source.as_str().to_owned(),
+            comparison: InstallComparisonRecord::from(observation.comparison),
         }
     }
 }
@@ -730,6 +973,41 @@ impl From<&Proof<HookStep, HookProofEvidence>> for HookProofRecord {
                 .iter()
                 .map(HookPremiseRecord::from)
                 .collect(),
+        }
+    }
+}
+
+impl From<CopyComparison> for InstallComparisonRecord {
+    fn from(comparison: CopyComparison) -> Self {
+        match comparison {
+            CopyComparison::NotCompared => Self::NotCompared,
+            CopyComparison::Matching => Self::Matching,
+            CopyComparison::Differing => Self::Differing,
+        }
+    }
+}
+
+impl From<&InstallCompleteness> for InstallCompletenessRecord {
+    fn from(completeness: &InstallCompleteness) -> Self {
+        match completeness {
+            InstallCompleteness::Complete { source } => Self::Complete {
+                source: source.as_str().to_owned(),
+            },
+            InstallCompleteness::Incomplete { first, additional } => Self::Incomplete {
+                gaps: std::iter::once(first)
+                    .chain(additional)
+                    .map(InstallGapRecord::from)
+                    .collect(),
+            },
+        }
+    }
+}
+
+impl From<&InstallEvidenceGap> for InstallGapRecord {
+    fn from(gap: &InstallEvidenceGap) -> Self {
+        Self {
+            source: gap.source.as_str().to_owned(),
+            reason: InstallGapReasonRecord::from(gap.reason),
         }
     }
 }
@@ -769,6 +1047,19 @@ impl From<HookRule> for HookRuleRecord {
             HookRule::CompleteScanContradictsHook => Self::CompleteScanContradictsHook,
             HookRule::HookEvidenceIncomplete => Self::HookEvidenceIncomplete,
             HookRule::EvidenceContested => Self::EvidenceContested,
+        }
+    }
+}
+
+impl From<InstallGapReason> for InstallGapReasonRecord {
+    fn from(reason: InstallGapReason) -> Self {
+        match reason {
+            InstallGapReason::NotDirectory => Self::NotDirectory,
+            InstallGapReason::Unreadable => Self::Unreadable,
+            InstallGapReason::Unidentified => Self::Unidentified,
+            InstallGapReason::ScanLimitExceeded => Self::ScanLimitExceeded,
+            InstallGapReason::SizeLimitExceeded => Self::SizeLimitExceeded,
+            InstallGapReason::UnrepresentableEntry => Self::UnrepresentableEntry,
         }
     }
 }

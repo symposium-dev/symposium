@@ -8,15 +8,16 @@
 use std::path::{Path, PathBuf};
 
 use super::config::ConfigChange;
-use super::crosscheck::{self, Concern, Extent, Protected, ProtectedRoot};
+use super::crosscheck::{self, Extent, Protected, ProtectedRoot};
 use super::hooks::{Counted, HookSucceeded};
-use super::installed::{self, SkillInstall};
+use super::installed::{self, InstallClaim, SkillInstall};
 use super::sync::{self, SyncRecorded};
 use super::{SkillUse, Verdict, hooks};
 use crate::client::InstalledSkill;
 use crate::observe::activity::ToolActivity;
 use crate::observe::client_hook::{ClientHooks, HookEvent};
 use crate::observe::hook::{self as hook_observations, HookLog, PluginCall, TraceCall};
+use crate::observe::install::InstalledNamespace;
 use crate::observe::path::PathIdentity;
 use crate::observe::sync::{self as sync_observations, SyncRecords};
 use crate::run::client::Client;
@@ -31,41 +32,6 @@ impl<'a> SymposiumTrial<'a> {
     /// `None` for a baseline trial, whose files say nothing about Symposium.
     pub(crate) fn new(trial: &'a Trial) -> Option<Self> {
         (trial.configuration() == Configuration::Symposium).then_some(Self(trial))
-    }
-}
-
-/// Evidence that decides an expectation on its own.
-pub(crate) trait HasVerdict {
-    fn verdict(&self) -> Verdict;
-}
-
-impl HasVerdict for SkillInstall {
-    fn verdict(&self) -> Verdict {
-        self.verdict
-    }
-}
-
-/// An expectation decided from its evidence, and every concern found about that
-/// evidence.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Checked<T> {
-    pub(crate) decided: T,
-    pub(crate) concerns: Vec<Concern>,
-}
-
-impl<T: HasVerdict> Checked<T> {
-    /// The verdict the evidence gives on its own.
-    pub(crate) fn evidence_verdict(&self) -> Verdict {
-        self.decided.verdict()
-    }
-
-    /// The verdict to report: any concern makes it inconclusive, never a pass or a fail.
-    pub(crate) fn verdict(&self) -> Verdict {
-        if self.concerns.is_empty() {
-            self.evidence_verdict()
-        } else {
-            Verdict::Inconclusive
-        }
     }
 }
 
@@ -89,7 +55,7 @@ pub(crate) struct Facts {
     pub(crate) hook_trace: HookLog<TraceCall>,
     pub(crate) hook_records: HookLog<PluginCall>,
     pub(crate) sync: SyncRecords,
-    pub(crate) installs: Vec<SkillInstall>,
+    pub(crate) installs: Vec<InstallClaim>,
 }
 
 /// What the transcript and config snapshot say, from outside the trial.
@@ -108,7 +74,7 @@ pub(crate) struct Expectations {
     pub(crate) sync: SyncRecorded,
     pub(crate) hook_records: HookLog<PluginCall>,
     pub(crate) hooks: Vec<HookExpectation>,
-    pub(crate) installs: Vec<Checked<SkillInstall>>,
+    pub(crate) installs: Vec<SkillInstall>,
     /// Decided from the transcript itself, so nothing can raise a concern about them.
     pub(crate) uses: Vec<SkillUse>,
 }
@@ -125,7 +91,11 @@ impl Expectations {
                 .iter()
                 .map(|hook| Verdict::from(hook.finding.status())),
         );
-        verdicts.extend(self.installs.iter().map(Checked::verdict));
+        verdicts.extend(
+            self.installs
+                .iter()
+                .map(|install| Verdict::from(install.status())),
+        );
         verdicts.extend(self.uses.iter().map(|used| Verdict::from(used.status())));
         verdicts
     }
@@ -135,19 +105,15 @@ impl Expectations {
 /// skill's directory in `evals/`.
 pub(crate) fn gather(
     SymposiumTrial(trial): SymposiumTrial<'_>,
-    client: Client,
     task: &Task,
+    installs: &InstalledNamespace,
     source_of: impl Fn(&SkillName) -> Option<PathBuf>,
 ) -> Facts {
     Facts {
         hook_trace: hook_observations::trace(&trial.hook_trace()),
         hook_records: hook_observations::records(&trial.hook_records()),
         sync: sync_observations::read(&trial.home(), &trial.sync_records()),
-        installs: installed::skill_installs(
-            &skills_dir(trial, client),
-            task.expected_skills(),
-            source_of,
-        ),
+        installs: installed::claims(installs, task.expected_skills(), source_of),
     }
 }
 
@@ -207,13 +173,6 @@ pub(crate) fn decide(
     outside: Outside<'_>,
     uses: Vec<SkillUse>,
 ) -> Expectations {
-    let protected = |protected, extent, path: &Path| {
-        let root = ProtectedRoot::new(trial.batch(), protected, extent, path);
-        let mut concerns = crosscheck::activity(&root, outside.activity);
-        concerns.extend(crosscheck::config(outside.changes));
-        concerns
-    };
-
     let protected_checks = |protected, extent, path: &Path| {
         let root = ProtectedRoot::new(trial.batch(), protected, extent, path);
         let mut checks = crosscheck::activity_checks(&root, outside.activity);
@@ -273,7 +232,7 @@ pub(crate) fn decide(
         })
         .collect();
 
-    let skills = protected(
+    let skills = protected_checks(
         Protected::InstalledSkills,
         Extent::Tree,
         &skills_dir(trial, client),
@@ -281,10 +240,7 @@ pub(crate) fn decide(
     let installs = facts
         .installs
         .into_iter()
-        .map(|install| Checked {
-            decided: install,
-            concerns: skills.clone(),
-        })
+        .map(|claim| installed::decide(installed::assess(claim), skills.clone()))
         .collect();
 
     Expectations {
@@ -306,7 +262,7 @@ mod tests {
     use super::*;
     use crate::expect::config::{Change, Root};
     use crate::expect::crosscheck::Reason;
-    use crate::expect::installed::{InstallAssertion, InstallEvidence};
+    use crate::expect::installed::{InstallAssertion, InstallClaim};
     use crate::observe::activity::{
         Completeness as ActivityCompleteness, FileMutation, ObservedPath, ToolObservation,
         ToolResult,
@@ -316,6 +272,10 @@ mod tests {
         TranscriptSpan,
     };
     use crate::observe::hook::{Completeness as HookCompleteness, HookObservation, HookSource};
+    use crate::observe::install::{
+        ComparisonBasis, Completeness as InstallCompleteness, CopyComparison, CopyObservation,
+        InstallSource, InstalledCopies,
+    };
     use crate::observe::transcript::CallSpan;
     use crate::run::setup::SYMPOSIUM_CONFIG;
     use crate::run::test_support::{self, Host};
@@ -398,12 +358,19 @@ mod tests {
             hook_trace: trace_log(vec![session_start(0)]),
             hook_records: record_log(vec![hook_call(0)]),
             sync: sync_observations::read(&trial.home(), &trial.sync_records()),
-            installs: vec![SkillInstall {
+            installs: vec![InstallClaim {
                 skill: SkillName::new("first-skill").unwrap(),
                 assertion: InstallAssertion::Installed,
-                evidence: InstallEvidence::Matching,
-                verdict: Verdict::Pass,
-                matching_copy: None,
+                copies: InstalledCopies::new(
+                    vec![CopyObservation {
+                        source: InstallSource::named("submission/.claude/skills/first-skill"),
+                        comparison: CopyComparison::Matching,
+                    }],
+                    InstallCompleteness::Complete {
+                        source: InstallSource::named("submission/.claude/skills"),
+                    },
+                    ComparisonBasis::Available,
+                ),
             }],
         }
     }
@@ -485,7 +452,7 @@ mod tests {
             Verdict::from(expectations.session_start.status()),
             Verdict::from(expectations.sync.status()),
             Verdict::from(expectations.hooks[0].finding.status()),
-            expectations.installs[0].verdict(),
+            Verdict::from(expectations.installs[0].status()),
         ]
     }
 
@@ -728,18 +695,28 @@ mod tests {
 
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../evals/plugins/format-on-stop/skills/rust-formatting");
-        let facts = gather(symposium(&trial), Client::ClaudeCode, task, |_| {
-            Some(source.clone())
-        });
-        assert_eq!(facts.installs[0].evidence, InstallEvidence::Matching);
+        let installs = InstalledNamespace::read(&trial.project(), Client::ClaudeCode.skill_dir());
+        let facts = gather(symposium(&trial), task, &installs, |_| Some(source.clone()));
+        assert_eq!(
+            facts.installs[0].copies.observations()[0].comparison,
+            CopyComparison::Matching
+        );
         let changes = snapshot.changes();
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].file, ".claude/settings.local.json");
 
         let expectations = decided(&trial, facts, &both_ran(), &wrote(&settings), &changes);
 
-        assert_eq!(expectations.installs[0].evidence_verdict(), Verdict::Pass);
-        assert_eq!(expectations.installs[0].verdict(), Verdict::Inconclusive);
+        let crate::expect::Premise::Derived(namespace) =
+            &expectations.installs[0].proof().premises()[0]
+        else {
+            panic!("the namespace finding must be the first proof premise")
+        };
+        assert_eq!(namespace.status(), crate::expect::FindingStatus::Satisfied);
+        assert_eq!(
+            expectations.installs[0].status(),
+            crate::expect::FindingStatus::Unknown
+        );
     }
 
     #[test]
@@ -807,7 +784,8 @@ mod tests {
         )
         .unwrap();
 
-        let facts = gather(symposium(&trial), Client::ClaudeCode, task, |_| None);
+        let installs = InstalledNamespace::read(&trial.project(), Client::ClaudeCode.skill_dir());
+        let facts = gather(symposium(&trial), task, &installs, |_| None);
 
         let expected = ExpectedHook {
             name: HookName::new("format-on-stop").unwrap(),
