@@ -408,7 +408,13 @@ impl GitCacheManager {
                 self.cache_dir.display()
             )
         })?;
-        let git = |interactive| git_command(interactive, &self.cache_dir);
+        let workdir = dunce::canonicalize(&self.cache_dir).with_context(|| {
+            format!(
+                "failed to resolve cache directory {}",
+                self.cache_dir.display()
+            )
+        })?;
+        let git = |interactive| git_command(interactive, &workdir);
         if matches!(update, UpdateLevel::Check) {
             let mut probe = git(false)?;
             probe.args(["ls-remote", "--"]).arg(url).arg("HEAD");

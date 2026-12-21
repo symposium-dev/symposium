@@ -313,12 +313,12 @@ fn automatic_refresh_runs_no_git_under_none_and_cancels_a_hung_clone_cleanly() {
 }
 
 #[test]
-fn registry_git_ignores_the_repository_it_is_started_in() {
+fn registry_git_ignores_the_repository_its_cache_is_in() {
     const CHILD_URL: &str = "SYMPOSIUM_GIT_REGISTRY_TEST_URL";
+    const CHILD_CACHE: &str = "SYMPOSIUM_GIT_REGISTRY_TEST_CACHE";
 
-    if let Some(url) = std::env::var_os(CHILD_URL) {
-        let cache =
-            GitCacheManager::from_cache_dir(&std::env::current_dir().unwrap().join("cache"));
+    if let (Some(url), Some(cache)) = (std::env::var_os(CHILD_URL), std::env::var_os(CHILD_CACHE)) {
+        let cache = GitCacheManager::from_cache_dir(Path::new(&cache));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -339,19 +339,29 @@ fn registry_git_ignores_the_repository_it_is_started_in() {
         &project,
         &["config", "url.file:///nonexistent/.insteadOf", &remote.url],
     );
+    let fetch_into = |cache: &Path| {
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "registry_git_ignores_the_repository_its_cache_is_in",
+                "--nocapture",
+            ])
+            .current_dir(&project)
+            .env(CHILD_URL, &remote.url)
+            .env(CHILD_CACHE, cache)
+            .status()
+            .unwrap()
+    };
 
-    let status = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "registry_git_ignores_the_repository_it_is_started_in",
-            "--nocapture",
-        ])
-        .current_dir(&project)
-        .env(CHILD_URL, &remote.url)
-        .status()
-        .unwrap();
+    assert!(fetch_into(&project.join("cache")).success());
 
-    assert!(status.success());
+    #[cfg(unix)]
+    {
+        let linked = root.path().join("linked-cache");
+        std::fs::create_dir_all(project.join("linked")).unwrap();
+        std::os::unix::fs::symlink(project.join("linked"), &linked).unwrap();
+        assert!(fetch_into(&linked).success());
+    }
 }
 
 #[cfg(unix)]
