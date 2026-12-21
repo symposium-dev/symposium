@@ -352,6 +352,21 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
           "source": { "started_line": 20, "response_line": 21 }
         }
       ]
+    },
+    "tool_activity": {
+      "completeness": { "status": "complete", "ending_line": 22 },
+      "observations": [
+        {
+          "kind": "file_mutation",
+          "path": {
+            "status": "readable",
+            "reported": "src/lib.rs",
+            "resolved": "/trial/project/src/lib.rs"
+          },
+          "result": "succeeded",
+          "source": { "call_line": 19, "result_line": 20 }
+        }
+      ]
     }
   },
   "code": {
@@ -482,11 +497,13 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 }
 ```
 
-`session.skill_loads` and `session.hooks` are adapter observations, before an expectation interprets them. A complete skill-load record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. Hook evidence records whether the client supports reporting hooks, which events its adapter observes completely, every reported run and outcome, and whether anything could have hidden another observed run. Matching hook facts are retained even when they raise no integrity concern; they are not positive proof for an agent-writable hook log.
+`session.skill_loads` is the adapter's observation before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, `unreadable_attempt`, `opaque_tool`, or `unrecognized_tool`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding.
 
 `session.hooks` is the client-owned record of hook dispatch. A client that cannot report hooks records `unsupported`. A reporting client names the events for which it promises complete coverage, retains each run's start and response lines, and records ordered gaps instead of collapsing damaged or unfinished output into a boolean. Stable gap reasons distinguish unavailable or damaged input, a provenance mismatch, a missing session end, an unattributed, unpaired, or unreadable run, and the observation limit. The evaluator derives one finding per event from this record; filesystem hook traces, sync records, and plugin records consume that finding as a cross-check. Unknown event names and outcomes are retained for diagnosis within a fixed bound.
 
 A claim proof retains the deciding rule, its domain finding, and the exact observations or gaps behind that finding. Only derivation steps have statuses; evidence is a known, status-free leaf, even when it explains why a step's result is unknown. An `attempted` skill finding cites both the failed attempt and terminal line, because the latter proves no later successful load was hidden. Hook proofs likewise retain the exact hook-log observation, complete scan, or ordered gaps, followed by any outside integrity checks. The expected hook itself is the finding's claim; its report key and event are derived from that claim rather than parallel metadata, so a proof cannot be relabelled after derivation.
+
+`session.tool_activity` is the corresponding ordered record of file-mutation and shell-command calls used to cross-check agent-writable evidence. Each observation retains its call and result lines. File paths keep both the reported spelling and a lexical resolution against the call's working directory; shell commands keep a bounded prefix and their original byte length. Completeness is a terminal line or ordered gaps for unavailable or damaged input, a missing session end, an unattributed call, an unreadable command, an opaque or unrecognized tool, or the observation limit. The cross-check rules consume this record without decoding the transcript again, and `result.json` retains it before those rules interpret it.
 
 `hooks` and `sync.hook_trace` are the corresponding observations from the task plugins' record log and Symposium's hook trace. Each readable JSONL line retains its source and line number. Their completeness becomes incomplete, with ordered gaps, when a line or file cannot be read reliably or the structured-entry bound is reached. Hook expectations and `sync.session_start` then name the exact observations, complete scan, or gaps from which their findings were derived. The same parsed plugin record log supplies every hook expectation and the record count used by the transcript cross-check.
 
