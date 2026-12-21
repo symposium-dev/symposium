@@ -3,7 +3,7 @@ source: symposium-eval/src/result/tests/mod.rs
 expression: result
 ---
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "task": {
     "name": "formatting",
     "kind": "regression",
@@ -89,28 +89,52 @@ expression: result
     "skills": {
       "uncertain": {
         "used": {
-          "verdict": "inconclusive",
-          "finding": "unknown",
-          "sources": [
-            {
-              "kind": "evidence_gap",
-              "reason": "transcript_damaged"
-            },
-            {
-              "kind": "evidence_gap",
-              "reason": "session_end_missing"
-            },
-            {
-              "kind": "evidence_gap",
-              "reason": "unattributed_attempt",
-              "line": 6
-            },
-            {
-              "kind": "evidence_gap",
-              "reason": "unreadable_attempt",
-              "line": 7
-            }
-          ]
+          "status": "unknown",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "unknown",
+            "kind": "rule",
+            "rule": "load_not_settled",
+            "premises": [
+              {
+                "status": "unknown",
+                "kind": "load_finding",
+                "finding": "unknown",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "evidence_gap",
+                      "reason": "transcript_damaged"
+                    }
+                  },
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "evidence_gap",
+                      "reason": "session_end_missing"
+                    }
+                  },
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "evidence_gap",
+                      "reason": "unattributed_attempt",
+                      "line": 6
+                    }
+                  },
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "evidence_gap",
+                      "reason": "unreadable_attempt",
+                      "line": 7
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         }
       }
     },

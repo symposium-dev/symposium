@@ -3,7 +3,7 @@ source: symposium-eval/src/result/tests/mod.rs
 expression: result
 ---
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "task": {
     "name": "formatting",
     "kind": "regression",
@@ -103,53 +103,120 @@ expression: result
     "skills": {
       "absent": {
         "not_used": {
-          "verdict": "pass",
-          "finding": "not_observed",
-          "sources": [
-            {
-              "kind": "transcript_end",
-              "line": 9
-            }
-          ]
+          "status": "satisfied",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "satisfied",
+            "kind": "rule",
+            "rule": "no_successful_load_satisfies_non_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "not_observed",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "transcript_end",
+                      "line": 9
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         }
       },
       "attempted": {
         "used": {
-          "verdict": "fail",
-          "finding": "attempted",
-          "sources": [
-            {
-              "kind": "attempt",
-              "call_line": 6,
-              "result_line": 7
-            }
-          ]
+          "status": "contradicted",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "contradicted",
+            "kind": "rule",
+            "rule": "no_successful_load_contradicts_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "attempted",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 6,
+                      "result_line": 7
+                    }
+                  },
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "transcript_end",
+                      "line": 9
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         }
       },
       "loaded": {
         "used": {
-          "verdict": "pass",
-          "finding": "loaded",
-          "sources": [
-            {
-              "kind": "attempt",
-              "call_line": 4,
-              "result_line": 5
-            }
-          ]
+          "status": "satisfied",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "satisfied",
+            "kind": "rule",
+            "rule": "successful_load_satisfies_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "loaded",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 4,
+                      "result_line": 5
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         }
       },
       "unresolved": {
         "used": {
-          "verdict": "inconclusive",
-          "finding": "unknown",
-          "sources": [
-            {
-              "kind": "attempt",
-              "call_line": 8,
-              "result_line": null
-            }
-          ]
+          "status": "unknown",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "unknown",
+            "kind": "rule",
+            "rule": "load_not_settled",
+            "premises": [
+              {
+                "status": "unknown",
+                "kind": "load_finding",
+                "finding": "unknown",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 8,
+                      "result_line": null
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         }
       }
     },

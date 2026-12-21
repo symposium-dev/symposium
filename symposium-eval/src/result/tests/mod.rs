@@ -20,11 +20,10 @@ use crate::expect::decide::{Checked, Expectations, HookExpectation};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::log::CallEvidence;
 use crate::expect::sync::SyncEvidence;
-use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
+use crate::expect::{Verdict, skill_use};
 use crate::grade::{Grading, Outcome as Check, Report, Step, StepKind};
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
-    TranscriptSpan,
 };
 use crate::run::test_support::{self, Host};
 use crate::task::{CheckName, ExpectedHook, HookName, SkillExpectations, SkillName};
@@ -127,16 +126,22 @@ pub(super) fn expectations() -> Expectations {
             })],
         }],
         installs: vec![unconcerned(install)],
-        uses: vec![SkillUse {
-            skill,
-            assertion: UseAssertion::Used,
-            finding: SkillLoadFinding::Loaded,
-            sources: vec![SkillUseSource::Attempt(TranscriptSpan {
-                call_line: NonZeroUsize::new(4).unwrap(),
-                result_line: Some(NonZeroUsize::new(5).unwrap()),
-            })],
-            verdict: Verdict::Pass,
-        }],
+        uses: skill_use(
+            &SkillExpectations::using(vec![skill], Vec::new()),
+            &SkillLoads::new(
+                vec![SkillLoadAttempt {
+                    skill: SkillName::new("rust-formatting").unwrap(),
+                    method: LoadMethod::SkillTool,
+                    call_line: NonZeroUsize::new(4).unwrap(),
+                    result: AttemptResult::Succeeded {
+                        result_line: NonZeroUsize::new(5).unwrap(),
+                    },
+                }],
+                Completeness::Complete {
+                    ending_line: NonZeroUsize::new(8).unwrap(),
+                },
+            ),
+        ),
     }
 }
 
