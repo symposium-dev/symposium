@@ -64,6 +64,9 @@ expression: result
           }
         }
       ]
+    },
+    "hooks": {
+      "status": "unsupported"
     }
   },
   "code": {

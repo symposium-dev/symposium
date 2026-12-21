@@ -14,6 +14,7 @@
 mod code;
 mod concern;
 mod expectations;
+mod hook;
 mod provenance;
 mod reached;
 mod session;

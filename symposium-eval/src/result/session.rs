@@ -2,6 +2,7 @@
 
 use serde::Serialize;
 
+use super::hook::TranscriptHookEvidenceRecord;
 use super::sanitized;
 use crate::client::{Ended, Execution, Usage};
 use crate::observe::skill::{
@@ -16,6 +17,8 @@ pub(super) struct SessionRecord {
     usage: UsageRecord,
     /// Attributable attempts retained from the transcript, before claims interpret them.
     skill_loads: SkillLoadsRecord,
+    /// Hook runs retained from the transcript, before claims interpret them.
+    hooks: TranscriptHookEvidenceRecord,
 }
 
 #[derive(Debug, Serialize)]
@@ -117,6 +120,7 @@ impl SessionRecord {
             elapsed_secs: execution.elapsed.as_secs_f64(),
             usage: UsageRecord::from(execution.summary.usage),
             skill_loads: SkillLoadsRecord::from(&execution.skill_loads),
+            hooks: TranscriptHookEvidenceRecord::from(&execution.hooks),
         }
     }
 }
