@@ -17,10 +17,10 @@ use super::{
 use crate::telemetry::{
     schema::{UtcDay, UtcSecond},
     state::{
-        AgentConfigurationSnapshot, ChangePublication, HookInvocationMetricObservation,
-        MetricNotRequestedReason, RecordingChange, RecordingObservationError,
-        SessionObservationError, SessionStartRecordingObservation, StageRecordingError,
-        StateEncodeError, StateInvariantError,
+        AgentConfigurationSnapshot, ChangePublication, CommandRecordingObservation,
+        HookInvocationMetricObservation, MetricNotRequestedReason, RecordingChange,
+        RecordingObservationError, SessionObservationError, SessionStartRecordingObservation,
+        StageRecordingError, StateEncodeError, StateInvariantError,
     },
 };
 
@@ -175,6 +175,25 @@ pub(in crate::telemetry) fn record_session_start(
     storage.record_session_start(completed_at, session, configuration)
 }
 
+/// Record one completed eligible command without waiting for another recorder.
+///
+/// Command recording is event-only and never loads an aggregate snapshot.
+/// This entry point does not inspect telemetry configuration; its eventual
+/// caller must invoke it only after current consent has enabled recording.
+pub(in crate::telemetry) fn record_command(
+    config_dir: &Path,
+    completed_at: UtcSecond,
+    command: CommandRecordingObservation,
+    configuration: AgentConfigurationSnapshot,
+) -> RecordingOutcome {
+    let mut storage = match Storage::try_acquire(config_dir) {
+        Ok(storage) => storage,
+        Err(error) => return not_recorded(NotRecordedReason::Lock(error)),
+    };
+
+    storage.record_command(completed_at, command, configuration)
+}
+
 impl<Writer: RecordingWrites> LockedStorage<Writer> {
     /// Run the hook-recording spine while this value proves the lock is held.
     fn record_hook_invocation(
@@ -231,6 +250,29 @@ impl<Writer: RecordingWrites> LockedStorage<Writer> {
             Err(error) => Err(MetricSnapshotUnavailable::from(error)),
         };
         let change = match observed.stage(snapshot, configuration) {
+            Ok(change) => change,
+            Err(error) => return not_recorded(NotRecordedReason::Staging(error)),
+        };
+
+        self.persist_change(change)
+    }
+
+    /// Run the event-only command recording spine while the lock is held.
+    fn record_command(
+        &mut self,
+        completed_at: UtcSecond,
+        command: CommandRecordingObservation,
+        configuration: AgentConfigurationSnapshot,
+    ) -> RecordingOutcome {
+        let state = match self.load_or_initialize_state(completed_at.day()) {
+            Ok(state) => state,
+            Err(error) => return not_recorded(NotRecordedReason::State(error)),
+        };
+        let observed = match state.into_observed_recording(completed_at) {
+            Ok(observed) => observed,
+            Err(error) => return not_recorded(NotRecordedReason::Observation(error)),
+        };
+        let change = match observed.stage_command(command, configuration) {
             Ok(change) => change,
             Err(error) => return not_recorded(NotRecordedReason::Staging(error)),
         };

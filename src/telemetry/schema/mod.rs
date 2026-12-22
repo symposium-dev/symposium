@@ -19,6 +19,15 @@ pub(in crate::telemetry) use agent::{
     AgentConfigurationFields, AgentConfigurationV1, Architecture, HookAgent, OperatingSystem,
     SessionStartFields, SessionStartKind, SessionStartV1, SupportedAgent, VendorSessionId,
 };
+#[cfg_attr(
+    not(test),
+    expect(
+        unused_imports,
+        reason = "consent activation classifies built-in commands through this seam"
+    )
+)]
+pub(in crate::telemetry) use command::BuiltinCommand;
+pub(in crate::telemetry) use command::{CommandCoordinate, CommandOutcome, CommandV1};
 pub(in crate::telemetry) use extension_invocation::{
     ExtensionInvocationAgent, ExtensionInvocationAttribution, ExtensionInvocationMetricObservation,
     ExtensionInvocationMetricsUpdateError, ExtensionInvocationMetricsV1, ExtensionInvocationPhase,
@@ -29,7 +38,7 @@ pub(in crate::telemetry) use hook::{
     HookMetricObservation, HookMetricsKey, HookMetricsUpdateError, HookMetricsV1, HookOutcome,
     HookSurface,
 };
-pub(in crate::telemetry) use metrics::MAX_IDENTIFIED_SESSIONS;
+pub(in crate::telemetry) use metrics::{MAX_IDENTIFIED_SESSIONS, duration_millis};
 pub(in crate::telemetry) use plugin_hook::{
     PluginHookAttempt, PluginHookAttribution, PluginHookMetricObservation,
     PluginHookMetricsUpdateError, PluginHookMetricsV1, PluginHookOutcome, PluginScope,
@@ -50,7 +59,6 @@ use uuid::Uuid;
 #[cfg(test)]
 use crate::telemetry::state::{IDENTIFIER_WINDOW_TEST_STATE, recording_observation};
 
-use command::CommandV1;
 use macros::strict_versioned_row;
 pub(in crate::telemetry) use resolution::extension::PublicSkillCoordinate;
 use resolution::{

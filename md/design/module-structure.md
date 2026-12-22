@@ -419,6 +419,10 @@ and sends the opaque state-produced change through the locked transaction.
 The hook entry carries a complete agent-configuration snapshot so the first
 accepted operation of a day can publish it; the session entry additionally
 binds the return-cohort transition and stages the authoritative session row.
+A command entry stages one validated command row plus any due configuration
+rows without loading or publishing an aggregate snapshot. It still replaces
+private state first and releases maintenance only after the event publication
+attempt, using the same transaction as hook and session recording.
 A change with no public half is dropped before persistence, including its
 unpersisted daily tokens. The returned outcome says whether nothing was
 recorded or private state persisted, then carries publication and maintenance

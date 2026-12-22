@@ -4,7 +4,10 @@ use chrono::{NaiveDate, TimeZone as _, Utc};
 
 use super::*;
 use crate::telemetry::{
-    schema::{HookAgent, HookOutcome, HookSurface, SessionStartKind, UtcDay, UtcSecond},
+    schema::{
+        BuiltinCommand, CommandCoordinate, CommandOutcome, HookAgent, HookOutcome, HookSurface,
+        SessionStartKind, UtcDay, UtcSecond,
+    },
     state::IDENTIFIER_WINDOW_TEST_STATE,
     storage::{
         LockedStorage, Storage, TestWriteOperation, TestWrites,
@@ -59,6 +62,14 @@ fn session_with_outcome(outcome: HookOutcome) -> SessionStartRecordingObservatio
     )
 }
 
+fn command(outcome: CommandOutcome) -> CommandRecordingObservation {
+    CommandRecordingObservation::new(
+        CommandCoordinate::builtin(BuiltinCommand::Use),
+        Duration::from_millis(17),
+        outcome,
+    )
+}
+
 fn storage(temporary: &tempfile::TempDir, writes: TestWrites) -> LockedStorage<TestWrites> {
     LockedStorage::try_acquire_with_writer(temporary.path(), writes).unwrap()
 }
@@ -101,6 +112,38 @@ fn hook_recording_runs_the_complete_locked_spine() {
     assert!(storage.paths.state_file().is_file());
     assert!(storage.paths.metrics_file(accepted_day).is_file());
     assert!(storage.paths.event_file(accepted_day).is_file());
+}
+
+#[test]
+fn command_recording_uses_the_event_only_locked_spine() {
+    let temporary = tempfile::tempdir().unwrap();
+    let writes = TestWrites::default();
+    let calls = writes.clone();
+    let mut storage = storage(&temporary, writes);
+
+    let outcome = storage.record_command(
+        completed_at(2026, 9, 10),
+        command(CommandOutcome::Ok),
+        configuration(),
+    );
+
+    assert!(matches!(
+        outcome,
+        RecordingOutcome::Persisted {
+            publication: PublishOutcome {
+                event: EventPublication::Published,
+                metric: MetricPublication::NotRequested(MetricNotRequestedReason::NoAggregateRows),
+            },
+            maintenance: Some(MaintenanceOutcome::Completed { .. }),
+        }
+    ));
+    assert_eq!(
+        calls.calls(),
+        [
+            TestWriteOperation::PrivateState,
+            TestWriteOperation::EventBatch,
+        ]
+    );
 }
 
 #[test]
@@ -173,6 +216,90 @@ fn session_start_entry_publishes_session_then_complete_configuration() {
             .filter(|row| row["configured"] == true)
             .count(),
         1
+    );
+}
+
+#[test]
+fn command_entry_does_not_load_or_publish_a_metric_snapshot() {
+    let temporary = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::new(temporary.path());
+    let accepted_day = day(2026, 9, 10);
+    fs::create_dir_all(paths.telemetry_dir()).unwrap();
+    let metric_path = paths.metrics_file(accepted_day);
+    let metric_bytes = b"{\n";
+    fs::write(&metric_path, metric_bytes).unwrap();
+
+    let outcome = record_command(
+        temporary.path(),
+        completed_at(2026, 9, 10),
+        command(CommandOutcome::Error),
+        configuration(),
+    );
+
+    assert!(matches!(
+        outcome,
+        RecordingOutcome::Persisted {
+            publication: PublishOutcome {
+                event: EventPublication::Published,
+                metric: MetricPublication::NotRequested(MetricNotRequestedReason::NoAggregateRows),
+            },
+            maintenance: Some(MaintenanceOutcome::Completed { .. }),
+        }
+    ));
+    let rows: Vec<serde_json::Value> = fs::read_to_string(paths.event_file(accepted_day))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1 + crate::agents::Agent::all().len());
+    assert_eq!(rows[0]["kind"], "command");
+    assert_eq!(rows[0]["command"]["type"], "builtin");
+    assert_eq!(rows[0]["command"]["name"], "use");
+    assert_eq!(rows[0]["duration_ms"], 17);
+    assert_eq!(rows[0]["outcome"], "error");
+    assert!(
+        rows[1..]
+            .iter()
+            .all(|row| row["kind"] == "agent_configuration")
+    );
+    assert_eq!(fs::read(metric_path).unwrap(), metric_bytes);
+}
+
+#[test]
+fn same_day_commands_do_not_repeat_configuration() {
+    let temporary = tempfile::tempdir().unwrap();
+    let paths = StoragePaths::new(temporary.path());
+    let accepted_day = day(2026, 9, 10);
+
+    let first = record_command(
+        temporary.path(),
+        completed_at(2026, 9, 10),
+        command(CommandOutcome::Ok),
+        configuration(),
+    );
+    let second = record_command(
+        temporary.path(),
+        completed_at(2026, 9, 10),
+        command(CommandOutcome::Error),
+        configuration(),
+    );
+
+    assert!(matches!(first, RecordingOutcome::Persisted { .. }));
+    assert!(matches!(second, RecordingOutcome::Persisted { .. }));
+    let rows: Vec<serde_json::Value> = fs::read_to_string(paths.event_file(accepted_day))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        rows.iter().filter(|row| row["kind"] == "command").count(),
+        2
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["kind"] == "agent_configuration")
+            .count(),
+        crate::agents::Agent::all().len()
     );
 }
 

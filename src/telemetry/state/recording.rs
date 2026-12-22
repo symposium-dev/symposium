@@ -15,9 +15,10 @@ use super::{
 use crate::agents::Agent;
 use crate::telemetry::{
     schema::{
-        AgentConfigurationFields, AgentConfigurationV1, Architecture, DroppedOperation, HookAgent,
-        HookOutcome, HookSurface, LowVolumeRow, OperatingSystem, SessionStartFields,
-        SessionStartKind, SessionStartV1, SupportedAgent, UtcDay, UtcSecond, VendorSessionId,
+        AgentConfigurationFields, AgentConfigurationV1, Architecture, CommandCoordinate,
+        CommandOutcome, CommandV1, DroppedOperation, HookAgent, HookOutcome, HookSurface,
+        LowVolumeRow, OperatingSystem, SessionStartFields, SessionStartKind, SessionStartV1,
+        SupportedAgent, UtcDay, UtcSecond, VendorSessionId, duration_millis,
     },
     storage::{
         RecordingPersistenceAccess,
@@ -164,6 +165,43 @@ impl<'a> SessionStartRecordingObservation<'a> {
         };
         let metric = self.into_invocation();
         (fields, metric)
+    }
+}
+
+/// Complete public inputs for one eligible top-level command.
+///
+/// The coordinate is already limited to the fixed built-in vocabulary or a
+/// validated public plugin command. Arguments and private command names never
+/// enter this boundary.
+#[derive(Debug)]
+#[must_use]
+pub(in crate::telemetry) struct CommandRecordingObservation {
+    command: CommandCoordinate,
+    duration: Duration,
+    outcome: CommandOutcome,
+}
+
+impl CommandRecordingObservation {
+    /// Capture one completed eligible command without retaining its arguments.
+    pub(in crate::telemetry) const fn new(
+        command: CommandCoordinate,
+        duration: Duration,
+        outcome: CommandOutcome,
+    ) -> Self {
+        Self {
+            command,
+            duration,
+            outcome,
+        }
+    }
+
+    fn into_row(self, recording: &super::BoundRecordingObservation<'_>) -> LowVolumeRow {
+        LowVolumeRow::Command(CommandV1::new(
+            recording,
+            self.command,
+            duration_millis(self.duration),
+            self.outcome,
+        ))
     }
 }
 
@@ -388,6 +426,50 @@ impl ObservedRecording {
             maintenance_due,
         })
     }
+
+    /// Stage one eligible command and any due daily configuration snapshot.
+    ///
+    /// Commands have no aggregate half. Their event batch still shares the
+    /// state-first persistence boundary and can release scheduled maintenance
+    /// only after the private marker is durable.
+    ///
+    /// # Errors
+    ///
+    /// Returns a content-free event-batch construction failure.
+    pub(in crate::telemetry) fn stage_command(
+        self,
+        command: CommandRecordingObservation,
+        configuration: AgentConfigurationSnapshot,
+    ) -> Result<RecordingChange, StageRecordingError> {
+        let Self {
+            state,
+            observation,
+            maintenance_due,
+            configuration_due,
+        } = self;
+        let event = {
+            let recording = state
+                .identity
+                .bind_recording_observation(observation)
+                .expect("BUG: an observed recording owns the state that accepted it");
+            let mut rows = Vec::with_capacity(1 + SupportedAgent::ALL.len());
+            rows.push(command.into_row(&recording));
+            append_configuration(configuration_due, &recording, configuration, &mut rows);
+            EventPublicationRequest::new(
+                EventBatch::build(recording.day(), rows)
+                    .map_err(EventBatchStagingFailure::from)
+                    .map_err(StageRecordingError::EventBatch)?,
+                DroppedOperation::Command,
+            )
+        };
+
+        Ok(RecordingChange {
+            state,
+            metric: MetricRecording::NotRequested(MetricNotRequestedReason::NoAggregateRows),
+            event: Some(event),
+            maintenance_due,
+        })
+    }
 }
 
 impl ObservedSession {
@@ -431,14 +513,12 @@ impl ObservedSession {
                 session_fields,
                 &session_observation,
             )));
-            if let Some(due) = configuration_due {
-                debug_assert_eq!(
-                    due.day(),
-                    session_observation.recording().day(),
-                    "BUG: configuration receipt and session must share one accepted day"
-                );
-                rows.extend(configuration.rows(session_observation.recording()));
-            }
+            append_configuration(
+                configuration_due,
+                session_observation.recording(),
+                configuration,
+                &mut rows,
+            );
             let event = EventPublicationRequest::new(
                 EventBatch::build(session_observation.recording().day(), rows)
                     .map_err(EventBatchStagingFailure::from)
@@ -598,16 +678,29 @@ fn stage_configuration(
     let Some(due) = due else {
         return Ok(None);
     };
+    let mut rows = Vec::with_capacity(SupportedAgent::ALL.len());
+    append_configuration(Some(due), recording, configuration, &mut rows);
+    let batch = EventBatch::build(recording.day(), rows)
+        .map_err(EventBatchStagingFailure::from)
+        .map_err(StageRecordingError::EventBatch)?;
+    Ok(Some(EventPublicationRequest::new(batch, operation)))
+}
+
+fn append_configuration(
+    due: Option<ConfigurationDue>,
+    recording: &super::BoundRecordingObservation<'_>,
+    configuration: AgentConfigurationSnapshot,
+    rows: &mut Vec<LowVolumeRow>,
+) {
+    let Some(due) = due else {
+        return;
+    };
     debug_assert_eq!(
         due.day(),
         recording.day(),
         "BUG: configuration receipt and recording must share one accepted day"
     );
-    let rows = configuration.rows(recording);
-    let batch = EventBatch::build(recording.day(), rows)
-        .map_err(EventBatchStagingFailure::from)
-        .map_err(StageRecordingError::EventBatch)?;
-    Ok(Some(EventPublicationRequest::new(batch, operation)))
+    rows.extend(configuration.rows(recording));
 }
 
 /// Failure while producing one state-owned recording change.
@@ -693,7 +786,8 @@ mod tests {
     use super::*;
     use crate::telemetry::{
         schema::{
-            CohortDay, HookAgent, HookOutcome, HookSurface, LowVolumeRow, StorageLimitV1, UtcSecond,
+            BuiltinCommand, CohortDay, HookAgent, HookOutcome, HookSurface, LowVolumeRow,
+            StorageLimitV1, UtcSecond,
         },
         state::IDENTIFIER_WINDOW_TEST_STATE,
     };
@@ -720,6 +814,14 @@ mod tests {
             &[Agent::Claude],
             OperatingSystem::Linux,
             Architecture::X86_64,
+        )
+    }
+
+    fn command() -> CommandRecordingObservation {
+        CommandRecordingObservation::new(
+            CommandCoordinate::builtin(BuiltinCommand::Use),
+            Duration::from_millis(17),
+            CommandOutcome::Error,
         )
     }
 
@@ -795,6 +897,30 @@ mod tests {
             .unwrap();
 
         assert_eq!(change.publication(), ChangePublication::Present);
+    }
+
+    #[test]
+    fn command_staging_is_event_only_and_keeps_daily_receipts_sealed() {
+        let state = TelemetryStateV1::decode_for_test(IDENTIFIER_WINDOW_TEST_STATE);
+
+        let change = state
+            .into_observed_recording(completed_at())
+            .unwrap()
+            .stage_command(command(), configuration())
+            .unwrap();
+
+        assert_eq!(change.publication(), ChangePublication::Present);
+        assert!(matches!(
+            change.metric,
+            MetricRecording::NotRequested(MetricNotRequestedReason::NoAggregateRows)
+        ));
+        assert_eq!(
+            change.maintenance_due.as_ref().map(MaintenanceDue::day),
+            Some(completed_at().day())
+        );
+        let (batch, operation) = change.event.unwrap().into_parts();
+        assert_eq!(batch.day(), completed_at().day());
+        assert_eq!(operation, DroppedOperation::Command);
     }
 
     #[test]

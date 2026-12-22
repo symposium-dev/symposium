@@ -54,8 +54,9 @@ pub(in crate::telemetry) use plugin_hook::SelectedPluginHookAggregate;
 )]
 pub(in crate::telemetry) use recording::EventPublicationRequest;
 pub(in crate::telemetry) use recording::{
-    AgentConfigurationSnapshot, ChangePublication, MetricNotRequestedReason, MetricRecording,
-    RecordingChange, SessionStartRecordingObservation, StageRecordingError,
+    AgentConfigurationSnapshot, ChangePublication, CommandRecordingObservation,
+    MetricNotRequestedReason, MetricRecording, RecordingChange, SessionStartRecordingObservation,
+    StageRecordingError,
 };
 pub(in crate::telemetry) use session_counts::{
     HookSessionCountSnapshot, HookSessionCountTracker, HookSessionCountUpdateError,
