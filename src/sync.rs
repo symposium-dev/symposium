@@ -14,7 +14,7 @@ use symposium_install::UpdateLevel;
 
 use crate::agents::Agent;
 use crate::compile;
-use crate::config::{INSTALLED_PLUGINS_SUBDIR, Symposium};
+use crate::config::{HookScope, INSTALLED_PLUGINS_SUBDIR, Symposium};
 use crate::dir_walk::{self, EntryKind};
 use crate::output::{Output, display_path};
 use crate::plugins;
@@ -685,23 +685,17 @@ pub(crate) async fn sync_disabling(
             continue;
         };
 
-        // Hooks: the project and global locations are genuinely different files
-        // for some agents - Antigravity writes `.agents/hooks.json` but
-        // `~/.gemini/config/hooks.json`, and Copilot `.github/hooks/` but
-        // `~/.copilot/settings.json` - so project scope cannot be produced by
-        // rooting the global path at the workspace.
-        let hooks = match sym.config.hook_scope {
-            crate::config::HookScope::Global => agent.register_hooks(sym.home_dir(), sym, out),
-            crate::config::HookScope::Project => {
-                agent.register_project_hooks(&project_root, sym, out)
-            }
-        };
-        if let Err(e) = hooks {
-            tracing::info!(
+        let hook_scope = sym.config.hook_scope;
+        match agent.register_hooks(hook_scope, &project_root, sym, out) {
+            Ok(()) => warn_unremoved_hooks(
+                agent_name,
+                agent.unregister_hooks_outside(hook_scope, &project_root, sym, out),
+            ),
+            Err(e) => tracing::info!(
                 report = %crate::report::ReportEvent::Warning {
                     message: format!("failed to register hooks for {agent_name}: {e:#}"),
                 },
-            );
+            ),
         }
 
         // MCP does not follow the hook scope: an agent's MCP file differs from
@@ -731,14 +725,21 @@ pub(crate) async fn sync_disabling(
             let file = agent.mcp_config_path(mcp_scope, &project_root, sym);
             let project_file =
                 agent.mcp_config_path(crate::agents::McpScope::Project, &project_root, sym);
-            let offered: &[String] = if file == project_file { &names } else { &[] };
+            let user_file =
+                agent.mcp_config_path(crate::agents::McpScope::User, &project_root, sym);
+            let stale_file = |recorded: &Path| {
+                recorded == project_file
+                    || (mcp_scope == crate::agents::McpScope::Project && recorded == user_file)
+            };
+            let written = resolved(&file);
             if agent.supports_project_mcp_scope() && !skip_cleanup {
                 unregister_recorded_mcp_servers(
                     sym,
                     |_, registration| {
                         registration.agent == *agent_name
-                            && registration.file == project_file
-                            && !offered.contains(&registration.name)
+                            && stale_file(&registration.file)
+                            && !(resolved(&registration.file) == written
+                                && names.contains(&registration.name))
                     },
                     out,
                 );
@@ -907,18 +908,16 @@ pub(crate) async fn sync_disabling(
         );
     }
 
-    // Hooks come off at whichever scope they would have been written to. MCP
-    // entries come off the user-level file and this workspace's files; another
-    // workspace's project file waits for a sync there.
+    // Hooks and MCP entries come off the user-level files and this
+    // workspace's files; another workspace's project files wait for a sync
+    // there.
     for &agent in Agent::all() {
         if !agent_names.contains(&agent.config_name().to_string()) {
-            match sym.config.hook_scope {
-                crate::config::HookScope::Global => {
-                    agent.unregister_hooks(sym.home_dir(), sym, out)
-                }
-                crate::config::HookScope::Project => {
-                    agent.unregister_project_hooks(&project_root, sym, out)
-                }
+            for scope in [HookScope::Global, HookScope::Project] {
+                warn_unremoved_hooks(
+                    agent.config_name(),
+                    agent.unregister_hooks(scope, &project_root, sym, out),
+                );
             }
         }
     }
@@ -1114,27 +1113,45 @@ fn unregister_project_plugins(sym: &Symposium, project_root: &Path) {
     }
 }
 
-/// Register global hooks for all configured agents.
-/// Register hooks for all configured agents. Uses `home_dir` (global scope).
-/// Called from `init` after writing the user config.
+fn warn_unremoved_hooks(agent_name: &str, result: Result<()>) {
+    if let Err(e) = result {
+        tracing::info!(
+            report = %crate::report::ReportEvent::Warning {
+                message: format!("failed to remove hooks for {agent_name}: {e:#}"),
+            },
+        );
+    }
+}
+
+/// Bring the global hook files in line with the user config: hooks for every
+/// configured agent at global scope, none at project scope or for an agent no
+/// longer configured. Called from `init` after writing the user config.
 pub fn register_hooks(sym: &Symposium, out: &Output) -> Result<()> {
     let agent_names: Vec<String> = sym.config.agents.iter().map(|a| a.name.clone()).collect();
 
     // `init` has no workspace to evaluate a plugin's gate against, so MCP
-    // servers are left to `sync`.
+    // servers are left to `sync`, and so are project hook files.
     let home = sym.home_dir();
     for agent_name in &agent_names {
         let Ok(agent) = Agent::from_config_name(agent_name) else {
             out.warn(unknown_agent_warning(agent_name));
             continue;
         };
-        agent.register_hooks(home, sym, out)?;
+        match sym.config.hook_scope {
+            HookScope::Global => agent.register_hooks(HookScope::Global, home, sym, out)?,
+            HookScope::Project => warn_unremoved_hooks(
+                agent_name,
+                agent.unregister_hooks(HookScope::Global, home, sym, out),
+            ),
+        }
     }
 
-    // Unregister hooks for agents no longer configured
     for &agent in Agent::all() {
         if !agent_names.contains(&agent.config_name().to_string()) {
-            agent.unregister_hooks(home, sym, out);
+            warn_unremoved_hooks(
+                agent.config_name(),
+                agent.unregister_hooks(HookScope::Global, home, sym, out),
+            );
         }
     }
     unregister_unconfigured_mcp_servers(
@@ -1304,7 +1321,9 @@ fn unregister_withdrawn_mcp_servers(
     }
 }
 
-/// An entry whose removal fails stays recorded, so the next run retries it.
+/// An entry whose removal fails is reported and stays recorded. A sync retries it while it is
+/// still stale; one withdrawn by `use --remove` or `plugin try --remove` is not retried, so the
+/// warning is what names it for the user to remove.
 fn unregister_recorded_mcp_servers(
     sym: &Symposium,
     stale: impl Fn(Agent, &crate::state::McpRegistration) -> bool,
@@ -1315,12 +1334,20 @@ fn unregister_recorded_mcp_servers(
         let Ok(agent) = Agent::from_config_name(&registration.agent) else {
             continue;
         };
-        if stale(agent, &registration)
-            && agent
-                .unregister_mcp_servers(&registration.file, &[&registration.name], out)
-                .is_ok()
-        {
-            removed.push(registration);
+        if !stale(agent, &registration) {
+            continue;
+        }
+        match agent.unregister_mcp_servers(&registration.file, &[&registration.name], out) {
+            Ok(()) => removed.push(registration),
+            Err(e) => tracing::info!(
+                report = %crate::report::ReportEvent::Warning {
+                    message: format!(
+                        "failed to remove MCP server {} from {}: {e:#}",
+                        registration.name,
+                        display_path(&registration.file),
+                    ),
+                },
+            ),
         }
     }
     crate::state::forget_mcp_registrations(sym.config_dir(), &removed);
