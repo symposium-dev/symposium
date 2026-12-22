@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CohortDay, EventId, RowKind, SchemaVersion, SymposiumVersion, UtcDay, UtcSecond,
-    macros::strict_versioned_row,
+    hook::HookSurface, macros::strict_versioned_row,
 };
 use crate::{
     agents::Agent,
@@ -34,6 +34,31 @@ pub(in crate::telemetry) enum SupportedAgent {
 }
 
 impl SupportedAgent {
+    /// Every agent represented by the version 1 configuration snapshot.
+    pub(in crate::telemetry) const ALL: [Self; 7] = [
+        Self::Antigravity,
+        Self::Claude,
+        Self::Codex,
+        Self::Copilot,
+        Self::Goose,
+        Self::Kiro,
+        Self::OpenCode,
+    ];
+
+    /// Return this agent's stable position in a complete configuration snapshot.
+    #[must_use]
+    pub(in crate::telemetry) const fn snapshot_index(self) -> usize {
+        match self {
+            Self::Antigravity => 0,
+            Self::Claude => 1,
+            Self::Codex => 2,
+            Self::Copilot => 3,
+            Self::Goose => 4,
+            Self::Kiro => 5,
+            Self::OpenCode => 6,
+        }
+    }
+
     /// Return the frozen version 1 wire label.
     #[must_use]
     const fn as_str(self) -> &'static str {
@@ -96,6 +121,36 @@ impl HookAgent {
             Self::Copilot => "copilot",
             Self::Antigravity => "antigravity",
             Self::Kiro => "kiro",
+        }
+    }
+
+    /// Whether consent version 1 records this agent and hook combination.
+    #[must_use]
+    pub(in crate::telemetry) const fn supports_surface(self, surface: HookSurface) -> bool {
+        match surface {
+            HookSurface::PreToolUse
+            | HookSurface::PostToolUse
+            | HookSurface::UserPromptSubmit
+            | HookSurface::SessionStart => true,
+            HookSurface::Stop => matches!(self, Self::Claude),
+        }
+    }
+
+    /// Whether this agent supplies a session identifier in version 1.
+    #[must_use]
+    pub(in crate::telemetry) const fn supplies_session_id(self) -> bool {
+        match self {
+            Self::Antigravity | Self::Claude | Self::Codex | Self::Kiro => true,
+            Self::Copilot => false,
+        }
+    }
+
+    /// Whether this agent supplies a fresh/resume classification in version 1.
+    #[must_use]
+    pub(in crate::telemetry) const fn supplies_session_start_kind(self) -> bool {
+        match self {
+            Self::Claude | Self::Codex | Self::Copilot => true,
+            Self::Antigravity | Self::Kiro => false,
         }
     }
 }
@@ -309,6 +364,17 @@ pub(in crate::telemetry) enum SessionStartKind {
     Fresh,
     Resumed,
     Unknown,
+}
+
+impl From<symposium_sdk::hook::SessionStartClassification> for SessionStartKind {
+    fn from(classification: symposium_sdk::hook::SessionStartClassification) -> Self {
+        match classification {
+            symposium_sdk::hook::SessionStartClassification::Fresh => Self::Fresh,
+            symposium_sdk::hook::SessionStartClassification::Resumed => Self::Resumed,
+            symposium_sdk::hook::SessionStartClassification::Unknown => Self::Unknown,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 /// Non-derived inputs for one completed session-start hook.
@@ -742,6 +808,27 @@ mod tests {
         ];
 
         assert_contract_names(&cases);
+    }
+
+    #[test]
+    fn sdk_session_start_classifications_map_exhaustively_to_the_contract() {
+        use symposium_sdk::hook::SessionStartClassification;
+
+        let cases = [
+            (SessionStartClassification::Fresh, SessionStartKind::Fresh),
+            (
+                SessionStartClassification::Resumed,
+                SessionStartKind::Resumed,
+            ),
+            (
+                SessionStartClassification::Unknown,
+                SessionStartKind::Unknown,
+            ),
+        ];
+
+        for (classification, expected) in cases {
+            assert_eq!(SessionStartKind::from(classification), expected);
+        }
     }
 
     #[test]

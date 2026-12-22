@@ -35,15 +35,70 @@ fn observation(
     hook: HookSurface,
     extension: Option<ExtensionInvocationObservation>,
 ) -> HookInvocationMetricObservation<'static> {
-    HookInvocationMetricObservation {
+    HookInvocationMetricObservation::admit(
         agent,
         hook,
-        outcome: HookOutcome::Ok,
-        duration: Duration::from_millis(12),
-        vendor_session_id: None,
-        plugin_attempts: vec![plugin(true), plugin(false), plugin(true)],
+        HookOutcome::Ok,
+        Duration::from_millis(12),
+        None,
+        vec![plugin(true), plugin(false), plugin(true)],
         extension,
+    )
+    .unwrap()
+}
+
+#[test]
+fn hook_observation_admission_enforces_the_agent_capability_matrix() {
+    let agents = [
+        HookAgent::Antigravity,
+        HookAgent::Claude,
+        HookAgent::Codex,
+        HookAgent::Copilot,
+        HookAgent::Kiro,
+    ];
+
+    for agent in agents {
+        let stop = HookInvocationMetricObservation::admit(
+            agent,
+            HookSurface::Stop,
+            HookOutcome::Ok,
+            Duration::ZERO,
+            None,
+            Vec::new(),
+            None,
+        );
+        let session_start = HookInvocationMetricObservation::admit(
+            agent,
+            HookSurface::SessionStart,
+            HookOutcome::Ok,
+            Duration::ZERO,
+            None,
+            Vec::new(),
+            None,
+        );
+
+        assert_eq!(stop.is_some(), agent == HookAgent::Claude);
+        assert!(session_start.is_some());
     }
+}
+
+#[test]
+fn hook_observation_admission_drops_unsupported_session_ids() {
+    let vendor_session_id = VendorSessionId::new("raw-vendor-session".to_owned());
+    let observation = HookInvocationMetricObservation::admit(
+        HookAgent::Copilot,
+        HookSurface::UserPromptSubmit,
+        HookOutcome::Ok,
+        Duration::ZERO,
+        Some(&vendor_session_id),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+
+    let normalized = NormalizedHookInvocation::new(observation).unwrap();
+
+    assert!(normalized.target.vendor_session_id.is_none());
 }
 
 #[test]
@@ -175,15 +230,16 @@ fn invocation(
     plugins: Vec<PluginHookInvocationObservation>,
     extension: Option<ExtensionInvocationObservation>,
 ) -> HookInvocationMetricObservation<'static> {
-    HookInvocationMetricObservation {
-        agent: HookAgent::Claude,
-        hook: HookSurface::PreToolUse,
-        outcome: HookOutcome::Ok,
-        duration: Duration::from_millis(12),
-        vendor_session_id: None,
-        plugin_attempts: plugins,
+    HookInvocationMetricObservation::admit(
+        HookAgent::Claude,
+        HookSurface::PreToolUse,
+        HookOutcome::Ok,
+        Duration::from_millis(12),
+        None,
+        plugins,
         extension,
-    }
+    )
+    .unwrap()
 }
 
 fn row_values(staged: &StagedAggregateRecording) -> Vec<serde_json::Value> {

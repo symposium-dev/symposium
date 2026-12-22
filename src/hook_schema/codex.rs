@@ -530,21 +530,26 @@ impl AgentHookInput for CodexSessionStartInput {
         Ok(serde_json::from_str(payload)?)
     }
     fn to_symposium(&self) -> symposium::InputEvent {
-        symposium::InputEvent::SessionStart(symposium::SessionStartInput::new(
-            self.session_id.clone(),
-            self.cwd.clone(),
-        ))
+        let input = symposium::SessionStartInput::new(self.session_id.clone(), self.cwd.clone())
+            .with_start(super::session_start_classification(
+                self.rest.get("source").and_then(|value| value.as_str()),
+            ));
+        symposium::InputEvent::SessionStart(input)
     }
     fn from_symposium(event: &symposium::InputEvent) -> Self {
         let symposium::InputEvent::SessionStart(p) = event else {
             panic!("wrong event")
         };
+        let mut rest = serde_json::Map::new();
+        if let Some(source) = super::native_session_start_source(p.start) {
+            rest.insert("source".into(), serde_json::Value::String(source.into()));
+        }
         Self {
             hook_event_name: "SessionStart".into(),
             session_id: p.session_id.clone(),
             cwd: p.cwd.clone(),
             model: None,
-            rest: Default::default(),
+            rest,
         }
     }
     fn to_string(&self) -> anyhow::Result<String> {
@@ -623,5 +628,32 @@ mod tests {
     fn plain_text_on_tool_events_is_not_output() {
         assert!(CodexPreToolUseOutput::parse_output(b"not json").is_err());
         assert!(CodexPostToolUseOutput::parse_output(b"not json").is_err());
+    }
+
+    #[test]
+    fn session_start_source_round_trips_through_the_canonical_classification() {
+        for (source, expected) in [
+            ("startup", symposium::SessionStartClassification::Fresh),
+            ("resume", symposium::SessionStartClassification::Resumed),
+            ("compact", symposium::SessionStartClassification::Unknown),
+        ] {
+            let input: CodexSessionStartInput = serde_json::from_value(serde_json::json!({
+                "hook_event_name": "SessionStart",
+                "source": source,
+            }))
+            .unwrap();
+            let symposium::InputEvent::SessionStart(canonical) = input.to_symposium() else {
+                panic!("wrong input type")
+            };
+            assert_eq!(canonical.start, expected, "source {source}");
+
+            let native = CodexSessionStartInput::from_symposium(
+                &symposium::InputEvent::SessionStart(canonical),
+            );
+            assert_eq!(
+                native.rest.get("source").and_then(|value| value.as_str()),
+                (source != "compact").then_some(source)
+            );
+        }
     }
 }

@@ -375,6 +375,11 @@ mod tests {
                 &["plugin", "import", "."],
                 Some(BuiltinCommand::PluginImport),
             ),
+            (&["plugin", "try", "."], Some(BuiltinCommand::PluginTry)),
+            (
+                &["plugin", "try", "--remove", "example-tools"],
+                Some(BuiltinCommand::PluginTryRemove),
+            ),
             (
                 &["plugin", "digest", "."],
                 Some(BuiltinCommand::PluginDigest),

@@ -258,6 +258,31 @@ impl UserPromptSubmitInput {
     }
 }
 
+/// Agent-neutral classification of how a session began.
+///
+/// Agents may expose more detailed lifecycle reasons. Symposium keeps only
+/// the distinction shared by the canonical hook protocol and maps every other
+/// or future reason to [`SessionStartClassification::Unknown`].
+#[non_exhaustive]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStartClassification {
+    /// A new session started without existing conversation history.
+    Fresh,
+    /// An existing session resumed from retained conversation history.
+    Resumed,
+    /// The agent supplied no classification Symposium can represent safely.
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl SessionStartClassification {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
 /// Input for a `SessionStart` event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -266,11 +291,28 @@ pub struct SessionStartInput {
     pub session_id: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// Coarse lifecycle classification normalized across agents.
+    #[serde(
+        default,
+        skip_serializing_if = "SessionStartClassification::is_unknown"
+    )]
+    pub start: SessionStartClassification,
 }
 
 impl SessionStartInput {
     pub fn new(session_id: Option<String>, cwd: Option<String>) -> Self {
-        Self { session_id, cwd }
+        Self {
+            session_id,
+            cwd,
+            start: SessionStartClassification::Unknown,
+        }
+    }
+
+    /// Attach a lifecycle classification supplied by the agent adapter.
+    #[must_use]
+    pub fn with_start(mut self, start: SessionStartClassification) -> Self {
+        self.start = start;
+        self
     }
 }
 
@@ -661,5 +703,40 @@ mod tests {
             serde_json::json!({"PreToolUse": {"decision": "deny"}})
         );
         assert!(is_empty_output(&Output::empty_for(HookEvent::PreToolUse)));
+    }
+
+    #[test]
+    fn session_start_classification_is_optional_and_forward_compatible() {
+        let legacy: SessionStartInput = serde_json::from_value(serde_json::json!({
+            "session_id": "session-1",
+            "cwd": "/workspace"
+        }))
+        .unwrap();
+        assert_eq!(legacy.start, SessionStartClassification::Unknown);
+
+        let future: SessionStartInput = serde_json::from_value(serde_json::json!({
+            "start": "agent_rehydrated"
+        }))
+        .unwrap();
+        assert_eq!(future.start, SessionStartClassification::Unknown);
+        assert_eq!(
+            serde_json::to_value(future).unwrap(),
+            serde_json::json!({"session_id": null, "cwd": null})
+        );
+
+        for (start, label) in [
+            (SessionStartClassification::Fresh, "fresh"),
+            (SessionStartClassification::Resumed, "resumed"),
+        ] {
+            let input = SessionStartInput::new(None, None).with_start(start);
+            assert_eq!(
+                serde_json::to_value(input).unwrap(),
+                serde_json::json!({
+                    "session_id": null,
+                    "cwd": null,
+                    "start": label
+                })
+            );
+        }
     }
 }

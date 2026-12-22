@@ -19,6 +19,28 @@ pub mod symposium;
 /// function rather than a method.
 pub use symposium_sdk::hook::{HookAgent, HookEvent};
 
+/// Normalize the lifecycle sources shared by supported agents without treating
+/// agent-specific continuation modes as fresh or resumed sessions.
+fn session_start_classification(source: Option<&str>) -> symposium::SessionStartClassification {
+    match source {
+        Some("startup" | "new") => symposium::SessionStartClassification::Fresh,
+        Some("resume") => symposium::SessionStartClassification::Resumed,
+        _ => symposium::SessionStartClassification::Unknown,
+    }
+}
+
+/// Project the canonical classification back into the native source values
+/// understood by Claude Code, Codex, and Copilot plugin hooks.
+fn native_session_start_source(
+    start: symposium::SessionStartClassification,
+) -> Option<&'static str> {
+    match start {
+        symposium::SessionStartClassification::Fresh => Some("startup"),
+        symposium::SessionStartClassification::Resumed => Some("resume"),
+        _ => None,
+    }
+}
+
 /// The handler that speaks `agent`'s wire format for `event`, if it has one.
 pub fn agent_event(agent: HookAgent, event: HookEvent) -> Option<Box<dyn ErasedAgentHookEvent>> {
     match agent {

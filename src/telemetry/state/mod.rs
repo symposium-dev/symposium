@@ -40,7 +40,8 @@ pub(in crate::telemetry) use extension_invocation::{
     SelectedExtensionInvocationAggregate,
 };
 pub(in crate::telemetry) use lifecycle::{
-    BoundRecordingObservation, BoundSessionObservation, MaintenanceDue, RecordingObservationError,
+    BoundRecordingObservation, BoundSessionObservation, ConfigurationDue, MaintenanceDue,
+    RecordingObservationError, SessionObservationError,
 };
 pub(in crate::telemetry) use open_day::DayBeforeCurrent;
 pub(in crate::telemetry) use plugin_hook::SelectedPluginHookAggregate;
@@ -53,7 +54,8 @@ pub(in crate::telemetry) use plugin_hook::SelectedPluginHookAggregate;
 )]
 pub(in crate::telemetry) use recording::EventPublicationRequest;
 pub(in crate::telemetry) use recording::{
-    ChangePublication, MetricNotRequestedReason, MetricRecording, RecordingChange,
+    AgentConfigurationSnapshot, ChangePublication, CommandRecordingObservation,
+    MetricNotRequestedReason, MetricRecording, RecordingChange, SessionStartRecordingObservation,
     StageRecordingError,
 };
 pub(in crate::telemetry) use session_counts::{
@@ -156,6 +158,7 @@ pub(super) struct TelemetryStateV1 {
     version: StateVersion,
     storage_limit_day: Option<UtcDay>,
     last_maintenance_attempt_day: Option<UtcDay>,
+    last_configuration_attempt_day: Option<UtcDay>,
     identity: IdentityState,
     aggregates: aggregate::AggregateState,
 }
@@ -188,6 +191,7 @@ impl TelemetryStateV1 {
             version: StateVersion,
             storage_limit_day: None,
             last_maintenance_attempt_day: None,
+            last_configuration_attempt_day: None,
             identity: IdentityState {
                 key,
                 identifier_window_anchor,
@@ -272,6 +276,12 @@ impl IdentityState {
     #[must_use]
     fn identifier_window_scope(&self) -> IdentifierWindowScope<'_> {
         IdentifierWindowScope::new(&self.key, self.identifier_window_anchor.to_string())
+    }
+
+    #[must_use]
+    fn return_cohort_scope(&self) -> Option<ReturnCohortScope<'_>> {
+        let anchor = self.return_cohort_anchor?;
+        Some(ReturnCohortScope::new(&self.key, anchor.to_string()))
     }
 }
 
@@ -404,6 +414,23 @@ mod tests {
 
         assert_eq!(state.last_maintenance_attempt_day, Some(accepted_day));
         assert!(state.schedule_maintenance(&accepted).is_none());
+    }
+
+    #[test]
+    fn clear_preserves_the_configuration_throttle() {
+        let accepted_day = day(2026, 9, 10);
+        let mut state = TelemetryStateV1::new(accepted_day).unwrap();
+        let accepted = state
+            .observe_recording(UtcSecond::from_datetime(
+                Utc.with_ymd_and_hms(2026, 9, 10, 12, 0, 0).unwrap(),
+            ))
+            .unwrap();
+        let _ = state.schedule_configuration(&accepted).unwrap();
+
+        state.clear_recorded_data();
+
+        assert_eq!(state.last_configuration_attempt_day, Some(accepted_day));
+        assert!(state.schedule_configuration(&accepted).is_none());
     }
 
     #[test]

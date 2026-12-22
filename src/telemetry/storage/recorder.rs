@@ -17,9 +17,10 @@ use super::{
 use crate::telemetry::{
     schema::{UtcDay, UtcSecond},
     state::{
-        ChangePublication, HookInvocationMetricObservation, MetricNotRequestedReason,
-        RecordingChange, RecordingObservationError, StageRecordingError, StateEncodeError,
-        StateInvariantError,
+        AgentConfigurationSnapshot, ChangePublication, CommandRecordingObservation,
+        HookInvocationMetricObservation, MetricNotRequestedReason, RecordingChange,
+        RecordingObservationError, SessionObservationError, SessionStartRecordingObservation,
+        StageRecordingError, StateEncodeError, StateInvariantError,
     },
 };
 
@@ -42,6 +43,7 @@ pub(in crate::telemetry) enum NotRecordedReason {
     Lock(LockError),
     State(OpenStateError),
     Observation(RecordingObservationError),
+    SessionObservation(SessionObservationError),
     MetricNotRequested(MetricNotRequestedReason),
     Staging(StageRecordingError),
     Preparation(RecordingPreparationFailure),
@@ -128,6 +130,7 @@ impl fmt::Display for NotRecordedReason {
             Self::Lock(error) => error.fmt(formatter),
             Self::State(error) => error.fmt(formatter),
             Self::Observation(error) => error.fmt(formatter),
+            Self::SessionObservation(error) => error.fmt(formatter),
             Self::MetricNotRequested(reason) => reason.fmt(formatter),
             Self::Staging(error) => error.fmt(formatter),
             Self::Preparation(error) => error.fmt(formatter),
@@ -144,13 +147,51 @@ pub(in crate::telemetry) fn record_hook_invocation(
     config_dir: &Path,
     completed_at: UtcSecond,
     invocation: HookInvocationMetricObservation<'_>,
+    configuration: AgentConfigurationSnapshot,
 ) -> RecordingOutcome {
     let mut storage = match Storage::try_acquire(config_dir) {
         Ok(storage) => storage,
         Err(error) => return not_recorded(NotRecordedReason::Lock(error)),
     };
 
-    storage.record_hook_invocation(completed_at, invocation)
+    storage.record_hook_invocation(completed_at, invocation, configuration)
+}
+
+/// Record one completed session-start operation without waiting for another recorder.
+///
+/// This entry point does not inspect telemetry configuration. Its eventual
+/// caller must invoke it only after current consent has enabled recording.
+pub(in crate::telemetry) fn record_session_start(
+    config_dir: &Path,
+    completed_at: UtcSecond,
+    session: SessionStartRecordingObservation<'_>,
+    configuration: AgentConfigurationSnapshot,
+) -> RecordingOutcome {
+    let mut storage = match Storage::try_acquire(config_dir) {
+        Ok(storage) => storage,
+        Err(error) => return not_recorded(NotRecordedReason::Lock(error)),
+    };
+
+    storage.record_session_start(completed_at, session, configuration)
+}
+
+/// Record one completed eligible command without waiting for another recorder.
+///
+/// Command recording is event-only and never loads an aggregate snapshot.
+/// This entry point does not inspect telemetry configuration; its eventual
+/// caller must invoke it only after current consent has enabled recording.
+pub(in crate::telemetry) fn record_command(
+    config_dir: &Path,
+    completed_at: UtcSecond,
+    command: CommandRecordingObservation,
+    configuration: AgentConfigurationSnapshot,
+) -> RecordingOutcome {
+    let mut storage = match Storage::try_acquire(config_dir) {
+        Ok(storage) => storage,
+        Err(error) => return not_recorded(NotRecordedReason::Lock(error)),
+    };
+
+    storage.record_command(completed_at, command, configuration)
 }
 
 impl<Writer: RecordingWrites> LockedStorage<Writer> {
@@ -159,16 +200,17 @@ impl<Writer: RecordingWrites> LockedStorage<Writer> {
         &mut self,
         completed_at: UtcSecond,
         invocation: HookInvocationMetricObservation<'_>,
+        configuration: AgentConfigurationSnapshot,
     ) -> RecordingOutcome {
-        let mut state = match self.load_or_initialize_state(completed_at.day()) {
+        let state = match self.load_or_initialize_state(completed_at.day()) {
             Ok(state) => state,
             Err(error) => return not_recorded(NotRecordedReason::State(error)),
         };
-        let observation = match state.observe_recording(completed_at) {
-            Ok(observation) => observation,
+        let observed = match state.into_observed_recording(completed_at) {
+            Ok(observed) => observed,
             Err(error) => return not_recorded(NotRecordedReason::Observation(error)),
         };
-        let accepted_day = state.latest_opened_day();
+        let accepted_day = observed.day();
 
         // Snapshot failure is the aggregate half's fail-closed value. Do not
         // use `?` here: later recording entries may still carry an event.
@@ -176,7 +218,61 @@ impl<Writer: RecordingWrites> LockedStorage<Writer> {
             Ok(snapshot) => Ok(snapshot),
             Err(error) => Err(MetricSnapshotUnavailable::from(error)),
         };
-        let change = match state.stage_hook_invocation(observation, snapshot, invocation) {
+        let change = match observed.stage_hook_invocation(snapshot, invocation, configuration) {
+            Ok(change) => change,
+            Err(error) => return not_recorded(NotRecordedReason::Staging(error)),
+        };
+
+        self.persist_change(change)
+    }
+
+    /// Run the session-start recording spine while this value proves the lock is held.
+    fn record_session_start(
+        &mut self,
+        completed_at: UtcSecond,
+        session: SessionStartRecordingObservation<'_>,
+        configuration: AgentConfigurationSnapshot,
+    ) -> RecordingOutcome {
+        let state = match self.load_or_initialize_state(completed_at.day()) {
+            Ok(state) => state,
+            Err(error) => return not_recorded(NotRecordedReason::State(error)),
+        };
+        let observed = match state.into_observed_session_start(completed_at, session) {
+            Ok(observed) => observed,
+            Err(error) => return not_recorded(NotRecordedReason::SessionObservation(error)),
+        };
+        let accepted_day = observed.day();
+
+        // A bad aggregate snapshot suppresses only metrics. The session event
+        // and a due configuration batch remain independently publishable.
+        let snapshot = match self.load_metric_snapshot(accepted_day) {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => Err(MetricSnapshotUnavailable::from(error)),
+        };
+        let change = match observed.stage(snapshot, configuration) {
+            Ok(change) => change,
+            Err(error) => return not_recorded(NotRecordedReason::Staging(error)),
+        };
+
+        self.persist_change(change)
+    }
+
+    /// Run the event-only command recording spine while the lock is held.
+    fn record_command(
+        &mut self,
+        completed_at: UtcSecond,
+        command: CommandRecordingObservation,
+        configuration: AgentConfigurationSnapshot,
+    ) -> RecordingOutcome {
+        let state = match self.load_or_initialize_state(completed_at.day()) {
+            Ok(state) => state,
+            Err(error) => return not_recorded(NotRecordedReason::State(error)),
+        };
+        let observed = match state.into_observed_recording(completed_at) {
+            Ok(observed) => observed,
+            Err(error) => return not_recorded(NotRecordedReason::Observation(error)),
+        };
+        let change = match observed.stage_command(command, configuration) {
             Ok(change) => change,
             Err(error) => return not_recorded(NotRecordedReason::Staging(error)),
         };

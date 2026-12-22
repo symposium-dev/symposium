@@ -287,6 +287,13 @@ Renders `symposium --help` as two audience-grouped sections, "Commands for human
 
 ### `hook.rs` — hook handling
 
+The canonical `SessionStartInput` carries only the shared `Fresh`, `Resumed`,
+or `Unknown` lifecycle classification. Claude Code, Codex, and Copilot
+`startup` and `resume` sources map to the first two values; Copilot's `new`
+source is also fresh. Clear, compact, fork, missing, and future native source
+values map to `Unknown`, so an adapter never guesses that an agent-specific
+continuation is a new or resumed session.
+
 Handles the hook pipeline: parse agent wire-format input -> auto-sync -> builtin dispatch -> plugin hook dispatch -> respond. The response is a `HookResponse` (stdout, stderr, exit code), since some decisions travel only through the exit code: a plugin hook's exit 2 on `PreToolUse` becomes a canonical deny (`blocked_response`), and Kiro receives any denial as exit 2. A single `Workspace`, found from the payload's `cwd` (the process's working directory when the payload has none), is threaded through all stages: `run_auto_sync`, `dispatch_builtin`, `dispatch_plugin_hooks`, and the `SessionStart` prewarm. So each package manager is asked each question at most once per hook call, and an out-of-process PM is spawned at most once. Across invocations, per-directory state (`workspace_state.rs`, keyed on that directory, since knowing the root would mean asking) records the workspace the last sync found and its inputs' modification times, plus the pending dependency plugins already named to the agent (`surfaced`) and, per agent, the plugins and skills a sync installed or updated that its session has not been told to load (`pending_reloads`); while none of those files has changed, an event asks no package manager where the workspace is or what it depends on, the common case for `PreToolUse` hooks. A workspace that names no inputs is never fresh. Loading a package a plugin chains to, or one `use` enables, still asks its package manager.
 
 `run_auto_sync` takes a `session_start` flag: on `SessionStart` it skips the freshness gate and syncs with `UpdateLevel::Check` (so upstream skill/source changes land once per session); every other event keeps the gated, `UpdateLevel::None` path. The matching `ensure_registries` refresh level is decided in the binary entry point from the same event. `SessionStart` additionally runs `prewarm_hook_sources` (best-effort, gated by `auto-sync`): it walks every applicable plugin's hooks and *refreshes* each installation's already-cached source via `refresh_installation_if_present` (`UpdateLevel::Check`). This is what keeps hook *binaries/scripts* (not just manifests) current once per session — in particular the only path that re-pulls a `cargo + git` hook binary whose branch moved — so the dispatch path can keep acquiring with `None` (cache/debounced) and pay no per-event network cost. It is **refresh-only**: a source that was never acquired is left alone (it installs lazily on first dispatch), so `SessionStart` never eagerly installs a tool a hook may never use.
@@ -327,10 +334,21 @@ child opens all three private stages, checks the snapshot day, applies one
 staged unit, and performs the shared poison preflight; `rows.rs` selects and
 mutates each family's row against the owned snapshot; and `error.rs` keeps the
 content-free failure vocabulary. `state/recording.rs` owns the opaque change
-for one accepted operation. It schedules maintenance, binds the operation once
-when rows need identity, and keeps private state, an optional event request,
-the staged or deliberately absent metric half, and the maintenance token together
-until locked storage consumes them through its persistence access value.
+for one accepted operation. Its `ObservedRecording` and `ObservedSession`
+values consume private state, apply the complete lifecycle transition, and
+seal the accepted observation, maintenance token, and optional daily
+configuration token back into that state before storage can continue. The
+configuration token records an attempt rather than successful publication.
+Staging binds the operation once when rows need identity, then keeps private
+state, an optional event request, the staged or deliberately absent metric
+half, and the maintenance token together until locked storage consumes them
+through its persistence access value. Staging consumes the configuration token
+only when it constructs the corresponding complete all-agent event batch. A
+successful session-start stage derives its event row and aggregate hook row
+from the same session input and bound observation; a non-OK session-start uses
+the ordinary recording lifecycle and contributes only hook metrics plus any
+due configuration. A due event remains publishable when an unsafe aggregate
+snapshot suppresses only the metric half.
 
 `state/aggregate/persistence.rs` wraps the three family wire shapes and owns
 cross-family row-identifier uniqueness plus agreement between every store day
@@ -356,8 +374,10 @@ stored subjects.
 schema decoding, and secret-safe diagnostics. It is the only bridge between
 the runtime state and the strict aggregate wire adapters, so aggregate
 invariant failures remain typed without giving identity-bearing runtime types
-general-purpose serialization. `state/lifecycle.rs` advances all three
-aggregate-store days before mutating identity state on every accepted
+general-purpose serialization. Root scalar markers for maintenance and daily
+configuration attempts are encoded before the aggregate tables and may never
+lead the latest-opened-day high-water mark. `state/lifecycle.rs` advances all
+three aggregate-store days before mutating identity state on every accepted
 operation. Day rollover clears entries and resets public-row spend, while an
 identifier-window rollover or identifier reset clears entries and preserves
 same-day spend. The private `storage` module owns the bounded file I/O that
@@ -401,9 +421,16 @@ cannot name another destination or outlive the lock. The recording transaction
 owns the write ordering. Its `recorder.rs` child is the operation facade:
 it makes the non-waiting lock attempt, loads and observes private state, loads
 the accepted day's snapshot without turning unsafe content into an empty one,
-and sends the opaque state-produced change through the locked transaction. A
-change with no public half is dropped before persistence, including its
-unpersisted maintenance token. The returned outcome says whether nothing was
+and sends the opaque state-produced change through the locked transaction.
+The hook entry carries a complete agent-configuration snapshot so the first
+accepted operation of a day can publish it; the session entry additionally
+binds the return-cohort transition and stages the authoritative session row.
+A command entry stages one validated command row plus any due configuration
+rows without loading or publishing an aggregate snapshot. It still replaces
+private state first and releases maintenance only after the event publication
+attempt, using the same transaction as hook and session recording.
+A change with no public half is dropped before persistence, including its
+unpersisted daily tokens. The returned outcome says whether nothing was
 recorded or private state persisted, then carries publication and maintenance
 results without retaining serializer errors that could contain private data.
 There is not yet a production caller for this facade. Its `recording.rs` child
