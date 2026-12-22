@@ -1088,7 +1088,7 @@ mod tests {
     async fn git_registry_without_its_copy_is_unreadable() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = symposium_install::InstallContext::new(tmp.path().to_path_buf());
-        let pm = GitPm::new("reg", "https://github.com/example/reg", ctx).unwrap();
+        let pm = GitPm::new("reg", "https://github.com/example/reg", ctx);
         let err = pm.active_plugins(&[]).await.unwrap_err();
         assert!(
             err.to_string().contains("symposium plugin sync reg"),

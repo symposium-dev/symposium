@@ -1,6 +1,6 @@
 # Plugin sources
 
-A **plugin source**, configured as a [`[[registry]]`](./configuration.md#registry) entry and called a *registry* in the rest of these docs, is a local directory or a GitHub repository containing plugins and standalone skills that Symposium discovers automatically. Symposium searches it recursively to find all available extensions.
+A **plugin source**, configured as a [`[[registry]]`](./configuration.md#registry) entry and called a *registry* in the rest of these docs, is a local directory or a git repository containing plugins and standalone skills that Symposium discovers automatically. Symposium searches it recursively to find all available extensions.
 
 ## Discovery rules
 
@@ -40,7 +40,7 @@ plugin-source/
 
 ## Configuration
 
-Registries are configured in your `config.toml` file. See the [Configuration reference](./configuration.md) for details on setting up local directories, GitHub repositories, and built-in sources.
+Registries are configured in your `config.toml` file. See the [Configuration reference](./configuration.md) for details on setting up local directories, git repositories, and built-in sources.
 
 ## Validation
 

@@ -256,7 +256,7 @@ fn spawn_from_spec(
 }
 
 const PLUGIN_HOOK_TIMEOUT: Duration = Duration::from_secs(5);
-const PLUGIN_HOOKS_BUDGET: Duration = Duration::from_secs(8);
+pub const PLUGIN_HOOKS_BUDGET: Duration = Duration::from_secs(8);
 
 /// Returns `None` when the hook was killed at `deadline`. Output goes to files,
 /// not pipes, so neither a full pipe nor a background job can hold dispatch.
@@ -312,7 +312,18 @@ pub async fn execute_hook(
     event: HookEvent,
     input: &str,
 ) -> anyhow::Result<HookResponse> {
-    crate::pm::remote::with_hook_budget(execute_hook_inner(sym, agent, event, input)).await
+    execute_hook_within(sym, agent, event, input, PLUGIN_HOOKS_BUDGET).await
+}
+
+async fn execute_hook_within(
+    sym: &Symposium,
+    agent: HookAgent,
+    event: HookEvent,
+    input: &str,
+    hooks_budget: Duration,
+) -> anyhow::Result<HookResponse> {
+    crate::pm::remote::with_hook_budget(execute_hook_inner(sym, agent, event, input, hooks_budget))
+        .await
 }
 
 async fn execute_hook_inner(
@@ -320,6 +331,7 @@ async fn execute_hook_inner(
     agent: HookAgent,
     event: HookEvent,
     input: &str,
+    hooks_budget: Duration,
 ) -> anyhow::Result<HookResponse> {
     let event_handler = crate::hook_schema::agent_event(agent, event);
 
@@ -387,6 +399,7 @@ async fn execute_hook_inner(
             prior_output,
             builtin_sym_output.additional_context().map(String::from),
             &deps,
+            hooks_budget,
         )
         .await
         {
@@ -463,7 +476,12 @@ fn blocked_response(
 }
 
 /// CLI entry point: read payload from stdin, dispatch, print output.
-pub async fn run(sym: &Symposium, agent: HookAgent, event: HookEvent) -> ExitCode {
+pub async fn run(
+    sym: &Symposium,
+    agent: HookAgent,
+    event: HookEvent,
+    hooks_budget: Duration,
+) -> ExitCode {
     tracing::debug!("Running hook listener for agent {agent:?} and event {event:?}");
 
     let mut input = String::new();
@@ -473,7 +491,7 @@ pub async fn run(sym: &Symposium, agent: HookAgent, event: HookEvent) -> ExitCod
     }
     tracing::trace!(?input, "hook stdin");
 
-    match execute_hook(sym, agent, event, &input).await {
+    match execute_hook_within(sym, agent, event, &input, hooks_budget).await {
         Ok(response) => {
             write_hook_trace(agent, event, &input, &response);
             if !response.stdout.is_empty() {
@@ -1036,7 +1054,9 @@ pub async fn dispatch_plugin_hooks(
     prior_output: serde_json::Value,
     prior_context: Option<String>,
     deps: &Arc<Workspace>,
+    hooks_budget: Duration,
 ) -> Result<serde_json::Value, Vec<u8>> {
+    let dispatch_deadline = Instant::now() + hooks_budget;
     let workspace = deps.info().await.cloned();
     let registry = crate::plugins::load_registry_with_workspace(sym, workspace.as_ref()).await;
 
@@ -1074,7 +1094,6 @@ pub async fn dispatch_plugin_hooks(
 
     let mut output = prior_output;
     let mut context = JoinedContext::new(event, prior_context);
-    let dispatch_deadline = Instant::now() + PLUGIN_HOOKS_BUDGET;
 
     for hook in hooks {
         if Instant::now() >= dispatch_deadline {

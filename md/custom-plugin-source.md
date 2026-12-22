@@ -29,6 +29,16 @@ git = "https://github.com/mycompany/symposium-plugins"
 auto-update = true
 ```
 
+The repository can be on GitHub, GitLab, or any other host your `git` can reach, over HTTPS or SSH:
+
+```toml
+[[registry]]
+name = "my-company"
+git = "git@gitlab.mycompany.com:platform/symposium-plugins.git"
+```
+
+Run `symposium plugin sync my-company` once after adding it. [Git registries](./reference/configuration.md#git-registries) explains how Symposium authenticates and when it refreshes the registry.
+
 We recommend creating a CI tool that runs [`symposium plugin validate`](./reference/symposium-plugin.md) on your repository with every PR to ensure it is properly formatted.
 
 ### Local directory

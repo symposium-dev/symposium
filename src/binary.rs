@@ -2,6 +2,7 @@ use std::env;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use crate::cli::{Binary, Commands, PluginCommand};
 use crate::config;
@@ -14,6 +15,8 @@ use crate::report;
 use crate::self_update;
 use crate::state;
 use crate::subcommand_dispatch::dispatch_external;
+
+const SESSION_START_REFRESH: Duration = Duration::from_secs(5);
 
 pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
     let mut sym = config::Symposium::from_environment();
@@ -113,13 +116,29 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
     // Ensure git-based plugin sources are up to date (non-blocking on failure).
     // SessionStart runs once per session, so we force a real freshness check
     // there; other invocations use the `--update` level (debounced by default).
-    let source_update = match &cli.command {
-        Some(Commands::Hook { event, .. }) if *event == hook::HookEvent::SessionStart => {
-            symposium_install::UpdateLevel::Check
-        }
-        _ => cli.update,
+    let session_start = matches!(
+        &cli.command,
+        Some(Commands::Hook { event, .. }) if *event == hook::HookEvent::SessionStart
+    );
+    let source_update = if session_start {
+        symposium_install::UpdateLevel::Check
+    } else {
+        cli.update
     };
-    plugins::ensure_registries(&sym, source_update).await;
+    let refresh_started = std::time::Instant::now();
+    let refresh = plugins::ensure_registries(&sym, source_update);
+    if !session_start {
+        refresh.await;
+    } else if tokio::time::timeout(SESSION_START_REFRESH, refresh)
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "registry refresh stopped after {}s, leaving the hook its time",
+            SESSION_START_REFRESH.as_secs()
+        );
+    }
+    let hooks_budget = hook::PLUGIN_HOOKS_BUDGET.saturating_sub(refresh_started.elapsed());
 
     // Auto-update = "on": check for updates and re-exec if a new binary was
     // installed.  Skipped for self-update (which always checks explicitly),
@@ -140,7 +159,7 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
 
     match cli.command {
         // Commands that need direct I/O (stdin/stdout) stay in the binary
-        Some(Commands::Hook { agent, event }) => hook::run(&sym, agent, event).await,
+        Some(Commands::Hook { agent, event }) => hook::run(&sym, agent, event, hooks_budget).await,
 
         Some(Commands::Plugin { command }) if !matches!(command, PluginCommand::Try { .. }) => {
             let code = handle_plugin_command(&sym, command, &out).await;
