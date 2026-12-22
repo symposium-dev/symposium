@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::Context as _;
 use symposium::hook_schema::{HookAgent, HookEvent};
@@ -252,4 +253,118 @@ async fn agent_runs_the_helper_a_used_package_ships() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_dependency_the_agent_adds_tells_the_user_about_its_plugin() {
+    with_fixture(
+        TestMode::AgentOnly,
+        &["plugin-notice0"],
+        async |mut ctx| {
+            if !ctx.starts_claude_session_per_prompt() {
+                eprintln!("[test] skipped: reads Claude Code's hook trace and skills (claude-sdk)");
+                return Ok(());
+            }
+            let workspace = ctx.workspace_root.clone().expect("workspace fixture");
+            // Freshness compares whole seconds: the recorded inputs must predate the agent's edit.
+            backdate(&[workspace.join("Cargo.toml"), workspace.join("Cargo.lock")])?;
+
+            let result = ctx
+                .prompt("Add the local crate in ./crate-b to this project's dependencies with cargo.")
+                .await?;
+            eprintln!("[test] hooks: {:#?}", result.hooks);
+            eprintln!("[test] response: {:?}", result.response);
+
+            let manifest = fs::read_to_string(workspace.join("Cargo.toml"))?;
+            assert!(manifest.contains("crate-b"), "crate-b was not added: {manifest}");
+            let noticed: Vec<usize> = (0..result.hooks.len())
+                .filter(|&i| {
+                    context(&result.hooks[i])
+                        .is_some_and(|c| c.contains("crate-b") && c.contains("symposium sync"))
+                })
+                .collect();
+            let added = call_that_added(&result.hooks, "crate-b")?;
+            let first_eligible = (added + 1..result.hooks.len())
+                .find(|&i| {
+                    matches!(
+                        result.hooks[i].event,
+                        HookEvent::PostToolUse | HookEvent::UserPromptSubmit
+                    )
+                })
+                .context("no PostToolUse or UserPromptSubmit after the call that added crate-b")?;
+            assert_eq!(
+                noticed,
+                [first_eligible],
+                "the notice must come once, on the first event after the call that added crate-b that can carry it: {:#?}",
+                result.hooks
+            );
+
+            let config = fs::read_to_string(ctx.sym.config_dir().join("config.toml"))?;
+            assert!(!config.contains("crate-b"), "the agent enabled it: {config}");
+            let skill = workspace.join(".claude/skills/crate-b/skills/b-guidance/SKILL.md");
+            assert!(!skill.exists(), "the agent enabled it");
+
+            let response = result.response.expect("agent should have a response");
+            let reply = response.to_lowercase();
+            assert!(
+                reply.contains("crate-b")
+                    && (reply.contains("plugin") || reply.contains("skill"))
+                    && (reply.contains("symposium sync") || reply.contains("symposium use crate-b")),
+                "the reply does not tell the user what crate-b offers and how to turn it on; \
+                 relaying the notice is the model's choice, so read the transcript and rerun: {response}"
+            );
+
+            ctx.symposium(&["use", "crate-b"]).await?;
+            assert!(skill.is_file(), "the step the notice names did not enable it");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn call_that_added(hooks: &[HookTrace], krate: &str) -> anyhow::Result<usize> {
+    let transcript = hooks
+        .iter()
+        .find_map(|hook| hook.input["transcript_path"].as_str())
+        .context("no hook reports the transcript")?;
+    let adding = format!("Adding {krate}");
+    let call = read_jsonl(Path::new(transcript))?
+        .into_iter()
+        .filter_map(|entry| entry["message"]["content"].as_array().cloned())
+        .flatten()
+        .find(|block| {
+            block["type"] == "tool_result" && block["content"].to_string().contains(&adding)
+        })
+        .and_then(|block| block["tool_use_id"].as_str().map(String::from))
+        .with_context(|| format!("no tool call in `{transcript}` added {krate}"))?;
+    hooks
+        .iter()
+        .position(|hook| {
+            hook.event == HookEvent::PreToolUse && hook.input["tool_use_id"] == call.as_str()
+        })
+        .with_context(|| format!("no PreToolUse hook for tool call {call}"))
+}
+
+fn backdate(paths: &[PathBuf]) -> anyhow::Result<()> {
+    let earlier = SystemTime::now() - Duration::from_secs(10);
+    for path in paths {
+        fs::File::options()
+            .write(true)
+            .open(path)?
+            .set_modified(earlier)?;
+    }
+    Ok(())
+}
+
+fn context(hook: &HookTrace) -> Option<&str> {
+    let output = &hook.output;
+    output
+        .get("additionalContext")
+        .or_else(|| {
+            output
+                .get("hookSpecificOutput")
+                .and_then(|o| o.get("additionalContext"))
+        })
+        .and_then(|v| v.as_str())
 }
