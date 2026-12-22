@@ -27,6 +27,11 @@ Each line is in one of five states:
 | `declined` | Recorded in `[plugins] disable` — the record of pruned plugins and declined discoveries. |
 | `revoked` | The [audits list](./audits.md) revokes this release or payload of a crate, for the reason shown. It is not loaded and not offered for consent, whatever `use` or `auto-enable` say. `disable` outranks it: a crate that is both shows as `declined`. |
 
+For a dependency plugin enabled through `use` or `auto-enable`, `status`
+checks the plugin's predicates, including `shell(...)`. For example, a plugin
+that requires `project(pypi)` appears as `dormant` in a Cargo-only workspace.
+Candidates, declined plugins and revoked plugins never run these checks.
+
 The line of a discovered dependency plugin, or of a cached crate `use`d
 without being a dependency, ends with what the
 [audits list](./audits.md) says about it, in the words the

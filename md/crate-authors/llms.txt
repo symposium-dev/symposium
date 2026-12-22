@@ -129,6 +129,7 @@ skills = false   # only if you don't want the default skills/ group
 - In SKILL.md frontmatter, `depends-on` narrows the skill to projects with certain dependencies, for example `depends-on: tokio>=1.30`. In a crate's own skills, leave it out unless you want to narrow further.
 - `predicates` (a list that must all hold) adds `depends-on(...)`, `project(<pm>)`, `shell(<cmd>)`, `path_exists(<path or program>)`, `env(<NAME>[=<value>])`, `workspace-member()`, and `not(...)`, `any(...)`, `all(...)`. Arguments are taken verbatim: `shell(command -v rg)`, not `shell("command -v rg")`.
 - `predicates = ["project(cargo)"]` activates a registry plugin in any Cargo workspace, even one with no dependencies. Use the configured package manager name. A registry plugin without an activation gate stays dormant until someone enables it by name.
+- `symposium status` checks an enabled dependency plugin's top-level predicates. If any fail, the plugin appears as `dormant` even after `symposium use`.
 - `predicates = ["not(workspace-member())"]` keeps a component for your users only: in your crate's own repository, its `Symposium.toml` and `skills/` are also active as a workspace plugin.
 
 References: https://symposium.dev/reference/depends-on.html, https://symposium.dev/reference/predicates.html

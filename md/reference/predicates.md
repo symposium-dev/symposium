@@ -69,7 +69,7 @@ Predicates are evaluated at the same point the workspace's dependency predicates
 
 | Level | Evaluated |
 |-------|-----------|
-| Plugin `predicates` | At sync (gates skills & MCP), at every hook dispatch, and at subcommand lookup and `symposium --help` |
+| Plugin `predicates` | At sync (gates skills & MCP), at every hook dispatch, at subcommand lookup, in `symposium --help` and for enabled plugins in [`symposium status`](./symposium-status.md) |
 | `[[plugins]]` edge `predicates` | Whenever the active plugin set is built: at sync, at every hook dispatch, at subcommand lookup, and at `symposium --help` |
 | Skill group `predicates` | At sync, before the group's skills are loaded (so before a `source.git` is fetched) |
 | Skill frontmatter `predicates` | At sync, after the skill loads |

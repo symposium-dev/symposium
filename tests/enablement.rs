@@ -1353,6 +1353,55 @@ async fn status_reports_a_chained_dependency_as_active_through_its_plugin() {
 }
 
 #[tokio::test]
+async fn status_checks_dependency_predicates_only_after_consent() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            let root = ctx.workspace_root.clone().unwrap();
+            let manifest = root.join("crate-a/Symposium.toml");
+            let marker = root.join("predicate-ran");
+            let status = async |ctx: &TestContext| {
+                let ws = ctx.sym.workspace(&root);
+                let entries = symposium::status_command::workspace_status(&ctx.sym, &ws).await?;
+                anyhow::Ok(entries.iter().find(|e| e.name == "crate-a").unwrap().state)
+            };
+
+            std::fs::write(
+                &manifest,
+                r#"predicates = ["shell(echo yes >> predicate-ran)", "project(pypi)"]"#,
+            )?;
+            assert_eq!(status(&ctx).await?, StatusState::Candidate);
+            ctx.sym.config.plugins.disable.push("crate-a".into());
+            assert_eq!(status(&ctx).await?, StatusState::Declined);
+            assert!(!marker.exists());
+
+            ctx.sym.config.plugins.disable.clear();
+            ctx.sym.config.plugins.auto_enable.push("crate-a".into());
+            assert_eq!(status(&ctx).await?, StatusState::Dormant);
+            // Status must reuse discovery's decision. Evaluating the same
+            // predicate again could run a command twice or change the answer.
+            assert_eq!(std::fs::read_to_string(&marker)?.trim(), "yes");
+            ctx.symposium(&["sync"]).await?;
+            let skills = root.join(".agents/skills");
+            assert!(find_installed_skills(&skills, "a-guidance").is_empty());
+
+            ctx.sym.config.plugins.auto_enable.clear();
+            ctx.symposium(&["use", "crate-a"]).await?;
+            assert_eq!(status(&ctx).await?, StatusState::Dormant);
+            std::fs::write(&manifest, r#"predicates = ["project(cargo)"]"#)?;
+            ctx.symposium(&["sync"]).await?;
+            assert_eq!(status(&ctx).await?, StatusState::Active);
+            find_installed_skill(&skills, "a-guidance");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn project_gates_agree_in_sync_and_status_without_dependencies() {
     with_fixture(
         TestMode::SimulationOnly,

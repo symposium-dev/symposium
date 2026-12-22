@@ -111,6 +111,9 @@ impl DiscoveredPlugin {
 /// Every dependency-matched offer, grouped by what the config decided.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Discovery {
+    /// Canonical package identities that passed activation while resolving
+    /// chains. Status can reuse this decision without rerunning predicates.
+    pub(crate) loaded: HashSet<PackageId>,
     /// Already enabled: named by a `use` entry, or offered by a registry.
     pub active: Vec<DiscoveredPlugin>,
     /// Enabled by `[plugins] auto-enable`.
@@ -160,9 +163,12 @@ pub async fn discover(
     .into_iter()
     .map(|(_, id)| id)
     .collect();
-    let chained = chained_dependencies(sym, ws, registry, &workspace_root).await;
+    let (loaded, chained) = active_and_chained(sym, ws, registry, &workspace_root).await;
 
-    let mut discovery = Discovery::default();
+    let mut discovery = Discovery {
+        loaded,
+        ..Default::default()
+    };
     // Untrusted instances are ecosystem transports: their `active_plugins`
     // are embedded in dependencies and run only with consent. Classify
     // each against the `[plugins]` config.
@@ -205,12 +211,12 @@ pub async fn discover(
     discovery
 }
 
-async fn chained_dependencies(
+async fn active_and_chained(
     sym: &Symposium,
     ws: &Workspace,
     registry: &PluginRegistry,
     workspace_root: &Path,
-) -> HashMap<PackageId, String> {
+) -> (HashSet<PackageId>, HashMap<PackageId, String>) {
     let pms = ws.pms();
     let woken = used_plugins(sym, pms, &registry.plugins, workspace_root).await;
     let custom =
@@ -249,7 +255,7 @@ async fn chained_dependencies(
             }
         }
     }
-    chained
+    (loaded, chained)
 }
 
 /// The packages whose plugins the user has enabled, to load at sync time.

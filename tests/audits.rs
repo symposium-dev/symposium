@@ -550,10 +550,8 @@ fn add_unreadable_registry(ctx: &mut TestContext) {
     });
 }
 
-/// Retiring a revoked crate's skills runs nothing from it: its group and
-/// skill predicates are never evaluated (a `shell` predicate would run its
-/// command), on sync and on the hook path, and its skill still comes off,
-/// with or without a full cleanup.
+/// Status, sync and hooks skip a revoked crate's plugin, group and skill
+/// predicates. Its skill still comes off, with or without a full cleanup.
 #[tokio::test]
 async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
     for break_registry in [false, true] {
@@ -562,6 +560,7 @@ async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
             let skills = skill_dirs(&ctx);
             let krate = crate_d(&ctx);
+            let plugin_ran = krate.with_file_name("plugin-predicate-ran");
             let group_ran = krate.with_file_name("group-predicate-ran");
             let skill_ran = krate.with_file_name("skill-predicate-ran");
             // TOML and `sh` both read a Windows path's `\` as an escape.
@@ -569,8 +568,10 @@ async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
             std::fs::write(
                 krate.join("Symposium.toml"),
                 format!(
-                    "[defaults]\nskills = false\n\n[[skills]]\nsource.path = \"skills\"\n\
+                    "predicates = [\"shell(touch {})\"]\n\
+                     [defaults]\nskills = false\n\n[[skills]]\nsource.path = \"skills\"\n\
                      predicates = [\"shell(touch {})\"]\n",
+                    in_shell(&plugin_ran),
                     in_shell(&group_ran)
                 ),
             )?;
@@ -589,7 +590,8 @@ async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
             assert_eq!(installed(&skills, "d-guidance").len(), 1);
             // The predicates do run while the crate is active: the markers
             // below are not vacuous.
-            assert!(group_ran.exists() && skill_ran.exists());
+            assert!(plugin_ran.exists() && group_ran.exists() && skill_ran.exists());
+            std::fs::remove_file(&plugin_ran)?;
             std::fs::remove_file(&group_ran)?;
             std::fs::remove_file(&skill_ran)?;
 
@@ -601,6 +603,7 @@ async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
             if break_registry {
                 add_unreadable_registry(&mut ctx);
             }
+            assert_eq!(status(&ctx).await.state, StatusState::Revoked);
             ctx.symposium(&["sync"]).await?;
             assert!(
                 installed(&skills, "d-guidance").is_empty(),
@@ -612,6 +615,7 @@ async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
                 symposium::hook_schema::HookAgent::Claude,
             )
             .await?;
+            assert!(!plugin_ran.exists(), "broken registry: {break_registry}");
             assert!(!group_ran.exists(), "broken registry: {break_registry}");
             assert!(!skill_ran.exists(), "broken registry: {break_registry}");
             Ok(())
