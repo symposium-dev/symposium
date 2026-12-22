@@ -15,11 +15,12 @@ use serde_json::Value;
 
 use super::*;
 use crate::client::{
-    Completion, HookEvidence, InstalledSkill, Load, Reading, SessionIntroduction, Summary,
-    ToolActivity, Usage,
+    Completion, HookEvidence, InstalledSkill, Reading, SessionIntroduction, Summary, ToolActivity,
+    Usage,
 };
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation, Local};
+use crate::observe::skill::SkillLoads;
 use crate::result::{Deadlines, IsolationMode, SymposiumBuild};
 use crate::run::client::Client;
 use crate::run::test_support::{Host, api_key, inputs};
@@ -237,8 +238,6 @@ fn exit_status(code: i32) -> ExitStatus {
 struct Stub {
     client: Client,
     model: &'static str,
-    /// Shows no loads, whatever skills it was asked about.
-    loses_loads: bool,
 }
 
 impl Stub {
@@ -246,7 +245,6 @@ impl Stub {
         Self {
             client: Client::ClaudeCode,
             model: "a-model",
-            loses_loads: false,
         }
     }
 }
@@ -275,9 +273,8 @@ impl ClientRunner for Stub {
         }
     }
 
-    fn read(&self, _: &Trial, transcript: &Path, skills: &[InstalledSkill]) -> Reading {
+    fn read(&self, _: &Trial, transcript: &Path, _skills: &[InstalledSkill]) -> Reading {
         let finished = fs::read_to_string(transcript).is_ok_and(|text| text == "finished\n");
-        let loads = if self.loses_loads { 0 } else { skills.len() };
         Reading {
             introduction: if finished {
                 SessionIntroduction::Observed
@@ -289,7 +286,7 @@ impl ClientRunner for Stub {
             } else {
                 Completion::Missing
             }),
-            loads: vec![Load::Unknown; loads],
+            skill_loads: SkillLoads::unread(),
             hooks: HookEvidence::Unsupported,
             activity: ToolActivity::unread(),
             summary: Summary::unread(Usage::Unsupported),
@@ -677,7 +674,6 @@ fn the_result_names_the_client_and_model_the_runner_launched() {
     let runner = Stub {
         client: Client::Codex,
         model: "another-model",
-        ..Stub::new()
     };
 
     let path = bench
@@ -710,28 +706,6 @@ fn a_planted_result_is_never_replaced() {
     assert!(matches!(ran, Err(TrialError::Write { .. })), "{ran:?}");
     let planted = bench.trial_root(Configuration::Baseline).join(RESULT_FILE);
     assert_eq!(fs::read_to_string(planted).unwrap(), "planted");
-}
-
-#[test]
-fn parts_that_cannot_make_one_result_are_the_runners_error() {
-    let bench = Bench::new();
-    let runner = Stub {
-        loses_loads: true,
-        ..Stub::new()
-    };
-
-    let ran = bench.run(
-        Configuration::Baseline,
-        &Scripted::new(Session::Solves),
-        &runner,
-    );
-
-    assert!(
-        matches!(ran, Err(TrialError::Result(ResultError::Loads { .. }))),
-        "{ran:?}"
-    );
-    let root = bench.trial_root(Configuration::Baseline);
-    assert!(!root.join(RESULT_FILE).exists());
 }
 
 #[test]

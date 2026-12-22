@@ -3,7 +3,7 @@
 use std::io;
 
 use super::{execution, expectations, graded, not_launched, passing, try_result_of};
-use crate::client::{Ended, Load, Usage};
+use crate::client::{Ended, Usage};
 use crate::result::{Reached, ResultError, SetupStep};
 use crate::run::Configuration;
 
@@ -43,25 +43,6 @@ fn a_symposium_trial_stopped_before_launch_needs_no_expectations() {
     };
 
     assert!(try_result_of(Configuration::Symposium, reached).is_ok());
-}
-
-#[test]
-fn loads_must_match_the_skills_looked_for() {
-    for loads in [Vec::new(), vec![Load::Loaded, Load::Unknown]] {
-        let mut execution = execution(Ended::Completed, Usage::Unknown);
-        execution.loads = loads.clone();
-        let grading = passing();
-
-        let result = try_result_of(Configuration::Baseline, graded(&execution, &grading, None));
-
-        assert_eq!(
-            result.unwrap_err(),
-            ResultError::Loads {
-                named: 1,
-                observed: loads.len(),
-            }
-        );
-    }
 }
 
 #[test]

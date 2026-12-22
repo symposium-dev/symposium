@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::{Driver, Ran, Sandbox, Stopped};
-use crate::client::{ClientRunner, Ended, Execution, Load, execute};
+use crate::client::{ClientRunner, Ended, Execution, execute};
 use crate::expect::config::{ConfigChange, Snapshot};
 use crate::expect::decide::{self, Outside, SymposiumTrial};
 use crate::expect::{SkillUse, ownership, skill_use};
@@ -164,17 +164,10 @@ impl<S: Sandbox> Driver<'_, S> {
         )
     }
 
-    /// The `used` and `not_used` verdicts, from the loads the session showed for each
-    /// skill, in the order it looked for them.
+    /// The `used` and `not_used` verdicts derived from retained load attempts.
     fn uses(&self, execution: &Execution) -> Vec<SkillUse> {
         let expected = self.inputs.task().expected_skills();
-        skill_use(expected, |skill| {
-            expected
-                .names()
-                .position(|name| name == skill)
-                .and_then(|index| execution.loads.get(index).copied())
-                .unwrap_or(Load::Unknown)
-        })
+        skill_use(expected, &execution.skill_loads)
     }
 
     fn source_of(&self, skill: &SkillName) -> Option<PathBuf> {
