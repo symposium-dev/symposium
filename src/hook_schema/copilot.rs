@@ -374,19 +374,25 @@ impl AgentHookInput for CopilotSessionStartInput {
         Ok(serde_json::from_str(payload)?)
     }
     fn to_symposium(&self) -> symposium::InputEvent {
-        symposium::InputEvent::SessionStart(symposium::SessionStartInput::new(
-            None,
-            self.cwd.clone(),
-        ))
+        let input = symposium::SessionStartInput::new(None, self.cwd.clone()).with_start(
+            super::session_start_classification(
+                self.rest.get("source").and_then(|value| value.as_str()),
+            ),
+        );
+        symposium::InputEvent::SessionStart(input)
     }
     fn from_symposium(event: &symposium::InputEvent) -> Self {
         let symposium::InputEvent::SessionStart(p) = event else {
             panic!("wrong event type")
         };
+        let mut rest = serde_json::Map::new();
+        if let Some(source) = super::native_session_start_source(p.start) {
+            rest.insert("source".into(), serde_json::Value::String(source.into()));
+        }
         Self {
             timestamp: None,
             cwd: p.cwd.clone(),
-            rest: serde_json::Map::new(),
+            rest,
         }
     }
     fn to_string(&self) -> anyhow::Result<String> {
@@ -406,6 +412,58 @@ copilot_output_impl!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_start_source_round_trips_through_the_canonical_classification() {
+        let cases = [
+            (
+                Some(serde_json::json!("startup")),
+                symposium::SessionStartClassification::Fresh,
+                Some("startup"),
+            ),
+            (
+                Some(serde_json::json!("new")),
+                symposium::SessionStartClassification::Fresh,
+                Some("startup"),
+            ),
+            (
+                Some(serde_json::json!("resume")),
+                symposium::SessionStartClassification::Resumed,
+                Some("resume"),
+            ),
+            (
+                Some(serde_json::json!("future")),
+                symposium::SessionStartClassification::Unknown,
+                None,
+            ),
+            (
+                Some(serde_json::json!(42)),
+                symposium::SessionStartClassification::Unknown,
+                None,
+            ),
+            (None, symposium::SessionStartClassification::Unknown, None),
+        ];
+
+        for (source, expected, native_source) in cases {
+            let mut value = serde_json::json!({});
+            if let Some(source) = source {
+                value["source"] = source;
+            }
+            let input: CopilotSessionStartInput = serde_json::from_value(value).unwrap();
+            let symposium::InputEvent::SessionStart(canonical) = input.to_symposium() else {
+                panic!("wrong input type")
+            };
+            assert_eq!(canonical.start, expected);
+
+            let native = CopilotSessionStartInput::from_symposium(
+                &symposium::InputEvent::SessionStart(canonical),
+            );
+            assert_eq!(
+                native.rest.get("source").and_then(|value| value.as_str()),
+                native_source
+            );
+        }
+    }
 
     #[test]
     fn pre_tool_use_parses_string_tool_args() {

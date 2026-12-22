@@ -269,6 +269,59 @@ mod tests {
     }
 
     #[test]
+    fn session_start_source_round_trips_without_guessing_continuations() {
+        let cases = [
+            (
+                "startup",
+                symposium::SessionStartClassification::Fresh,
+                Some("startup"),
+            ),
+            (
+                "resume",
+                symposium::SessionStartClassification::Resumed,
+                Some("resume"),
+            ),
+            (
+                "clear",
+                symposium::SessionStartClassification::Unknown,
+                None,
+            ),
+            (
+                "compact",
+                symposium::SessionStartClassification::Unknown,
+                None,
+            ),
+            ("fork", symposium::SessionStartClassification::Unknown, None),
+            (
+                "future",
+                symposium::SessionStartClassification::Unknown,
+                None,
+            ),
+        ];
+
+        for (source, expected, native_source) in cases {
+            let input: ClaudeSessionStartInput = serde_json::from_value(serde_json::json!({
+                "hook_event_name": "SessionStart",
+                "source": source,
+            }))
+            .unwrap();
+            let symposium::InputEvent::SessionStart(input) = input.to_symposium() else {
+                panic!("wrong input type")
+            };
+            assert_eq!(input.start, expected, "source {source}");
+
+            let native = ClaudeSessionStartInput::from_symposium(
+                &symposium::InputEvent::SessionStart(input),
+            );
+            assert_eq!(
+                native.rest.get("source").and_then(|value| value.as_str()),
+                native_source,
+                "source {source}"
+            );
+        }
+    }
+
+    #[test]
     fn plain_text_output_is_context() {
         let session = ClaudeSessionStartOutput::parse_output(b"use the guide\n").unwrap();
         let prompt = ClaudeUserPromptSubmitOutput::parse_output(b"use the guide\n").unwrap();
@@ -567,7 +620,7 @@ impl AgentHookInput for ClaudeSessionStartInput {
         Ok(serde_json::from_str(payload)?)
     }
     fn to_symposium(&self) -> symposium::InputEvent {
-        symposium::InputEvent::SessionStart(symposium::SessionStartInput::new(
+        let input = symposium::SessionStartInput::new(
             self.rest
                 .get("session_id")
                 .and_then(|v| v.as_str())
@@ -576,7 +629,11 @@ impl AgentHookInput for ClaudeSessionStartInput {
                 .get("cwd")
                 .and_then(|v| v.as_str())
                 .map(String::from),
-        ))
+        )
+        .with_start(super::session_start_classification(
+            self.rest.get("source").and_then(|value| value.as_str()),
+        ));
+        symposium::InputEvent::SessionStart(input)
     }
     fn from_symposium(event: &symposium::InputEvent) -> Self {
         let symposium::InputEvent::SessionStart(p) = event else {
@@ -588,6 +645,9 @@ impl AgentHookInput for ClaudeSessionStartInput {
         }
         if let Some(c) = &p.cwd {
             rest.insert("cwd".into(), serde_json::Value::String(c.clone()));
+        }
+        if let Some(source) = super::native_session_start_source(p.start) {
+            rest.insert("source".into(), serde_json::Value::String(source.into()));
         }
         Self {
             hook_event_name: "SessionStart".into(),

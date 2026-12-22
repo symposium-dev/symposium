@@ -59,6 +59,10 @@ You only need to override the methods you care about — unimplemented methods r
 
 `tool_name` arrives exactly as the agent sent it, and `tool_input` keeps the agent's own argument names, so check every name you want to handle (Antigravity's shell, for example, takes `CommandLine` rather than `command`); see [Matcher](../reference/hook-events.md#matcher).
 
+`SessionStartInput::start` is `Fresh`, `Resumed`, or `Unknown`. Symposium
+preserves only the fresh or resumed distinction shared across agents;
+agent-specific continuation modes and missing signals become `Unknown`.
+
 ## Step 3. Register it in your plugin manifest
 
 Publish the handler to crates.io, then reference it as a hook command in your plugin's `Symposium.toml`:
