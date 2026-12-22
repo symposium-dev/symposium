@@ -411,7 +411,7 @@ fn touch_marker(marker_path: &Path) -> Result<()> {
 
 /// Resolve custom predicate installations from the registry into entries
 /// suitable for [`PredicateContext::with_custom_predicates`].
-async fn resolve_custom_predicate_entries(
+pub(crate) async fn resolve_custom_predicate_entries(
     sym: &Symposium,
     registry: &plugins::PluginRegistry,
     update: UpdateLevel,

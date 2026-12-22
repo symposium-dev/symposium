@@ -1328,6 +1328,30 @@ async fn status_reports_candidate_then_used() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn status_reports_a_chained_dependency_as_active_through_its_plugin() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["chained-dependency0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let workspace_root = ctx.workspace_root.clone().unwrap();
+
+            let deps = ctx.sym.workspace(&workspace_root);
+            let entries = symposium::status_command::workspace_status(&ctx.sym, &deps).await?;
+            let chained = entries
+                .iter()
+                .find(|e| e.name == "crate-a")
+                .expect("crate-a listed");
+            assert_eq!(chained.state, StatusState::Active);
+            assert_eq!(chained.root, "chained by `a-recs`");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// A registry plugin nothing gates is reported dormant until `use` names it.
 #[tokio::test]
 async fn status_reports_dormant_registry_plugin() {
