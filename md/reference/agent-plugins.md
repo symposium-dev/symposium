@@ -84,7 +84,7 @@ The manifest has no way to say when a package applies, so one that comes from a 
 }
 ```
 
-The two fields take the same syntax as the `depends-on` and `predicates` of a `Symposium.toml` plugin, and the same [dormancy rule](./plugin-definition.md#top-level-fields) applies: a package whose gate names no dependency stays dormant. See [Predicates](./predicates.md). Any other key under `dev.symposium`, or a value that does not parse, rejects the package, so a typo cannot make it apply more widely than you meant.
+The two fields take the same syntax as the `depends-on` and `predicates` of a `Symposium.toml` plugin, and the same [dormancy rule](./plugin-definition.md#top-level-fields) applies: a package without an activation gate stays dormant. For general Rust guidance, `"predicates": ["project(cargo)"]` is enough. See [Predicates](./predicates.md). Any other key under `dev.symposium`, or a value that does not parse, rejects the package, so a typo cannot make it apply more widely than you meant.
 
 Other clients ignore keys they do not know, so this costs you nothing in portability. Symposium likewise ignores every other namespace under `extensions` without looking inside it.
 

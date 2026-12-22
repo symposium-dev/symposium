@@ -1352,6 +1352,49 @@ async fn status_reports_a_chained_dependency_as_active_through_its_plugin() {
     .unwrap();
 }
 
+#[tokio::test]
+async fn project_gates_agree_in_sync_and_status_without_dependencies() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            let root = ctx.workspace_root.clone().unwrap();
+            let manifest = ctx
+                .sym
+                .config_dir()
+                .join("plugins/gateless-plugin/Symposium.toml");
+            let original = std::fs::read_to_string(&manifest)?;
+            for (pm, expected) in [
+                ("cargo", StatusState::Active),
+                ("npm", StatusState::Dormant),
+            ] {
+                let gate = format!(r#"predicates = ["project({pm})"]"#);
+                std::fs::write(&manifest, format!("{gate}\n{original}"))?;
+                ctx.symposium(&["sync"]).await?;
+                let installed =
+                    find_installed_skills(&root.join(".agents/skills"), "gateless-guidance");
+                assert_eq!(
+                    !installed.is_empty(),
+                    expected == StatusState::Active,
+                    "{pm}"
+                );
+
+                let ws = ctx.sym.workspace(&root);
+                let entries = symposium::status_command::workspace_status(&ctx.sym, &ws).await?;
+                let plugin = entries
+                    .iter()
+                    .find(|e| e.name == "gateless-plugin")
+                    .unwrap();
+                assert_eq!(plugin.state, expected);
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// A registry plugin nothing gates is reported dormant until `use` names it.
 #[tokio::test]
 async fn status_reports_dormant_registry_plugin() {

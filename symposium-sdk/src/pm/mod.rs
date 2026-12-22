@@ -29,6 +29,14 @@ pub mod server;
 /// The `pm` component of cargo package ids.
 pub const CARGO_PM: &str = "cargo";
 
+/// Names accepted in `[[package-manager]]` entries and `project(...)` predicates.
+pub fn is_valid_pm_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 /// Version placeholder for "no requirement": the package manager resolves it
 /// (for cargo: a workspace pin, or the newest published version).
 pub const ANY_VERSION: &str = "*";

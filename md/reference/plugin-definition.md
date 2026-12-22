@@ -38,7 +38,7 @@ source.path = "skills"
 | `version` | string | no | Plugin version, shown by [`search`](./symposium-search.md) and [`status`](./symposium-status.md). Free-form. When it is a semantic version, such as `1.2.0`, it is also the [version the plugin is installed under](./symposium-sync.md#plugins-enabled-for-every-workspace). |
 | `description` | string | no | Short description, shown by [`search`](./symposium-search.md). |
 | `depends-on` | string or array | no | Which crates this plugin applies to. Use `["*"]` for all crates. See [Plugin-level filtering](#plugin-level-filtering). |
-| `predicates` | array of strings | no | Predicates (`depends-on`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`) that must all hold for the plugin to apply. See [Predicates](./predicates.md). |
+| `predicates` | array of strings | no | Conditions that must all hold for the plugin to apply. See [Predicates](./predicates.md). |
 | `installations` | array of tables | no | Named installation declarations (`[[installations]]`). Hooks, subcommands, and custom predicates reference these by name. See [Installations](#installations). |
 | `skills` | array of tables | no | Skill groups (`[[skills]]`). See [`[[skills]]` groups](#skills-groups). |
 | `hooks` | array of tables | no | Hooks (`[[hooks]]`). See [`[[hooks]]`](#hooks). |
@@ -50,15 +50,15 @@ source.path = "skills"
 
 A registry plugin gets no default skill group: its skills load only through the `[[skills]]` groups it declares, so a registry plugin that ships a `skills/` directory needs `[[skills]] source.path = "skills"`. Crate and workspace plugins get the default `skills/` group unless `[defaults] skills = false` (workspace plugins also get a `.agents/skills` group by default, see [Workspace skills](../workspace-skills.md)).
 
-**Note**: A registry plugin that references no dependency anywhere is **dormant**: it loads, but it never activates until the user enables it by name in the [`[plugins] use`](./configuration.md#plugins) config (for example with [`symposium use`](./symposium-use.md)). Use `depends-on = ["*"]` for a plugin that should always be active. These count as referencing a dependency:
+A registry plugin without an activation gate loads **dormant** until the user enables it by name with [`symposium use`](./symposium-use.md). The following count as gates.
 
-- a `depends-on` field, or a `depends-on(...)` [predicate](./predicates.md) in a `predicates` list, on the plugin itself, a `[[skills]]` group, an `[[mcp_servers]]` entry, or a `[[plugins]]` edge;
-- a `depends-on(...)` predicate in a `[[hooks]]` entry's `predicates`;
-- a [custom predicate](#predicate) used directly in the plugin-level `predicates`.
+- A `depends-on` field on the plugin, a `[[skills]]` group, an `[[mcp_servers]]` entry or a `[[plugins]]` edge.
+- A `depends-on(...)` or `project(...)` [predicate](./predicates.md) in any of those places or on a `[[hooks]]` entry.
+- A [custom predicate](#predicate) used directly in the plugin-level `predicates`.
 
-A `depends-on(...)` predicate counts wherever it sits in the list, including `depends-on(*)` and one nested inside `not`, `any`, or `all`.
+Dependency and project predicates count inside `not`, `any` and `all`. Use `depends-on = ["*"]` for a plugin that should always be active.
 
-These do not count: the crate named by a `[[plugins]]` edge's `source.cargo`, a `[subcommand.<name>]`'s `depends-on` or `predicates`, and the frontmatter of a `SKILL.md` inside a `[[skills]]` group. Crate and workspace plugins never go dormant: what loaded the crate (a chained reference or the user's enablement), or membership in the active workspace, is their gate.
+A chained package name, a subcommand's predicates and the frontmatter of a skill inside a group cannot activate the enclosing plugin. Crate and workspace plugins already have a gate through the package reference or workspace membership.
 
 ## Plugin-level filtering
 
@@ -80,7 +80,7 @@ Each `[[skills]]` entry declares a group of skills.
 | Field | Type | Description |
 |-------|------|-------------|
 | `depends-on` | string or array | Which crates this group advises on. Accepts a single string (`"serde"`) or array (`["serde", "tokio>=1.0"]`). See [Dependency predicates](./depends-on.md) for syntax. |
-| `predicates` | array of strings | Predicates (`depends-on`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`) that must all hold for the group to install. See [Predicates](./predicates.md). |
+| `predicates` | array of strings | Conditions that must all hold for the group to install. See [Predicates](./predicates.md). |
 | `source.path` | string | Local directory containing skill subdirectories. Resolved relative to the manifest file. |
 | `source.git` | string | GitHub URL pointing to a directory in a repository (e.g., `https://github.com/org/repo/tree/main/skills`). Symposium downloads the tarball, extracts the subdirectory, and caches it. |
 
@@ -259,7 +259,7 @@ For one event, Symposium selects one format per plugin and runs every matching h
 | `requirements` | array (optional) | Installations to acquire before running. Same shape as `command` (string name or inline declaration). |
 | `agent` | string (optional) | Restrict the hook to a specific agent (`antigravity`, `claude`, `copilot`, `kiro`, ...). It does not change the input; `format` still decides that (canonical JSON by default). |
 | `format` | string | Wire format the handler expects on stdin. `symposium` (default): symposium converts the agent's event to its canonical format before delivering. Any agent name (`antigravity`, `claude`, `codex`, `copilot`, `kiro`): the hook fires only when Symposium runs for that agent, and receives that agent's native input unchanged; on every other agent it does not fire, and nothing is converted. Pair it with a `format = "symposium"` hook to cover the other agents (see [Agent-specific hooks](#agent-specific-hooks)). Symposium always intermediates: it never registers plugin hooks directly into agent configs. See [Hooks](../crate-authors/authoring-a-plugin.md#hooks). |
-| `predicates` | array (optional) | Predicates (`depends-on`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`) that must all hold for the hook to dispatch. Evaluated per-dispatch. A hook has no `depends-on` field: gate it on a dependency with `predicates = ["depends-on(serde)"]`. See [Predicates](./predicates.md). |
+| `predicates` | array (optional) | Conditions that must all hold for the hook to dispatch. Evaluated per-dispatch. A hook has no `depends-on` field: gate it on a dependency with `predicates = ["depends-on(serde)"]`. See [Predicates](./predicates.md). |
 
 ### Examples
 
@@ -465,7 +465,7 @@ Each `[[predicate]]` entry defines a custom predicate function that can be used 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `name` | string | The predicate name. Must be a valid identifier (`[a-zA-Z][a-zA-Z0-9_]*`) and must not collide with builtins (`depends-on`, `crate`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`). |
+| `name` | string | The predicate name. Must be a valid identifier (`[a-zA-Z][a-zA-Z0-9_]*`) and must not collide with builtins (`depends-on`, `project`, `crate`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`). |
 | `command` | string or table | The installation to run. Same shape as hook `command` (a string naming a `[[installations]]` entry or an inline table). |
 | `args` | array of strings | Optional. Static arguments passed to the command before the dynamic argument. |
 
@@ -557,7 +557,7 @@ env = [{ name = "RUST_LOG", value = "info" }]
 | `args` | array of strings | yes | Arguments passed to the binary. Use `[]` when there are none. |
 | `env` | array of tables | yes | Environment variables to set when launching the server, each `{ name = "...", value = "..." }`. Use `[]` when there are none. |
 | `depends-on` | string or array | no | Which crates this server applies to. ANDed with the plugin's gate. |
-| `predicates` | array of strings | no | Predicates (`depends-on`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`) that must all hold for the server to register. See [Predicates](./predicates.md). |
+| `predicates` | array of strings | no | Conditions that must all hold for the server to register. See [Predicates](./predicates.md). |
 
 Stdio entries do not need a `type` field.
 

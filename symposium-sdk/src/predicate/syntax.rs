@@ -18,6 +18,7 @@
 //! - The `predicates` field uses **function-call** syntax:
 //!   - `depends-on(<atom>)` — a workspace dependency is present (and its version
 //!     satisfies the optional requirement); `depends-on(*)` matches any workspace.
+//!   - `project(<pm>)` — the named package manager found this workspace.
 //!   - `shell(<command>)` — `sh -c <command>` exits 0.
 //!   - `path_exists(<arg>)` — `<arg>` exists on disk, falling back to a `$PATH`
 //!     lookup for bare names.
@@ -42,6 +43,7 @@ pub const BUILTIN_PREDICATE_NAMES: &[&str] = &[
     "path_exists",
     "env",
     "workspace-member",
+    "project",
     "not",
     "any",
     "all",
@@ -65,6 +67,8 @@ pub enum Predicate {
     /// Selects content by audience: gate a component on it to activate only
     /// for people developing the defining package, not for dependents.
     WorkspaceMember,
+    /// `project(pm)` — the PM reports a project, even with no dependencies.
+    Project(String),
     /// `not(<p>)` — passes when the inner predicate does not.
     Not(Box<Predicate>),
     /// `any(<p>, …)` — passes when at least one inner predicate does.
@@ -76,41 +80,31 @@ pub enum Predicate {
 }
 
 impl Predicate {
-    /// Returns true if this predicate references the given dependency name
-    /// anywhere (including inside combinators and negations).
+    /// Search inside combinators, including negation, regardless of whether
+    /// the expression currently holds.
+    fn any_leaf(&self, matches: impl Fn(&Self) -> bool + Copy) -> bool {
+        match self {
+            Self::Not(inner) => inner.any_leaf(matches),
+            Self::Any(children) | Self::All(children) => {
+                children.iter().any(|p| p.any_leaf(matches))
+            }
+            leaf => matches(leaf),
+        }
+    }
+
+    /// True if this predicate references the given dependency anywhere.
     pub fn references_dep(&self, name: &str) -> bool {
-        match self {
-            Predicate::DependsOn(n, _) => n == name,
-            Predicate::Not(p) => p.references_dep(name),
-            Predicate::Any(v) | Predicate::All(v) => v.iter().any(|p| p.references_dep(name)),
-            Predicate::Custom { .. } => false,
-            _ => false,
-        }
+        self.any_leaf(|p| matches!(p, Self::DependsOn(n, _) if n == name))
     }
 
-    /// True if this predicate mentions any dependency (concrete or
-    /// `depends-on(*)`).
+    /// Includes `depends-on(*)`, which requires no dependency resolution.
     pub fn mentions_dep(&self) -> bool {
-        match self {
-            Predicate::DependsOn(..) | Predicate::DependsOnWildcard => true,
-            Predicate::Not(p) => p.mentions_dep(),
-            Predicate::Any(v) | Predicate::All(v) => v.iter().any(Predicate::mentions_dep),
-            Predicate::Custom { .. } => false,
-            _ => false,
-        }
+        self.any_leaf(|p| matches!(p, Self::DependsOn(..) | Self::DependsOnWildcard))
     }
 
-    /// True if this predicate names a *concrete* dependency
-    /// (`depends-on(serde)`), as opposed to only `depends-on(*)`.
-    /// Non-allocating — used on the hook hot path.
+    /// Only concrete dependencies need the hook to resolve the dependency graph.
     pub fn has_concrete_dep(&self) -> bool {
-        match self {
-            Predicate::DependsOn(..) => true,
-            Predicate::Not(p) => p.has_concrete_dep(),
-            Predicate::Any(v) | Predicate::All(v) => v.iter().any(Predicate::has_concrete_dep),
-            Predicate::Custom { .. } => false,
-            _ => false,
-        }
+        self.any_leaf(|p| matches!(p, Self::DependsOn(..)))
     }
 
     /// Collect every dependency name referenced anywhere in this predicate.
@@ -191,6 +185,15 @@ impl PredicateSet {
     /// anywhere.
     pub fn mentions_dep(&self) -> bool {
         self.predicates.iter().any(Predicate::mentions_dep)
+    }
+
+    /// A project counts as an activation gate even without dependencies.
+    pub fn has_workspace_gate(&self) -> bool {
+        self.mentions_dep()
+            || self
+                .predicates
+                .iter()
+                .any(|p| p.any_leaf(|leaf| matches!(leaf, Predicate::Project(_))))
     }
 
     /// True if any predicate references the given dependency name.
@@ -329,6 +332,12 @@ pub fn parse_predicate(input: &str) -> Result<Predicate> {
     match name {
         "depends-on" => parse_dep_atom(arg),
         "crate" => bail!("`crate({arg})` is no longer supported; use `depends-on({arg})` instead"),
+        "project" => {
+            if !crate::pm::is_valid_pm_name(arg) {
+                bail!("`project(...)` requires a package-manager identifier");
+            }
+            Ok(Predicate::Project(arg.to_string()))
+        }
         "shell" => Ok(Predicate::Shell(arg.to_string())),
         "path_exists" => Ok(Predicate::PathExists(arg.to_string())),
         "env" => parse_env(arg),
@@ -567,6 +576,7 @@ impl std::fmt::Display for Predicate {
             Predicate::Env(name, None) => write!(f, "env({name})"),
             Predicate::Env(name, Some(value)) => write!(f, "env({name}={value})"),
             Predicate::WorkspaceMember => write!(f, "workspace-member()"),
+            Predicate::Project(pm) => write!(f, "project({pm})"),
             Predicate::Not(inner) => write!(f, "not({inner})"),
             Predicate::Any(preds) => write!(f, "any({})", join(preds)),
             Predicate::All(preds) => write!(f, "all({})", join(preds)),
@@ -586,6 +596,19 @@ fn join(preds: &[Predicate]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_predicate_is_an_activation_gate() {
+        let p = parse_predicate("project(pypi)").unwrap();
+        assert_eq!(p.to_string(), "project(pypi)");
+        let set = PredicateSet::parse("any(env(CI), not(project(my-pm)))").unwrap();
+        assert!(set.has_workspace_gate());
+        assert!(!set.mentions_dep());
+        assert!(!set.has_concrete_dep());
+        assert!(parse_predicate("project()").is_err());
+        assert!(parse_predicate("project(a:b)").is_err());
+        assert!(validate_custom_predicate_name("project").is_err());
+    }
 
     #[test]
     fn predicate_round_trips_through_its_display_form() {

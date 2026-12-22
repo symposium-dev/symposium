@@ -391,16 +391,9 @@ pub struct PluginManifest {
     /// too. Expanded during skill resolution by `skills::expand_chained_plugins`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chained: Vec<ChainedPlugin>,
-    /// A registry plugin whose manifest references no dependency anywhere
-    /// has nothing to infer a gate from, so it is *dormant*: installed and
-    /// known, but never active until the user enables it by name (a
-    /// `[plugins] use` entry). `depends-on = ["*"]` is the explicit
-    /// always-active spelling.
-    ///
-    /// Never set for the positional origins, whose gate is implied by where
-    /// they were found: a recommendations entry implies `depends-on(<entry>)`,
-    /// a crate plugin is reached through a reference to its own crate, and a
-    /// workspace plugin is gated by workspace membership.
+    /// A registry plugin without an activation gate stays dormant until
+    /// a `[plugins] use` entry names it. Workspace membership and package
+    /// references already gate plugins loaded from those sources.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub requires_use: bool,
 }
@@ -428,10 +421,8 @@ impl PluginManifest {
         self.installations.iter().find(|i| i.name == name)
     }
 
-    /// True if gating this plugin's hooks (plugin-level plus hook-level
-    /// predicates) needs the workspace crate graph — i.e. some predicate names a
-    /// concrete crate, not just `depends-on(*)`. Lets hook dispatch skip the cargo
-    /// query when no crate is actually referenced.
+    /// Only a concrete dependency predicate needs the dependency graph.
+    /// `project(pm)` uses the workspace root discovery result directly.
     pub fn hooks_need_dep_resolution(&self) -> bool {
         self.predicates.has_concrete_dep()
             || self.hooks.iter().any(|h| h.predicates.has_concrete_dep())
@@ -810,8 +801,8 @@ struct SourceDirContents {
 }
 
 /// Where a plugin manifest came from, for validation rules that differ by
-/// origin: a registry manifest must carry its own `name`, and one that
-/// references no dependency is stamped dormant
+/// origin: a registry manifest must carry its own `name`, and one
+/// without an activation gate is stamped dormant
 /// ([`PluginManifest::requires_use`]); a workspace-member manifest is already gated
 /// by workspace membership, and a crate-embedded manifest is already gated by
 /// the chained reference that reached it, so both are relaxed (the name
@@ -1326,7 +1317,9 @@ pub(crate) async fn plugins_for_dispatch<'a>(
     };
     let deps = if needs_deps { ws.dep_ids().await } else { &[] };
     let root = workspace.map(|info| info.root.as_path());
-    let mut ctx = PredicateContext::new(deps).with_cwd(ws.start());
+    let mut ctx = PredicateContext::new(deps)
+        .with_workspace(workspace)
+        .with_cwd(ws.start());
     if let Some(root) = root {
         let used = crate::discovery::used_plugins(sym, ws.pms(), &registry.plugins, root).await;
         ctx = ctx.with_used(&used);
@@ -1839,7 +1832,7 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
         if let Some(parsed) = &plugin {
             if parsed.manifest.requires_use {
                 warnings.push(format!(
-                    "plugin `{name}` references no dependency; it stays dormant until enabled \
+                    "plugin `{name}` has no activation gate and stays dormant until enabled \
                      with `symposium use {name}`",
                     name = parsed.manifest.name,
                 ));
@@ -2178,24 +2171,21 @@ fn validate_manifest(
         .map(validate_chained_plugin)
         .collect::<Result<Vec<_>>>()?;
 
-    // A registry plugin that references no dependency anywhere — at the
-    // plugin, skill-group, hook, MCP-server, or chain-edge level, via
-    // `depends-on`, a `depends-on(...)` predicate, or a custom predicate —
-    // has no gate to infer, so it loads dormant: known, but inactive until
-    // a `[plugins] use` entry names it. The positional origins are exempt
-    // because their gate comes from where they were found (workspace
-    // membership, or the reference that reached a crate).
+    // Registry plugins need a gate. A subcommand can narrow when it
+    // runs but cannot activate the enclosing plugin by itself.
     let requires_use = matches!(origin, ManifestOrigin::Registry) && {
         let has_custom_predicate = predicates
             .predicates
             .iter()
             .any(|p| matches!(p, crate::predicate::Predicate::Custom { .. }));
         !(has_custom_predicate
-            || predicates.mentions_dep()
-            || skills.iter().any(|g| g.predicates.mentions_dep())
-            || hooks.iter().any(|h| h.predicates.mentions_dep())
-            || mcp_servers.iter().any(|m| m.predicates.mentions_dep())
-            || chained.iter().any(|c| c.predicates.mentions_dep()))
+            || predicates.has_workspace_gate()
+            || skills.iter().any(|g| g.predicates.has_workspace_gate())
+            || hooks.iter().any(|h| h.predicates.has_workspace_gate())
+            || mcp_servers
+                .iter()
+                .any(|m| m.predicates.has_workspace_gate())
+            || chained.iter().any(|c| c.predicates.has_workspace_gate()))
     };
 
     Ok(PluginManifest {
@@ -3636,6 +3626,13 @@ mod tests {
         };
 
         assert!(dormant_if(r#"name = "p""#));
+        assert!(!dormant_if(indoc! {r#"
+            name = "p"
+
+            [[skills]]
+            predicates = ["all(project(cargo), project(pypi))"]
+            source.path = "skills"
+        "#}));
         assert!(!dormant_if(indoc! {r#"
             name = "p"
             depends-on = ["*"]

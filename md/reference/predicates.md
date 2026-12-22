@@ -1,6 +1,6 @@
 # Predicates
 
-A **predicate** decides whether a plugin, skill group, skill, hook, MCP server, `[[plugins]]` edge, or subcommand is active, evaluated against the workspace's dependency graph and the live environment. There is one predicate model, written two ways:
+A **predicate** decides whether a plugin, skill group, skill, hook, MCP server, `[[plugins]]` edge, or subcommand is active, evaluated against the workspace, its dependencies and the live environment. There is one predicate model, written two ways:
 
 - The **`depends-on`** field uses dependency-atom syntax (see [dependency predicates](./depends-on.md)) and is **sugar**: `depends-on = ["serde", "tokio"]` lowers to a single `any(depends-on(serde), depends-on(tokio))` predicate.
 - The **`predicates`** field uses the function-call syntax below.
@@ -18,6 +18,7 @@ The available predicate functions are:
 | Predicate | Holds when |
 |-----------|------------|
 | `depends-on(<name>)` / `depends-on(<name><req>)` | A workspace dependency named `<name>` is present (and its version satisfies `<req>`, e.g. `depends-on(serde>=1.0)`). |
+| `project(<pm>)` | The named package manager found the workspace, even if it has no dependencies. |
 | `depends-on(*)` | Any workspace matches (even one with zero dependencies). The lowered form of `*`. |
 | `shell(<command>)` | `<command>` run via `sh -c` exits `0`. Any other exit (including spawn failure) fails. |
 | `path_exists(<arg>)` | `<arg>` resolves to an existing path. An argument with a path separator is checked on the filesystem (cwd-relative or absolute). A bare name with no separator is checked against the cwd and then searched on `$PATH`, so it matches either a local entry (`path_exists(.git)`) or an installed binary (`path_exists(rg)`). |
@@ -32,11 +33,25 @@ The cwd that `shell(...)` runs in and a relative `path_exists(...)` resolves aga
 
 Predicates compose with **AND** semantics within a list: every entry must hold. `any(...)` gives OR within a single entry, `all(...)` gives an explicit AND group, and `not(...)` gives negation — together they form full boolean logic. They also compose with **AND** across levels (plugin ∧ group ∧ skill).
 
-The argument of a leaf predicate (`depends-on`, `shell`, `path_exists`, `env`) is taken **verbatim** between the parentheses — it is *not* quoted. `shell(command -v rg)` runs `command -v rg`; do not wrap the argument in quotes (they would become part of the command). An inner `)` is fine as long as parentheses balance, so `shell(echo $(date))` works. The combinators `not`, `any`, and `all` take nested predicates as their arguments and may be nested arbitrarily, e.g. `not(any(env(CI), path_exists(.skip)))`.
+The argument of a leaf predicate (`depends-on`, `project`, `shell`, `path_exists`, `env`) is taken **verbatim** between the parentheses — it is *not* quoted. `shell(command -v rg)` runs `command -v rg`; do not wrap the argument in quotes (they would become part of the command). An inner `)` is fine as long as parentheses balance, so `shell(echo $(date))` works. The combinators `not`, `any`, and `all` take nested predicates as their arguments and may be nested arbitrarily, e.g. `not(any(env(CI), path_exists(.skip)))`.
 
 A plugin can also define its own predicate functions with [`[[predicate]]`](./plugin-definition.md#predicate) and use them in any `predicates` list.
 
 `crate(...)` is rejected; use `depends-on(...)`.
+
+## Matching a project
+
+Use `predicates = ["project(cargo)"]` for general Rust guidance. This also
+matches a new crate with an empty `[dependencies]` table. Use the configured
+package manager name. A manager that finds no project does not match.
+
+Several managers can find the same workspace root. For example, with a
+Python manager configured as `pypi`, guidance specific to mixed projects
+can require both managers to find that root.
+
+```toml
+predicates = ["project(cargo)", "project(pypi)"]
+```
 
 ## Loading a crate's skills
 

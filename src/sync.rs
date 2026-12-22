@@ -491,14 +491,14 @@ pub(crate) async fn sync_disabling(
 ) -> Result<Synced> {
     ensure_config_readable(sym)?;
     let out = &Output::quiet();
-    let loaded = ws.require_info().await?.clone();
+    let loaded = ws.require_info().await?;
     let project_root = loaded.root.clone();
-    let dep_ids = ws.dep_ids().await.to_vec();
+    let dep_ids = ws.dep_ids().await;
     let debounce = Duration::from_secs(sym.config.sync_debounce_secs);
     tracing::debug!(root = %project_root.display(), "resolved workspace root");
 
     // Load plugin registry (registry sources + workspace plugins)
-    let registry = plugins::load_registry_with_workspace(sym, Some(&loaded)).await;
+    let registry = plugins::load_registry_with_workspace(sym, Some(loaded)).await;
 
     for warning in &registry.warnings {
         tracing::info!(
@@ -526,8 +526,9 @@ pub(crate) async fn sync_disabling(
     let predicate_cache_path =
         crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), &project_root);
     let mut ctx =
-        crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
+        crate::predicate::PredicateContext::with_custom_predicates(dep_ids, custom_entries)
             .with_used(&used)
+            .with_workspace(Some(loaded))
             .with_cwd(ws.start())
             .with_disk_cache(&predicate_cache_path);
 
@@ -969,13 +970,13 @@ pub(crate) async fn sync_user_plugins(
 ) -> Result<()> {
     ensure_config_readable(sym)?;
     let here = ws.start().context("no directory to resolve from")?;
-    let dep_ids = ws.dep_ids().await.to_vec();
+    let dep_ids = ws.dep_ids().await;
     let registry = plugins::load_registry(sym).await;
     let pms = ws.pms();
     let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, here).await;
     let custom_entries = resolve_custom_predicate_entries(sym, &registry, update).await;
     let mut ctx =
-        crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
+        crate::predicate::PredicateContext::with_custom_predicates(dep_ids, custom_entries)
             .with_used(&used)
             .with_cwd(Some(here));
     let plugins::ActivePlugins { active, revoked } = plugins::resolve_active_plugins(

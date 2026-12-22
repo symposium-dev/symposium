@@ -218,6 +218,7 @@ async fn chained_dependencies(
     let cache =
         crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), workspace_root);
     let mut ctx = PredicateContext::with_custom_predicates(ws.dep_ids().await, custom)
+        .with_workspace(ws.info().await)
         .with_used(&woken)
         .with_cwd(ws.start())
         .with_disk_cache(&cache);
@@ -941,6 +942,31 @@ mod tests {
             let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
             assert_eq!(names, vec!["widget-lib"], "{unchained}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_project_gate_only_suppresses_consent_for_an_active_chain() {
+        let entry = indoc! {r#"
+            name = "widget-recs"
+            predicates = ["project(cargo)"]
+
+            [[plugins]]
+            source.cargo = "widget-lib"
+        "#};
+        let found = discover_with_registry_entry("", entry, None).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(
+            chained(&found),
+            vec![("widget-lib", &Enablement::Chained("widget-recs".into()))]
+        );
+
+        let found = discover_with_registry_entry(
+            "",
+            &entry.replace("project(cargo)", "project(pypi)"),
+            None,
+        )
+        .await;
+        assert_eq!(found.candidates[0].name(), "widget-lib");
     }
 
     #[tokio::test]

@@ -93,18 +93,20 @@ pub async fn workspace_status(
     sym: &Symposium,
     workspace: &Arc<Workspace>,
 ) -> Result<Vec<StatusEntry>> {
-    let ws = workspace.require_info().await?.clone();
+    let ws = workspace.require_info().await?;
 
     let mut entries = Vec::new();
 
     // Manifest plugins: workspace members and registry offerings. Both are
     // trust roots, so the only questions are the `use` gate for dormant
     // plugins and whether the predicates hold.
-    let registry = crate::plugins::load_registry_with_workspace(sym, Some(&ws)).await;
-    let dep_ids = workspace.dep_ids().await.to_vec();
+    let registry = crate::plugins::load_registry_with_workspace(sym, Some(ws)).await;
+    let dep_ids = workspace.dep_ids().await;
     let pms = workspace.pms();
     let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await;
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
+    let mut ctx = crate::predicate::PredicateContext::new(dep_ids)
+        .with_workspace(Some(ws))
+        .with_used(&used);
     for parsed in &registry.plugins {
         let root = if parsed.workspace_member {
             "workspace member".to_string()
@@ -167,7 +169,7 @@ pub async fn workspace_status(
         }
     }
     let mut dependency_ids = std::collections::HashSet::new();
-    for id in &dep_ids {
+    for id in dep_ids {
         if let Ok(id) = pms.identity(id).await {
             dependency_ids.insert(id);
         }
@@ -176,7 +178,7 @@ pub async fn workspace_status(
         sym,
         pms,
         &registry.plugins,
-        &dep_ids,
+        dep_ids,
         &ws.root,
         UpdateLevel::None,
     )

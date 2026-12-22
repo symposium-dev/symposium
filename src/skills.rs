@@ -133,13 +133,14 @@ pub async fn skills_applicable_to(
     >,
     update: UpdateLevel,
 ) -> Vec<SkillWithGroupContext> {
-    let for_crates = ws.dep_ids().await.to_vec();
+    let for_crates = ws.dep_ids().await;
     let pms = ws.pms();
     let used = match workspace_root {
         Some(root) => crate::discovery::used_plugins(sym, pms, &registry.plugins, root).await,
         None => Vec::new(),
     };
-    let mut ctx = PredicateContext::with_custom_predicates(&for_crates, custom_predicate_entries)
+    let mut ctx = PredicateContext::with_custom_predicates(for_crates, custom_predicate_entries)
+        .with_workspace(ws.info().await)
         .with_used(&used);
 
     let active =

@@ -68,7 +68,7 @@ pub enum RegistrySource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginKind {
     /// A curated registry entry. It must name itself, `[defaults]` is
-    /// rejected, and one that references no dependency anywhere loads
+    /// rejected, and one without an activation gate loads
     /// [dormant](crate::plugins::PluginManifest::requires_use): there is nothing to
     /// infer a gate from, and "always on" would fire it in every workspace.
     Registry,
