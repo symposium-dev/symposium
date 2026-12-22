@@ -15,6 +15,7 @@ pub mod plugin_import;
 pub mod plugins;
 pub mod pm;
 pub mod report;
+pub(crate) mod repository;
 pub mod search_command;
 pub mod self_update;
 pub mod state;
