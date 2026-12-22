@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/symposium-dev/symposium/compare/symposium-pm-cargo-v0.1.1...symposium-pm-cargo-v0.1.2) - 2026-12-22
+
+### Fixed
+
+- *(pm-cargo)* do not cache dependencies resolved before a Cargo.lock edit
+- *(cargo)* refresh cached dependencies when a manifest changes
+
 ## [0.1.1](https://github.com/symposium-dev/symposium/compare/symposium-pm-cargo-v0.1.0...symposium-pm-cargo-v0.1.1) - 2026-11-18
 
 ### Added
