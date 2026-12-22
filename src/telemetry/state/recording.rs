@@ -5,10 +5,13 @@ use std::{error::Error, fmt};
 use super::{
     MaintenanceDue, TelemetryStateV1,
     aggregate::recording::{AggregateRecordingError, HookInvocationMetricObservation},
-    lifecycle::{RecordingObservation, RecordingObservationBindingError},
+    lifecycle::{
+        RecordingObservation, RecordingObservationError, SessionObservation,
+        SessionObservationError,
+    },
 };
 use crate::telemetry::{
-    schema::DroppedOperation,
+    schema::{DroppedOperation, UtcDay, UtcSecond},
     storage::{
         RecordingPersistenceAccess,
         events::EventBatch,
@@ -65,6 +68,30 @@ impl fmt::Display for MetricNotRequestedReason {
 pub(in crate::telemetry) enum ChangePublication {
     Present,
     None(MetricNotRequestedReason),
+}
+
+/// One accepted recording transition sealed with the state it changed.
+///
+/// Construction also schedules opportunistic maintenance. Callers can inspect
+/// the accepted day and choose which state-owned staging operation to run, but
+/// cannot separate the observation, maintenance token, and private state.
+#[must_use = "an observed recording must be staged or deliberately dropped"]
+pub(in crate::telemetry) struct ObservedRecording {
+    state: TelemetryStateV1,
+    observation: RecordingObservation,
+    maintenance_due: Option<MaintenanceDue>,
+}
+
+/// One accepted session transition sealed with the state it changed.
+///
+/// Session staging extends the recording identity context with the selected
+/// return cohort. Keeping both selections with the state prevents a caller
+/// from binding the session against a different private-state value.
+#[must_use = "an observed session must be staged or deliberately dropped"]
+pub(in crate::telemetry) struct ObservedSession {
+    state: TelemetryStateV1,
+    observation: SessionObservation,
+    maintenance_due: Option<MaintenanceDue>,
 }
 
 /// Complete private and public changes selected for one recording operation.
@@ -130,8 +157,14 @@ impl RecordingChange {
     }
 }
 
-impl TelemetryStateV1 {
-    /// Stage one accepted hook invocation against this private state.
+impl ObservedRecording {
+    /// Return the UTC day accepted by the lifecycle transition.
+    #[must_use]
+    pub(in crate::telemetry) fn day(&self) -> UtcDay {
+        self.observation.day()
+    }
+
+    /// Stage one hook invocation against the state changed by this transition.
     ///
     /// A loaded snapshot is updated from a bound recording context. An unsafe
     /// snapshot produces no public rows and therefore needs no binding; the
@@ -141,19 +174,22 @@ impl TelemetryStateV1 {
     ///
     /// # Errors
     ///
-    /// Returns the binding or invocation-wide aggregate failure.
+    /// Returns an invocation-wide aggregate failure.
     pub(in crate::telemetry) fn stage_hook_invocation(
-        mut self,
-        observation: RecordingObservation,
+        self,
         snapshot: Result<MetricSnapshot, MetricSnapshotUnavailable>,
         invocation: HookInvocationMetricObservation<'_>,
     ) -> Result<RecordingChange, StageRecordingError> {
-        let maintenance_due = self.schedule_maintenance(&observation);
+        let Self {
+            mut state,
+            observation,
+            maintenance_due,
+        } = self;
         let snapshot = match snapshot {
             Ok(snapshot) => snapshot,
             Err(reason) => {
                 return Ok(RecordingChange {
-                    state: self,
+                    state,
                     metric: MetricRecording::NotRequested(
                         MetricNotRequestedReason::SnapshotUnavailable(reason),
                     ),
@@ -164,21 +200,72 @@ impl TelemetryStateV1 {
         };
 
         let aggregates = {
-            let recording = self.identity.bind_recording_observation(observation);
-            debug_assert!(
-                recording.is_ok(),
-                "BUG: nothing between observation and binding may change recording identity"
-            );
-            let recording = recording.map_err(StageRecordingError::Bind)?;
-            self.aggregates
+            let recording = state
+                .identity
+                .bind_recording_observation(observation)
+                .expect("BUG: an observed recording owns the state that accepted it");
+            state
+                .aggregates
                 .stage_hook_invocation(&recording, snapshot, invocation)
                 .map_err(StageRecordingError::Aggregate)?
         };
 
         Ok(RecordingChange {
-            state: self,
+            state,
             metric: MetricRecording::Staged(aggregates.into_snapshot()),
             event: None,
+            maintenance_due,
+        })
+    }
+}
+
+impl ObservedSession {
+    /// Return the UTC day accepted by the lifecycle transition.
+    #[must_use]
+    pub(in crate::telemetry) fn day(&self) -> UtcDay {
+        self.observation.recording().day()
+    }
+}
+
+impl TelemetryStateV1 {
+    /// Observe one recording operation and seal its state-owned receipts.
+    ///
+    /// The consuming boundary prevents callers from retaining a second copy of
+    /// state after the identifier transition and maintenance scheduling have
+    /// run.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the completion timestamp cannot be accepted by the
+    /// monotonic recording lifecycle. No sealed transition is produced.
+    pub(in crate::telemetry) fn into_observed_recording(
+        mut self,
+        completed_at: UtcSecond,
+    ) -> Result<ObservedRecording, RecordingObservationError> {
+        let observation = self.apply_recording_observation(completed_at)?;
+        let maintenance_due = self.schedule_maintenance(&observation);
+        Ok(ObservedRecording {
+            state: self,
+            observation,
+            maintenance_due,
+        })
+    }
+
+    /// Observe one session and seal both identity selections with their state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the completion timestamp cannot be accepted by the
+    /// recording or return-cohort lifecycle. No sealed transition is produced.
+    pub(in crate::telemetry) fn into_observed_session(
+        mut self,
+        completed_at: UtcSecond,
+    ) -> Result<ObservedSession, SessionObservationError> {
+        let observation = self.apply_session_observation(completed_at)?;
+        let maintenance_due = self.schedule_maintenance(observation.recording());
+        Ok(ObservedSession {
+            state: self,
+            observation,
             maintenance_due,
         })
     }
@@ -187,14 +274,12 @@ impl TelemetryStateV1 {
 /// Failure while producing one state-owned recording change.
 #[derive(Debug)]
 pub(in crate::telemetry) enum StageRecordingError {
-    Bind(RecordingObservationBindingError),
     Aggregate(AggregateRecordingError),
 }
 
 impl fmt::Display for StageRecordingError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Bind(_) => formatter.write_str("failed to bind telemetry recording state"),
             Self::Aggregate(_) => formatter.write_str("failed to stage aggregate recording"),
         }
     }
@@ -203,7 +288,6 @@ impl fmt::Display for StageRecordingError {
 impl Error for StageRecordingError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Bind(error) => Some(error),
             Self::Aggregate(error) => Some(error),
         }
     }
@@ -217,7 +301,9 @@ mod tests {
 
     use super::*;
     use crate::telemetry::{
-        schema::{HookAgent, HookOutcome, HookSurface, LowVolumeRow, StorageLimitV1, UtcSecond},
+        schema::{
+            CohortDay, HookAgent, HookOutcome, HookSurface, LowVolumeRow, StorageLimitV1, UtcSecond,
+        },
         state::IDENTIFIER_WINDOW_TEST_STATE,
     };
 
@@ -238,13 +324,60 @@ mod tests {
     }
 
     #[test]
+    fn observed_recording_seals_maintenance_with_the_state_that_scheduled_it() {
+        let state = TelemetryStateV1::decode_for_test(IDENTIFIER_WINDOW_TEST_STATE);
+        let observed = state.into_observed_recording(completed_at()).unwrap();
+
+        assert_eq!(observed.day(), completed_at().day());
+        assert_eq!(
+            observed.maintenance_due.as_ref().map(MaintenanceDue::day),
+            Some(completed_at().day())
+        );
+
+        let change = observed
+            .stage_hook_invocation(
+                Err(MetricSnapshotUnavailable::MalformedLine { line: 3 }),
+                invocation(),
+            )
+            .unwrap();
+        let observed_again = change
+            .state
+            .into_observed_recording(completed_at())
+            .unwrap();
+
+        assert!(observed_again.maintenance_due.is_none());
+    }
+
+    #[test]
+    fn observed_session_seals_both_identity_transitions_with_maintenance() {
+        let state = TelemetryStateV1::decode_for_test(IDENTIFIER_WINDOW_TEST_STATE);
+        let observed = state.into_observed_session(completed_at()).unwrap();
+
+        assert_eq!(observed.day(), completed_at().day());
+        let ObservedSession {
+            state,
+            observation,
+            maintenance_due,
+        } = observed;
+        assert_eq!(
+            maintenance_due.as_ref().map(MaintenanceDue::day),
+            Some(completed_at().day())
+        );
+
+        let bound = state.bind_session_observation(observation).unwrap();
+        assert_eq!(bound.cohort_day(), CohortDay::D0);
+        assert_eq!(bound.recording().day(), completed_at().day());
+    }
+
+    #[test]
     fn unavailable_hook_snapshot_exposes_the_expected_drop_reason() {
-        let mut state = TelemetryStateV1::decode_for_test(IDENTIFIER_WINDOW_TEST_STATE);
-        let observation = state.observe_recording(completed_at()).unwrap();
+        let state = TelemetryStateV1::decode_for_test(IDENTIFIER_WINDOW_TEST_STATE);
         let reason = MetricSnapshotUnavailable::MalformedLine { line: 3 };
 
         let change = state
-            .stage_hook_invocation(observation, Err(reason), invocation())
+            .into_observed_recording(completed_at())
+            .unwrap()
+            .stage_hook_invocation(Err(reason), invocation())
             .unwrap();
 
         assert_eq!(

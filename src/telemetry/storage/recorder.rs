@@ -160,15 +160,15 @@ impl<Writer: RecordingWrites> LockedStorage<Writer> {
         completed_at: UtcSecond,
         invocation: HookInvocationMetricObservation<'_>,
     ) -> RecordingOutcome {
-        let mut state = match self.load_or_initialize_state(completed_at.day()) {
+        let state = match self.load_or_initialize_state(completed_at.day()) {
             Ok(state) => state,
             Err(error) => return not_recorded(NotRecordedReason::State(error)),
         };
-        let observation = match state.observe_recording(completed_at) {
-            Ok(observation) => observation,
+        let observed = match state.into_observed_recording(completed_at) {
+            Ok(observed) => observed,
             Err(error) => return not_recorded(NotRecordedReason::Observation(error)),
         };
-        let accepted_day = state.latest_opened_day();
+        let accepted_day = observed.day();
 
         // Snapshot failure is the aggregate half's fail-closed value. Do not
         // use `?` here: later recording entries may still carry an event.
@@ -176,7 +176,7 @@ impl<Writer: RecordingWrites> LockedStorage<Writer> {
             Ok(snapshot) => Ok(snapshot),
             Err(error) => Err(MetricSnapshotUnavailable::from(error)),
         };
-        let change = match state.stage_hook_invocation(observation, snapshot, invocation) {
+        let change = match observed.stage_hook_invocation(snapshot, invocation) {
             Ok(change) => change,
             Err(error) => return not_recorded(NotRecordedReason::Staging(error)),
         };

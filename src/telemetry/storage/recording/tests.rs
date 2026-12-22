@@ -71,14 +71,11 @@ fn invocation() -> HookInvocationMetricObservation<'static> {
     }
 }
 
-fn stage(mut state: TelemetryStateV1) -> RecordingChange {
-    let observation = state.observe_recording(completed_at()).unwrap();
+fn stage(state: TelemetryStateV1) -> RecordingChange {
     state
-        .stage_hook_invocation(
-            observation,
-            Ok(MetricSnapshot::empty_for_test(day(3))),
-            invocation(),
-        )
+        .into_observed_recording(completed_at())
+        .unwrap()
+        .stage_hook_invocation(Ok(MetricSnapshot::empty_for_test(day(3))), invocation())
         .unwrap()
 }
 

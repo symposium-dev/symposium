@@ -187,7 +187,7 @@ Each project skills parent may also contain a generated `.symposium/index-v1.jso
 
 An identifier window includes its anchor day as day 0 and remains active through day 29. The first recording-capable observation on day 30 or later starts a new window anchored to that observation without replacing the key. Renewed consent or `reset-identifiers` replaces the key, resets the identifier-window anchor, and clears the return-cohort anchor; `disable` and `clear` preserve them. None of these operations moves the latest-opened-day high-water mark backward.
 
-For a session, high-water advancement, identifier-window rollover, and return-cohort transition form one state transition under the telemetry lock. Symposium writes them with one atomic private-state replacement before deriving identifiers or appending the `session_start` row.
+For a session, high-water advancement, identifier-window rollover, and return-cohort transition form one state transition under the telemetry lock. Symposium applies them to one in-memory state and derives the `session_start` row only into unpublished staging. One atomic private-state replacement must succeed before that row can be appended.
 
 Symposium atomically creates and replaces the file with owner-only permissions where supported. Replacement writes a temporary file inside the locked telemetry directory before renaming it to the sibling state path, so the two directories must share a filesystem. Cleanup never enumerates the config directory.
 

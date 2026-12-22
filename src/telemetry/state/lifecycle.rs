@@ -47,7 +47,7 @@ impl TelemetryStateV1 {
         &mut self,
         accepted: &RecordingObservation,
     ) -> Option<MaintenanceDue> {
-        let accepted_day = accepted.completed_at.day();
+        let accepted_day = accepted.day();
         debug_assert_eq!(
             accepted_day, self.identity.latest_opened_day,
             "BUG: maintenance requires an observation accepted by this state"
@@ -122,19 +122,20 @@ impl TelemetryStateV1 {
     /// observation for every row it emits, so a batch cannot cross identity
     /// windows partway through.
     ///
-    /// Storage must call this while holding the telemetry lock. The transition
-    /// rejects a day before the latest-opened-day high-water mark itself; an
-    /// earlier storage-boundary check is defense in depth. Any high-water
-    /// advancement and this transition belong to one private-state replacement.
-    /// A bound observation may derive rows only inside an owned staging value;
-    /// storage persists this state before that value can publish any row.
+    /// The state-owned recording boundary calls this while storage holds the
+    /// telemetry lock. The transition rejects a day before the
+    /// latest-opened-day high-water mark itself; an earlier storage-boundary
+    /// check is defense in depth. Any high-water advancement and this
+    /// transition belong to one private-state replacement. A bound observation
+    /// may derive rows only inside an owned staging value; storage persists
+    /// this state before that value can publish any row.
     ///
     /// # Errors
     ///
     /// Returns an error if the timestamp's UTC day precedes the latest-opened
     /// day or the stored identifier-window anchor. State does not change on
     /// failure.
-    pub(in crate::telemetry) fn observe_recording(
+    pub(super) fn apply_recording_observation(
         &mut self,
         completed_at: UtcSecond,
     ) -> Result<RecordingObservation, RecordingObservationError> {
@@ -146,6 +147,15 @@ impl TelemetryStateV1 {
         self.identity.identifier_window_anchor = observation.identifier_window.anchor();
         self.identity.latest_opened_day = completed_at.day();
         Ok(observation)
+    }
+
+    /// Expose the unsealed lifecycle transition to focused state tests.
+    #[cfg(test)]
+    pub(in crate::telemetry) fn observe_recording(
+        &mut self,
+        completed_at: UtcSecond,
+    ) -> Result<RecordingObservation, RecordingObservationError> {
+        self.apply_recording_observation(completed_at)
     }
 
     /// Bind a completed recording transition for unpublished row staging.
@@ -173,20 +183,20 @@ impl TelemetryStateV1 {
     /// existing cohort keeps its anchor through D30; the first later
     /// observation starts another D0.
     ///
-    /// Storage must call this while holding the telemetry lock. The transition
-    /// rejects a day before the latest-opened-day high-water mark itself; an
-    /// earlier storage-boundary check is defense in depth. Any high-water
-    /// advancement and this complete session transition belong to one
-    /// private-state replacement. That replacement must complete before the
-    /// `session_start` row is appended or either returned anchor is used to
-    /// derive an identifier.
+    /// The state-owned session boundary calls this while storage holds the
+    /// telemetry lock. The transition rejects a day before the
+    /// latest-opened-day high-water mark itself; an earlier storage-boundary
+    /// check is defense in depth. Any high-water advancement and this complete
+    /// session transition belong to one private-state replacement. A bound
+    /// observation may derive rows only inside an owned staging value; storage
+    /// persists this state before that value can publish any row.
     ///
     /// # Errors
     ///
     /// Returns an error if the timestamp's UTC day precedes the latest-opened
     /// day or either stored anchor. Neither anchor changes when validation
     /// fails.
-    pub(in crate::telemetry) fn observe_session(
+    pub(super) fn apply_session_observation(
         &mut self,
         completed_at: UtcSecond,
     ) -> Result<SessionObservation, SessionObservationError> {
@@ -208,6 +218,15 @@ impl TelemetryStateV1 {
         })
     }
 
+    /// Expose the unsealed session transition to focused state tests.
+    #[cfg(test)]
+    pub(in crate::telemetry) fn observe_session(
+        &mut self,
+        completed_at: UtcSecond,
+    ) -> Result<SessionObservation, SessionObservationError> {
+        self.apply_session_observation(completed_at)
+    }
+
     /// Advance all aggregate stores before mutating identity state.
     fn advance_aggregate_day(
         &mut self,
@@ -221,16 +240,12 @@ impl TelemetryStateV1 {
         result.map_err(RecordingObservationError::AggregateDay)
     }
 
-    /// Bind a completed session transition to the unchanged private state.
+    /// Bind a completed session transition for unpublished row staging.
     ///
-    /// Storage calls this only after atomically persisting the state changed by
-    /// [`Self::observe_session`]. Both selected anchors are checked before any
-    /// identity scope is exposed, so an observation whose anchors no longer
-    /// match current state is rejected. Storage must still bind immediately
-    /// after persistence while holding the same telemetry lock; anchors do not
-    /// identify a private-state instance by themselves. When private-state
-    /// persistence is implemented, its successful write token will become an
-    /// additional required binding input so this ordering is structural.
+    /// Both selected anchors are checked before either identity scope is
+    /// exposed. The root recording coordinator keeps every derived row paired
+    /// with this exact private state, and storage exposes those rows only
+    /// through a receipt minted by successful state replacement.
     ///
     /// # Errors
     ///
@@ -378,6 +393,14 @@ pub(in crate::telemetry) struct RecordingObservation {
     pub(super) identifier_window: IdentifierWindowUpdate,
 }
 
+impl RecordingObservation {
+    /// Return the UTC day accepted by this transition.
+    #[must_use]
+    pub(super) fn day(&self) -> UtcDay {
+        self.completed_at.day()
+    }
+}
+
 /// A recording transition bound to its identifier-window scope for staging.
 #[must_use = "a bound recording observation supplies timestamp and identity context"]
 pub(in crate::telemetry) struct BoundRecordingObservation<'a> {
@@ -502,7 +525,7 @@ impl SessionObservation {
     }
 }
 
-/// A persisted session transition bound to both of its identity scopes.
+/// A session transition bound to both identity scopes for staging.
 #[must_use = "a bound session observation supplies the session-start identity fields"]
 pub(in crate::telemetry) struct BoundSessionObservation<'a> {
     recording: BoundRecordingObservation<'a>,

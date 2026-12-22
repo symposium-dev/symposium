@@ -328,10 +328,13 @@ child opens all three private stages, checks the snapshot day, applies one
 staged unit, and performs the shared poison preflight; `rows.rs` selects and
 mutates each family's row against the owned snapshot; and `error.rs` keeps the
 content-free failure vocabulary. `state/recording.rs` owns the opaque change
-for one accepted operation. It schedules maintenance, binds the operation once
-when rows need identity, and keeps private state, an optional event request,
-the staged or deliberately absent metric half, and the maintenance token together
-until locked storage consumes them through its persistence access value.
+for one accepted operation. Its `ObservedRecording` and `ObservedSession`
+values consume private state, apply the complete lifecycle transition, and
+seal the accepted observation and maintenance token back into that state
+before storage can continue. Staging binds the operation once when rows need
+identity, then keeps private state, an optional event request, the staged or
+deliberately absent metric half, and the maintenance token together until
+locked storage consumes them through its persistence access value.
 
 `state/aggregate/persistence.rs` wraps the three family wire shapes and owns
 cross-family row-identifier uniqueness plus agreement between every store day
