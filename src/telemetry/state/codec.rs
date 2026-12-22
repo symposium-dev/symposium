@@ -19,6 +19,7 @@ use super::{
 pub(in crate::telemetry) enum StateInvariantError {
     Aggregate(AggregateStateInvariantError),
     MaintenanceAfterHighWater,
+    ConfigurationAfterHighWater,
 }
 
 impl fmt::Display for StateInvariantError {
@@ -28,6 +29,9 @@ impl fmt::Display for StateInvariantError {
             Self::MaintenanceAfterHighWater => {
                 formatter.write_str("maintenance attempt day is after the latest opened day")
             }
+            Self::ConfigurationAfterHighWater => {
+                formatter.write_str("configuration attempt day is after the latest opened day")
+            }
         }
     }
 }
@@ -36,7 +40,7 @@ impl Error for StateInvariantError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Aggregate(error) => Some(error),
-            Self::MaintenanceAfterHighWater => None,
+            Self::MaintenanceAfterHighWater | Self::ConfigurationAfterHighWater => None,
         }
     }
 }
@@ -199,6 +203,8 @@ struct TelemetryStateRef<'a> {
     storage_limit_day: Option<UtcDay>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_maintenance_attempt_day: Option<UtcDay>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_configuration_attempt_day: Option<UtcDay>,
     identity: &'a IdentityState,
     aggregates: AggregateStateRef<'a>,
 }
@@ -226,6 +232,7 @@ impl<'a> TryFrom<&'a TelemetryStateV1> for TelemetryStateRef<'a> {
             version: state.version,
             storage_limit_day: state.storage_limit_day,
             last_maintenance_attempt_day: state.last_maintenance_attempt_day,
+            last_configuration_attempt_day: state.last_configuration_attempt_day,
             identity: &state.identity,
             aggregates: aggregates?,
         })
@@ -238,6 +245,7 @@ struct RawTelemetryState {
     version: StateVersion,
     storage_limit_day: Option<UtcDay>,
     last_maintenance_attempt_day: Option<UtcDay>,
+    last_configuration_attempt_day: Option<UtcDay>,
     identity: IdentityState,
     aggregates: RawAggregateState,
 }
@@ -255,6 +263,7 @@ impl RawTelemetryState {
             version: self.version,
             storage_limit_day: self.storage_limit_day,
             last_maintenance_attempt_day: self.last_maintenance_attempt_day,
+            last_configuration_attempt_day: self.last_configuration_attempt_day,
             identity: self.identity,
             aggregates,
         };
@@ -264,14 +273,21 @@ impl RawTelemetryState {
 }
 
 fn validate_root_state(state: &TelemetryStateV1) -> Result<(), StateInvariantError> {
-    let valid = state
+    let maintenance_is_valid = state
         .last_maintenance_attempt_day
         .is_none_or(|day| day <= state.identity.latest_opened_day);
-    if valid {
-        Ok(())
-    } else {
-        Err(StateInvariantError::MaintenanceAfterHighWater)
+    if !maintenance_is_valid {
+        return Err(StateInvariantError::MaintenanceAfterHighWater);
     }
+
+    let configuration_is_valid = state
+        .last_configuration_attempt_day
+        .is_none_or(|day| day <= state.identity.latest_opened_day);
+    if !configuration_is_valid {
+        return Err(StateInvariantError::ConfigurationAfterHighWater);
+    }
+
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -427,6 +443,48 @@ mod tests {
             Err(StateDecodeError::Malformed(
                 StateContentError::InvalidRuntimeState(
                     StateInvariantError::MaintenanceAfterHighWater
+                )
+            ))
+        ));
+    }
+
+    #[test]
+    fn configuration_attempt_day_round_trips_before_toml_tables() {
+        let mut state = decode(IDENTIFIER_WINDOW_TEST_STATE.as_bytes()).unwrap();
+        let accepted_day = state.latest_opened_day();
+        let accepted = state
+            .observe_recording(UtcSecond::from_datetime(
+                Utc.with_ymd_and_hms(2026, 8, 3, 12, 0, 0).unwrap(),
+            ))
+            .unwrap();
+        let due = state.schedule_configuration(&accepted).unwrap();
+
+        let encoded = encode(&state).unwrap();
+        let decoded = decode(encoded.as_bytes()).unwrap();
+
+        assert_eq!(due.day(), accepted_day);
+        assert!(decoded == state, "decoded state differs");
+        assert_eq!(encode(&decoded).unwrap(), encoded);
+        assert!(
+            encoded.starts_with("version = 1\nlast-configuration-attempt-day = \"2026-08-03\"\n")
+        );
+    }
+
+    #[test]
+    fn configuration_attempt_day_after_high_water_is_rejected() {
+        let source = IDENTIFIER_WINDOW_TEST_STATE.replacen(
+            "version = 1\n",
+            "version = 1\nlast-configuration-attempt-day = \"2026-08-04\"\n",
+            1,
+        );
+
+        let result = decode(source.as_bytes());
+
+        assert!(matches!(
+            result,
+            Err(StateDecodeError::Malformed(
+                StateContentError::InvalidRuntimeState(
+                    StateInvariantError::ConfigurationAfterHighWater
                 )
             ))
         ));

@@ -9,8 +9,9 @@ use crate::telemetry::{
         StorageLimitV1, TelemetryRow, UtcDay, UtcSecond, classify_row, recorded_data_example_row,
     },
     state::{
-        EventPublicationRequest, HookInvocationMetricObservation, IDENTIFIER_WINDOW_TEST_STATE,
-        MetricNotRequestedReason, MetricRecording, RecordingChange, TelemetryStateV1,
+        AgentConfigurationSnapshot, EventPublicationRequest, HookInvocationMetricObservation,
+        IDENTIFIER_WINDOW_TEST_STATE, MetricNotRequestedReason, MetricRecording, RecordingChange,
+        TelemetryStateV1,
     },
     storage::{
         Storage, TestWriteOperation, TestWrites,
@@ -60,22 +61,33 @@ fn completed_at() -> UtcSecond {
 }
 
 fn invocation() -> HookInvocationMetricObservation<'static> {
-    HookInvocationMetricObservation {
-        agent: HookAgent::Claude,
-        hook: HookSurface::UserPromptSubmit,
-        outcome: HookOutcome::Ok,
-        duration: Duration::from_millis(7),
-        vendor_session_id: None,
-        plugin_attempts: Vec::new(),
-        extension: None,
-    }
+    HookInvocationMetricObservation::admit(
+        HookAgent::Claude,
+        HookSurface::UserPromptSubmit,
+        HookOutcome::Ok,
+        Duration::from_millis(7),
+        None,
+        Vec::new(),
+        None,
+    )
+    .unwrap()
 }
 
-fn stage(state: TelemetryStateV1) -> RecordingChange {
+fn configuration() -> AgentConfigurationSnapshot {
+    AgentConfigurationSnapshot::current(&[])
+}
+
+fn stage(mut state: TelemetryStateV1) -> RecordingChange {
+    let accepted = state.observe_recording(completed_at()).unwrap();
+    let _configuration_due = state.schedule_configuration(&accepted);
     state
         .into_observed_recording(completed_at())
         .unwrap()
-        .stage_hook_invocation(Ok(MetricSnapshot::empty_for_test(day(3))), invocation())
+        .stage_hook_invocation(
+            Ok(MetricSnapshot::empty_for_test(day(3))),
+            invocation(),
+            configuration(),
+        )
         .unwrap()
 }
 

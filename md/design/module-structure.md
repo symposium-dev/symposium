@@ -330,11 +330,19 @@ mutates each family's row against the owned snapshot; and `error.rs` keeps the
 content-free failure vocabulary. `state/recording.rs` owns the opaque change
 for one accepted operation. Its `ObservedRecording` and `ObservedSession`
 values consume private state, apply the complete lifecycle transition, and
-seal the accepted observation and maintenance token back into that state
-before storage can continue. Staging binds the operation once when rows need
-identity, then keeps private state, an optional event request, the staged or
-deliberately absent metric half, and the maintenance token together until
-locked storage consumes them through its persistence access value.
+seal the accepted observation, maintenance token, and optional daily
+configuration token back into that state before storage can continue. The
+configuration token records an attempt rather than successful publication.
+Staging binds the operation once when rows need identity, then keeps private
+state, an optional event request, the staged or deliberately absent metric
+half, and the maintenance token together until locked storage consumes them
+through its persistence access value. Staging consumes the configuration token
+only when it constructs the corresponding complete all-agent event batch. A
+successful session-start stage derives its event row and aggregate hook row
+from the same session input and bound observation; a non-OK session-start uses
+the ordinary recording lifecycle and contributes only hook metrics plus any
+due configuration. A due event remains publishable when an unsafe aggregate
+snapshot suppresses only the metric half.
 
 `state/aggregate/persistence.rs` wraps the three family wire shapes and owns
 cross-family row-identifier uniqueness plus agreement between every store day
@@ -360,8 +368,10 @@ stored subjects.
 schema decoding, and secret-safe diagnostics. It is the only bridge between
 the runtime state and the strict aggregate wire adapters, so aggregate
 invariant failures remain typed without giving identity-bearing runtime types
-general-purpose serialization. `state/lifecycle.rs` advances all three
-aggregate-store days before mutating identity state on every accepted
+general-purpose serialization. Root scalar markers for maintenance and daily
+configuration attempts are encoded before the aggregate tables and may never
+lead the latest-opened-day high-water mark. `state/lifecycle.rs` advances all
+three aggregate-store days before mutating identity state on every accepted
 operation. Day rollover clears entries and resets public-row spend, while an
 identifier-window rollover or identifier reset clears entries and preserves
 same-day spend. The private `storage` module owns the bounded file I/O that
@@ -405,9 +415,12 @@ cannot name another destination or outlive the lock. The recording transaction
 owns the write ordering. Its `recorder.rs` child is the operation facade:
 it makes the non-waiting lock attempt, loads and observes private state, loads
 the accepted day's snapshot without turning unsafe content into an empty one,
-and sends the opaque state-produced change through the locked transaction. A
-change with no public half is dropped before persistence, including its
-unpersisted maintenance token. The returned outcome says whether nothing was
+and sends the opaque state-produced change through the locked transaction.
+The hook entry carries a complete agent-configuration snapshot so the first
+accepted operation of a day can publish it; the session entry additionally
+binds the return-cohort transition and stages the authoritative session row.
+A change with no public half is dropped before persistence, including its
+unpersisted daily tokens. The returned outcome says whether nothing was
 recorded or private state persisted, then carries publication and maintenance
 results without retaining serializer errors that could contain private data.
 There is not yet a production caller for this facade. Its `recording.rs` child

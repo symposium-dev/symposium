@@ -33,6 +33,25 @@ impl MaintenanceDue {
     }
 }
 
+/// Proof that the daily agent-configuration batch was scheduled in private state.
+///
+/// The marker records an attempt rather than successful publication. Keeping
+/// this receipt unconstructible outside private state prevents a caller from
+/// emitting a configuration snapshot without advancing the durable throttle.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub(in crate::telemetry) struct ConfigurationDue {
+    day: UtcDay,
+}
+
+impl ConfigurationDue {
+    /// Return the accepted day that owns this configuration attempt.
+    #[must_use]
+    pub(in crate::telemetry) const fn day(&self) -> UtcDay {
+        self.day
+    }
+}
+
 impl TelemetryStateV1 {
     /// Schedule at most one opportunistic maintenance attempt per accepted day.
     ///
@@ -61,6 +80,33 @@ impl TelemetryStateV1 {
 
         self.last_maintenance_attempt_day = Some(accepted_day);
         Some(MaintenanceDue { day: accepted_day })
+    }
+
+    /// Schedule at most one agent-configuration attempt per accepted day.
+    ///
+    /// Like maintenance, this is an attempt throttle: once the state carrying
+    /// the marker is persisted, publication failure is not retried until the
+    /// next accepted day. A dropped pre-persistence transition carries the
+    /// marker away with its receipt and can therefore retry on the same day.
+    #[must_use]
+    pub(in crate::telemetry) fn schedule_configuration(
+        &mut self,
+        accepted: &RecordingObservation,
+    ) -> Option<ConfigurationDue> {
+        let accepted_day = accepted.day();
+        debug_assert_eq!(
+            accepted_day, self.identity.latest_opened_day,
+            "BUG: configuration requires an observation accepted by this state"
+        );
+        if accepted_day != self.identity.latest_opened_day {
+            return None;
+        }
+        if self.last_configuration_attempt_day == Some(accepted_day) {
+            return None;
+        }
+
+        self.last_configuration_attempt_day = Some(accepted_day);
+        Some(ConfigurationDue { day: accepted_day })
     }
 
     /// Rotate future identifiers and begin a new identifier window.
@@ -255,10 +301,20 @@ impl TelemetryStateV1 {
         &self,
         observation: SessionObservation,
     ) -> Result<BoundSessionObservation<'_>, SessionObservationBindingError> {
+        self.identity.bind_session_observation(observation)
+    }
+}
+
+impl IdentityState {
+    /// Bind a session while borrowing no sibling private-state field.
+    pub(super) fn bind_session_observation(
+        &self,
+        observation: SessionObservation,
+    ) -> Result<BoundSessionObservation<'_>, SessionObservationBindingError> {
         let recording = self.bind_recording_observation(observation.recording)?;
 
         let selected_return_cohort = observation.return_cohort.anchor();
-        let current_return_cohort = self.identity.return_cohort_anchor;
+        let current_return_cohort = self.return_cohort_anchor;
         if current_return_cohort != Some(selected_return_cohort) {
             return Err(SessionObservationBindingError::ReturnCohortChanged {
                 selected_anchor: selected_return_cohort,
@@ -276,7 +332,9 @@ impl TelemetryStateV1 {
             return_cohort_scope,
         })
     }
+}
 
+impl TelemetryStateV1 {
     /// Select a recording operation without mutating private state.
     fn select_recording(
         &self,
@@ -1410,6 +1468,27 @@ mod tests {
     }
 
     #[test]
+    fn configuration_is_scheduled_once_per_accepted_day() {
+        let first_day = day(2026, 9, 10);
+        let second_day = day(2026, 9, 11);
+        let mut state = TelemetryStateV1::new(first_day).unwrap();
+
+        let first_observation = state
+            .observe_recording(completion_time(2026, 9, 10))
+            .unwrap();
+        let first = state.schedule_configuration(&first_observation).unwrap();
+        let repeated = state.schedule_configuration(&first_observation);
+        let second_observation = state
+            .observe_recording(completion_time(2026, 9, 11))
+            .unwrap();
+        let second = state.schedule_configuration(&second_observation).unwrap();
+
+        assert_eq!(first.day(), first_day);
+        assert!(repeated.is_none());
+        assert_eq!(second.day(), second_day);
+    }
+
+    #[test]
     fn identifier_reset_preserves_the_maintenance_throttle() {
         let accepted_day = day(2026, 9, 10);
         let mut state = TelemetryStateV1::new(accepted_day).unwrap();
@@ -1422,6 +1501,21 @@ mod tests {
 
         assert_eq!(state.last_maintenance_attempt_day, Some(accepted_day));
         assert!(state.schedule_maintenance(&observation).is_none());
+    }
+
+    #[test]
+    fn identifier_reset_preserves_the_configuration_throttle() {
+        let accepted_day = day(2026, 9, 10);
+        let mut state = TelemetryStateV1::new(accepted_day).unwrap();
+        let observation = state
+            .observe_recording(completion_time(2026, 9, 10))
+            .unwrap();
+        let _ = state.schedule_configuration(&observation).unwrap();
+
+        state.reset_identifiers(accepted_day).unwrap();
+
+        assert_eq!(state.last_configuration_attempt_day, Some(accepted_day));
+        assert!(state.schedule_configuration(&observation).is_none());
     }
 
     #[test]
@@ -1442,6 +1536,30 @@ mod tests {
         assert_eq!(
             state
                 .schedule_maintenance(&rollover_observation)
+                .unwrap()
+                .day(),
+            rollover_day
+        );
+    }
+
+    #[test]
+    fn identifier_window_rollover_preserves_the_configuration_throttle() {
+        let first_day = day(2026, 8, 1);
+        let rollover_day = day(2026, 8, 31);
+        let mut state = TelemetryStateV1::new(first_day).unwrap();
+        let first_observation = state
+            .observe_recording(completion_time(2026, 8, 1))
+            .unwrap();
+        let _ = state.schedule_configuration(&first_observation).unwrap();
+
+        let rollover_observation = state
+            .observe_recording(completion_time(2026, 8, 31))
+            .unwrap();
+
+        assert_eq!(state.last_configuration_attempt_day, Some(first_day));
+        assert_eq!(
+            state
+                .schedule_configuration(&rollover_observation)
                 .unwrap()
                 .day(),
             rollover_day

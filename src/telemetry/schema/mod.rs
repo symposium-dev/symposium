@@ -15,7 +15,10 @@ mod name;
 mod plugin_hook;
 mod resolution;
 
-pub(in crate::telemetry) use agent::{HookAgent, SupportedAgent, VendorSessionId};
+pub(in crate::telemetry) use agent::{
+    AgentConfigurationFields, AgentConfigurationV1, Architecture, HookAgent, OperatingSystem,
+    SessionStartFields, SessionStartKind, SessionStartV1, SupportedAgent, VendorSessionId,
+};
 pub(in crate::telemetry) use extension_invocation::{
     ExtensionInvocationAgent, ExtensionInvocationAttribution, ExtensionInvocationMetricObservation,
     ExtensionInvocationMetricsUpdateError, ExtensionInvocationMetricsV1, ExtensionInvocationPhase,
@@ -47,7 +50,6 @@ use uuid::Uuid;
 #[cfg(test)]
 use crate::telemetry::state::{IDENTIFIER_WINDOW_TEST_STATE, recording_observation};
 
-use agent::{AgentConfigurationV1, SessionStartV1};
 use command::CommandV1;
 use macros::strict_versioned_row;
 pub(in crate::telemetry) use resolution::extension::PublicSkillCoordinate;
