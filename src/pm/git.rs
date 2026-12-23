@@ -9,7 +9,7 @@
 
 use anyhow::{Result, anyhow};
 use symposium_install::UpdateLevel;
-use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, PluginCacheMeta};
+use symposium_install::git::{CACHE_META_FILENAME, GitCacheManager, GitRef, PluginCacheMeta};
 
 use super::{
     FetchedPackage, PackageId, PackageManager, PathPm, PluginInfo, PluginListing, RegistrySource,
@@ -24,23 +24,29 @@ pub struct GitPm {
     /// Whether this registry participates in unforced auto-refresh.
     /// Install context, used to build a [`GitCacheManager`] for refreshing.
     ctx: symposium_install::InstallContext,
-    /// Reads delegate here — the cache directory the repository unpacks into.
-    inner: std::result::Result<PathPm, String>,
+    /// Reads delegate here (the cache directory the repository unpacks
+    /// into), with the branch or tag it is read at.
+    inner: std::result::Result<(PathPm, Option<GitRef>), String>,
 }
 
 impl GitPm {
-    /// A git registry named `name` for `git_url`, cached under
-    /// [`REGISTRY_CACHE_SUBDIR`].
+    /// A git registry named `name` for `git_url` at `git_ref`, cached under
+    /// [`REGISTRY_CACHE_SUBDIR`]. A ref the config could not name leaves the
+    /// registry unreadable, like a refused URL.
     pub fn new(
         name: impl Into<String>,
         git_url: impl Into<String>,
+        git_ref: Result<Option<GitRef>>,
         ctx: symposium_install::InstallContext,
     ) -> Self {
         let name = name.into();
         let git_url = git_url.into();
-        let inner = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
-            .cache_path_for_registry_url(&git_url)
-            .map(|content_dir| PathPm::new(name.clone(), content_dir))
+        let inner = git_ref
+            .and_then(|git_ref| {
+                let content_dir = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
+                    .cache_path_for_registry_url(&git_url, git_ref.as_ref())?;
+                Ok((PathPm::new(name.clone(), content_dir), git_ref))
+            })
             .map_err(|e| format!("{e:#}"));
         Self {
             name,
@@ -51,6 +57,10 @@ impl GitPm {
     }
 
     fn inner(&self) -> Result<&PathPm> {
+        Ok(&self.checkout()?.0)
+    }
+
+    fn checkout(&self) -> Result<&(PathPm, Option<GitRef>)> {
         self.inner
             .as_ref()
             .map_err(|e| anyhow!("registry `{}`: {e}", self.name))
@@ -114,8 +124,9 @@ impl PackageManager for GitPm {
 
     /// Pull the repository at `update`.
     async fn refresh(&self, update: UpdateLevel) -> Result<bool> {
+        let (_, git_ref) = self.checkout()?;
         GitCacheManager::new(&self.ctx, REGISTRY_CACHE_SUBDIR)
-            .fetch_registry_url(&self.git_url, update)
+            .fetch_registry_url(&self.git_url, git_ref.as_ref(), update)
             .await?;
         Ok(true)
     }
@@ -132,6 +143,7 @@ mod tests {
         let pm = GitPm::new(
             "symposium-recommendations",
             "https://github.com/symposium-dev/recommendations",
+            Ok(None),
             ctx,
         );
         assert_eq!(pm.name(), "symposium-recommendations");
@@ -144,14 +156,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_registry_naming_a_branch_and_a_tag_is_unreadable_and_never_fetched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = symposium_install::InstallContext::new(tmp.path().to_path_buf());
+        let pm = GitPm::new(
+            "team",
+            "git@gitlab.example.com:team/plugins.git",
+            GitRef::from_fields(Some("stable"), Some("v1.0")),
+            ctx,
+        );
+
+        for error in [
+            pm.active_plugins(&[]).await.unwrap_err(),
+            pm.refresh(UpdateLevel::Fetch).await.unwrap_err(),
+        ] {
+            assert!(format!("{error:#}").contains("not both"), "{error:#}");
+        }
+        assert!(!tmp.path().join(REGISTRY_CACHE_SUBDIR).exists());
+    }
+
+    #[tokio::test]
     async fn a_cache_without_valid_metadata_reads_as_not_fetched() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = symposium_install::InstallContext::new(tmp.path().to_path_buf());
         let url = "git@gitlab.example.com:team/plugins.git";
         let dir = GitCacheManager::new(&ctx, REGISTRY_CACHE_SUBDIR)
-            .cache_path_for_registry_url(url)
+            .cache_path_for_registry_url(url, None)
             .unwrap();
-        let pm = GitPm::new("team", url, ctx);
+        let pm = GitPm::new("team", url, Ok(None), ctx);
         std::fs::create_dir_all(dir.join("plugin")).unwrap();
         std::fs::write(dir.join("plugin/SKILL.md"), "---\nname: plugin\n---\n").unwrap();
 

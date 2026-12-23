@@ -323,6 +323,8 @@ async fn an_unreadable_registry_keeps_global_plugins_until_a_sync_can_read_it() 
             ctx.sym.config.registries.push(RegistryConfig {
                 name: "gone".into(),
                 git: None,
+                branch: None,
+                tag: None,
                 path: Some(ctx.tempdir.join("gone").display().to_string()),
                 auto_update: false,
             });
