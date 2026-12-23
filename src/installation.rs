@@ -6,13 +6,20 @@
 
 use std::path::PathBuf;
 use std::process::ExitStatus;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 
 use crate::config::Symposium;
 use crate::plugins::Installation;
-use symposium_install::{Runnable, acquire_source, make_executable};
+use symposium_install::{
+    Runnable, SourceBuild, acquire_source, clear_failure, failure_recorded, make_executable,
+    record_failure,
+};
+
+// Earlier hooks of the event share the deadline, so an acquisition stopped
+// with less than this left had no real chance and is not recorded.
+const MIN_TIME_FOR_AN_OVERRUN: Duration = Duration::from_secs(4);
 
 /// Run a list of post-install shell commands sequentially. Stops at the first
 /// failure.
@@ -78,6 +85,7 @@ pub struct AcquiredInstallation {
     /// What this installation resolves to at spawn time, or `None` when the
     /// installation has nothing runnable (pure setup).
     pub runnable: Option<AcquiredRunnable>,
+    pub built_from_source: Option<SourceBuild>,
 }
 
 /// How `Command::new` should be invoked for an installation that resolved
@@ -97,8 +105,9 @@ pub enum AcquiredRunnable {
 }
 
 /// Acquire an installation: run its source step (if any), run
-/// `install_commands`, and resolve its runnable using the installation's
-/// own `executable`/`script` plus any hook-level overrides.
+/// `install_commands` unless they completed for the copy now cached, and
+/// resolve its runnable using the installation's own `executable`/`script`
+/// plus any hook-level overrides.
 ///
 /// `update` is forwarded to the source step: hook dispatch acquires with
 /// `None` (serve cache, debounced), while the `SessionStart` prewarm uses
@@ -117,30 +126,104 @@ pub async fn acquire_installation(
     let script_choice = installation.script.as_deref().or(override_script);
 
     let acquired = match &installation.source {
+        Some(source)
+            if deadline.is_some()
+                && let Some(on_path) = symposium_install::global_on_path(source, exec_choice) =>
+        {
+            Some(on_path)
+        }
         Some(source) => {
             let context = match deadline {
                 Some(_) => sym.install_context(),
                 None => sym.install_context().in_foreground(),
             };
+            if deadline.is_some() && failure_recorded(&context, source, exec_choice) {
+                bail!(
+                    "`{}` is not installed: an earlier attempt failed or ran past the hook time budget; `symposium sync` installs it",
+                    installation.name
+                );
+            }
             let acquiring = acquire_source(&context, source, exec_choice, update);
             let acquired = match deadline {
-                Some(deadline) => tokio::time::timeout_at(deadline.into(), acquiring)
-                    .await
-                    .map_err(|_| {
-                        anyhow::anyhow!(
+                Some(deadline) => {
+                    let given = deadline.saturating_duration_since(Instant::now());
+                    match tokio::time::timeout_at(deadline.into(), acquiring).await {
+                        Ok(acquired) => acquired,
+                        Err(_) if given < MIN_TIME_FOR_AN_OVERRUN => bail!(
+                            "acquiring `{}` started with too little of the hook time budget left",
+                            installation.name
+                        ),
+                        Err(_) => Err(anyhow::anyhow!(
                             "acquiring `{}` ran past the hook time budget",
                             installation.name
-                        )
-                    })?,
+                        )),
+                    }
+                }
                 None => acquiring.await,
             };
+            match &acquired {
+                Ok(_) => clear_failure(&context, source, exec_choice),
+                Err(_) => record_failure(&context, source, exec_choice),
+            }
             Some(acquired?)
         }
         None => None,
     };
 
-    run_install_commands(&installation.install_commands, deadline).await?;
+    if !setup_complete(sym, installation, exec_choice) {
+        run_install_commands(&installation.install_commands, deadline).await?;
+        record_setup(sym, installation, exec_choice);
+    }
 
+    Ok(resolve_acquired(
+        installation,
+        acquired,
+        exec_choice,
+        script_choice,
+    ))
+}
+
+/// An installation as far as it is already on disk, without acquiring a source,
+/// touching the network or running `install_commands`: its cached source (for
+/// a `global` cargo source, the executable on `$PATH`). `None` when the source
+/// is not there, or when its `install_commands` have not completed for the
+/// copy now cached. An installation with no source, or a `global` one, has no
+/// record of its setup, so its `install_commands` are not waited for.
+pub fn present_installation(
+    sym: &Symposium,
+    installation: &Installation,
+    override_executable: Option<&str>,
+    override_script: Option<&str>,
+) -> Option<AcquiredInstallation> {
+    let exec_choice = installation.executable.as_deref().or(override_executable);
+    let script_choice = installation.script.as_deref().or(override_script);
+    let acquired = match &installation.source {
+        Some(source) => Some(symposium_install::cached_source(
+            &sym.install_context(),
+            source,
+            exec_choice,
+        )?),
+        None => None,
+    };
+    if setup_record(sym, installation, exec_choice).is_some()
+        && !setup_complete(sym, installation, exec_choice)
+    {
+        return None;
+    }
+    Some(resolve_acquired(
+        installation,
+        acquired,
+        exec_choice,
+        script_choice,
+    ))
+}
+
+fn resolve_acquired(
+    installation: &Installation,
+    acquired: Option<symposium_install::AcquiredSource>,
+    exec_choice: Option<&str>,
+    script_choice: Option<&str>,
+) -> AcquiredInstallation {
     let runnable = match (&acquired, exec_choice, script_choice) {
         // Unmanaged source (global cargo): bare name, $PATH lookup at spawn.
         // Validation guarantees `exec_choice` is set for cargo + global.
@@ -178,19 +261,131 @@ pub async fn acquire_installation(
         make_executable(path).ok();
     }
 
-    Ok(AcquiredInstallation {
+    AcquiredInstallation {
         name: installation.name.clone(),
         base: acquired.as_ref().and_then(|a| a.base.clone()),
         runnable,
+        built_from_source: acquired.as_ref().and_then(|a| a.built_from_source),
+    }
+}
+
+/// What an installation installs: two installations with the same key are one
+/// install, whichever plugin declares them.
+pub fn install_key(installation: &Installation, override_executable: Option<&str>) -> String {
+    let executable = installation.executable.as_deref().or(override_executable);
+    serde_json::to_string(&(
+        &installation.source,
+        executable,
+        &installation.install_commands,
+    ))
+    .unwrap_or_default()
+}
+
+pub fn source_is_missing(
+    sym: &Symposium,
+    installation: &Installation,
+    override_executable: Option<&str>,
+) -> bool {
+    installation.source.as_ref().is_some_and(|source| {
+        let executable = installation.executable.as_deref().or(override_executable);
+        symposium_install::source_is_missing(&sym.install_context(), source, executable)
+    })
+}
+
+/// Whether `symposium sync` and `use` should acquire the installation: its
+/// source is missing, its `install_commands` have not completed for the copy
+/// now cached, or its source is `global` cargo, which only cargo can tell
+/// holds the declared version and which keeps no record of its setup.
+pub fn install_incomplete(
+    sym: &Symposium,
+    installation: &Installation,
+    override_executable: Option<&str>,
+) -> bool {
+    let executable = installation.executable.as_deref().or(override_executable);
+    matches!(
+        &installation.source,
+        Some(symposium_install::Source::Cargo(cargo)) if cargo.global
+    ) || source_is_missing(sym, installation, override_executable)
+        || setup_record(sym, installation, executable).is_some()
+            && !setup_complete(sym, installation, executable)
+}
+
+fn setup_record(
+    sym: &Symposium,
+    installation: &Installation,
+    executable: Option<&str>,
+) -> Option<PathBuf> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let source = installation.source.as_ref()?;
+    if installation.install_commands.is_empty()
+        || matches!(source, symposium_install::Source::Cargo(cargo) if cargo.global)
+    {
+        return None;
+    }
+    let mut name = String::new();
+    for byte in Sha256::digest(install_key(installation, executable)) {
+        write!(name, "{byte:02x}").unwrap();
+    }
+    Some(sym.cache_dir().join("install-commands").join(name))
+}
+
+fn setup_complete(sym: &Symposium, installation: &Installation, executable: Option<&str>) -> bool {
+    let (Some(record), Some(identity)) = (
+        setup_record(sym, installation, executable),
+        installed_identity(sym, installation, executable),
+    ) else {
+        return false;
+    };
+    std::fs::read_to_string(record).is_ok_and(|recorded| recorded == identity)
+}
+
+fn installed_identity(
+    sym: &Symposium,
+    installation: &Installation,
+    executable: Option<&str>,
+) -> Option<String> {
+    symposium_install::installed_identity(
+        &sym.install_context(),
+        installation.source.as_ref()?,
+        executable,
+    )
+}
+
+fn record_setup(sym: &Symposium, installation: &Installation, executable: Option<&str>) {
+    let (Some(record), Some(identity)) = (
+        setup_record(sym, installation, executable),
+        installed_identity(sym, installation, executable),
+    ) else {
+        return;
+    };
+    let recorded = record
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&record, identity));
+    if let Err(e) = recorded {
+        tracing::debug!(installation = %installation.name, error = %e, "failed to record completed install_commands");
+    }
+}
+
+pub fn install_failed(
+    sym: &Symposium,
+    installation: &Installation,
+    override_executable: Option<&str>,
+) -> bool {
+    installation.source.as_ref().is_some_and(|source| {
+        let executable = installation.executable.as_deref().or(override_executable);
+        failure_recorded(&sym.install_context(), source, executable)
     })
 }
 
 /// Refresh an installation's already-acquired source in place (a freshness
-/// `Check`), running its `install_commands` only when a refresh actually ran.
+/// `Check`), running its `install_commands` when they have not completed for
+/// the copy now cached.
 /// A source that was never acquired — or a no-source installation — is left
 /// untouched. This backs the `SessionStart` prewarm: it keeps installed hook
 /// tools current without eagerly installing ones a hook may never use (those
-/// install lazily on first dispatch).
+/// are installed by `symposium sync` and `symposium use`).
 pub async fn refresh_installation_if_present(
     sym: &Symposium,
     installation: &Installation,
@@ -206,8 +401,9 @@ pub async fn refresh_installation_if_present(
         exec_choice,
     )
     .await?;
-    if refreshed {
+    if refreshed && !setup_complete(sym, installation, exec_choice) {
         run_install_commands(&installation.install_commands, None).await?;
+        record_setup(sym, installation, exec_choice);
     }
     Ok(())
 }
