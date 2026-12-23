@@ -15,8 +15,11 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 const UNATTENDED_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
-const REPOSITORY_ENV: [&str; 12] = [
+const REPOSITORY_ENV: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
     "GIT_OBJECT_DIRECTORY",
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -416,11 +419,7 @@ impl GitCacheManager {
         })?;
         let git = |interactive| git_command(interactive, &workdir);
         if matches!(update, UpdateLevel::Check) {
-            let mut probe = git(false)?;
-            probe.args(["ls-remote", "--"]).arg(url).arg("HEAD");
-            let output = run_git(probe, "ls-remote", Some(PROBE_TIMEOUT)).await?;
-            let head = crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
-                .context("git ls-remote reported no HEAD")?;
+            let head = ls_remote_head(git(false)?, url, Some(PROBE_TIMEOUT)).await?;
             if cached_commit.as_deref() == Some(head.as_str()) {
                 return Ok(entry);
             }
@@ -683,7 +682,11 @@ fn git_command(interactive: bool, workdir: &Path) -> Result<std::process::Comman
     for name in REPOSITORY_ENV {
         command.env_remove(name);
     }
-    command.env("GIT_LFS_SKIP_SMUDGE", "1");
+    // curl's trace names the user outside the URL, and git's output can reach the log.
+    command
+        .env_remove("GIT_CURL_VERBOSE")
+        .env_remove("GIT_TRACE_CURL")
+        .env("GIT_LFS_SKIP_SMUDGE", "1");
     if !interactive {
         command
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -694,6 +697,31 @@ fn git_command(interactive: bool, workdir: &Path) -> Result<std::process::Comman
         detach_from_terminal(&mut command);
     }
     Ok(command)
+}
+
+/// The commit `HEAD` names in the repository at `url`, asked with the user's
+/// own `git` as a registry outside GitHub is checked: without prompting and
+/// within a few seconds.
+pub(crate) async fn remote_head(ctx: &InstallContext, url: &str) -> Result<String> {
+    std::fs::create_dir_all(ctx.cache_dir())?;
+    let workdir = dunce::canonicalize(ctx.cache_dir()).with_context(|| {
+        format!(
+            "failed to resolve cache directory {}",
+            ctx.cache_dir().display()
+        )
+    })?;
+    ls_remote_head(git_command(false, &workdir)?, url, Some(PROBE_TIMEOUT)).await
+}
+
+async fn ls_remote_head(
+    mut git: std::process::Command,
+    url: &str,
+    limit: Option<std::time::Duration>,
+) -> Result<String> {
+    git.args(["ls-remote", "--"]).arg(url).arg("HEAD");
+    let output = run_git(git, "ls-remote", limit).await?;
+    crate::parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
+        .context("git ls-remote reported no HEAD")
 }
 
 fn clone_limit(update: UpdateLevel, interactive: bool) -> Option<std::time::Duration> {
@@ -857,6 +885,9 @@ mod tests {
             ("GCM_INTERACTIVE", Some("never")),
             ("GIT_DIR", None),
             ("GIT_WORK_TREE", None),
+            ("GIT_CONFIG_PARAMETERS", None),
+            ("GIT_CURL_VERBOSE", None),
+            ("GIT_TRACE_CURL", None),
         ] {
             assert_eq!(
                 automatic.get(name),
@@ -867,6 +898,7 @@ mod tests {
 
         let interactive = envs(true);
         assert_eq!(interactive.get("GIT_DIR"), Some(&None));
+        assert_eq!(interactive.get("GIT_TRACE_CURL"), Some(&None));
         assert!(!interactive.contains_key("GIT_TERMINAL_PROMPT"));
         assert!(!interactive.contains_key("SSH_ASKPASS"));
     }
