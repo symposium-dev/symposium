@@ -14,6 +14,17 @@ pub const DEBOUNCE_DURATION: std::time::Duration = std::time::Duration::from_sec
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 const CLONE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 const UNATTENDED_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const READER_WAIT_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
+const READER_WAIT_FETCH: std::time::Duration = std::time::Duration::from_secs(30);
+const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+const STAGING_LOCK: &str = ".lock";
+
+/// The shared lock this process holds on each cache entry it reads (see
+/// [`hold`]), kept until it exits: an entry is replaced only under the
+/// exclusive lock, so no process sees a refresh land in the middle of what it
+/// reads.
+static READING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, std::fs::File>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 const REPOSITORY_ENV: [&str; 12] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -337,7 +348,8 @@ impl GitCacheManager {
         }
     }
 
-    /// Compute the expected cache directory for a URL without fetching.
+    /// The cache directory for a URL, without fetching. Like every path this
+    /// cache hands out, it is read only after [`hold`].
     ///
     /// Returns `None` if the URL cannot be parsed.
     pub fn cache_path_for_url(&self, url: &str) -> Option<PathBuf> {
@@ -351,7 +363,7 @@ impl GitCacheManager {
     /// [`GitSource`] internally and delegates to the cache logic.
     pub async fn fetch_url(&self, url: &str, update: UpdateLevel) -> Result<PathBuf> {
         let source = parse_git_url(url)?;
-        self.fetch(&source, url, update).await
+        keep_in_use(self.fetch(&source, url, update).await)
     }
 
     /// Like [`fetch_url`](Self::fetch_url), but also returns the parsed
@@ -363,7 +375,7 @@ impl GitCacheManager {
         update: UpdateLevel,
     ) -> Result<(PathBuf, GitSource)> {
         let source = parse_git_url(url)?;
-        let path = self.fetch(&source, url, update).await?;
+        let path = keep_in_use(self.fetch(&source, url, update).await)?;
         Ok((path, source))
     }
 
@@ -378,10 +390,17 @@ impl GitCacheManager {
     /// [`UpdateLevel::None`], without prompting and within a few seconds under
     /// [`UpdateLevel::Check`], and like a `git clone` the user runs under
     /// [`UpdateLevel::Fetch`].
+    /// A registry refreshed with [`UpdateLevel::Fetch`] fails when other
+    /// Symposium processes kept reading it, since `plugin sync` was asked to
+    /// update it; any other source keeps its cached copy.
     pub async fn fetch_registry_url(&self, url: &str, update: UpdateLevel) -> Result<PathBuf> {
-        match parse_registry_url(url)? {
+        let fetched = match parse_registry_url(url)? {
             GitSource::Remote { url } => self.fetch_remote(&url, update).await,
             source => self.fetch(&source, url, update).await,
+        };
+        match update {
+            UpdateLevel::Fetch => fetched,
+            _ => keep_in_use(fetched),
         }
     }
 
@@ -429,8 +448,8 @@ impl GitCacheManager {
         let at_terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
         let interactive = matches!(update, UpdateLevel::Fetch) && at_terminal;
         let limit = clone_limit(update, interactive);
-        let staging = tempfile::tempdir_in(&self.cache_dir)?;
-        let checkout = staging.path().join("checkout");
+        let staging = self.staging()?;
+        let checkout = staging.path().join("content");
         let mut clone = git(interactive)?;
         clone
             .args(["clone", "--depth", "1", "--quiet"])
@@ -447,46 +466,15 @@ impl GitCacheManager {
             .args(["rev-parse", "HEAD"]);
         let output = run_git(rev_parse, "rev-parse", None).await?;
         let commit_sha = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if cached_commit.as_deref() == Some(commit_sha.as_str()) {
-            return Ok(entry);
-        }
         std::fs::remove_dir_all(&git_dir)?;
-
-        let meta_path = checkout.join(CACHE_META_FILENAME);
-        match meta_path.symlink_metadata() {
-            Ok(found) if found.is_dir() => std::fs::remove_dir_all(&meta_path)?,
-            Ok(_) => std::fs::remove_file(&meta_path)?,
-            Err(_) => {}
-        }
         let meta = PluginCacheMeta {
             commit_sha,
             fetched_at: chrono::Utc::now().to_rfc3339(),
             source_url: url.to_string(),
         };
-        std::fs::File::create_new(&meta_path)?
-            .write_all(serde_json::to_string_pretty(&meta)?.as_bytes())?;
-
-        let previous = staging.path().join("previous");
-        let replaced = match std::fs::rename(&entry, &previous) {
-            Ok(()) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e).context("failed to move the cached registry aside"),
-        };
-        if let Err(e) = std::fs::rename(&checkout, &entry) {
-            if self.read_meta(&entry.join(CACHE_META_FILENAME)).is_some() {
-                return Ok(entry);
-            }
-            if replaced && std::fs::rename(&previous, &entry).is_err() {
-                let kept = staging.keep();
-                return Err(e).with_context(|| {
-                    format!(
-                        "failed to replace the cached registry; the previous copy is in {}",
-                        kept.join("previous").display()
-                    )
-                });
-            }
-            return Err(e).context("failed to move the fetched registry into the cache");
-        }
+        write_meta(&checkout, &meta)?;
+        self.replace(&entry, &checkout, &meta.commit_sha, staging, update)
+            .await?;
         Ok(entry)
     }
 
@@ -532,7 +520,7 @@ impl GitCacheManager {
             if matches!(update, UpdateLevel::Fetch) {
                 tracing::info!(%cache_key, "force-fetching plugin source");
                 let sha = self.client.resolve_commit_sha(source).await?;
-                self.fetch_and_cache_with_sha(source, source_url, &plugin_dir, &meta_path, &sha)
+                self.fetch_and_cache_with_sha(source, source_url, &plugin_dir, &sha, update)
                     .await?;
                 return Ok(plugin_dir);
             }
@@ -547,14 +535,21 @@ impl GitCacheManager {
                         return Ok(plugin_dir);
                     }
                     tracing::info!(%cache_key, "plugin cache is stale, re-fetching");
-                    self.fetch_and_cache_with_sha(
-                        source,
-                        source_url,
-                        &plugin_dir,
-                        &meta_path,
-                        &remote_sha,
-                    )
-                    .await?;
+                    let refreshed = self
+                        .fetch_and_cache_with_sha(
+                            source,
+                            source_url,
+                            &plugin_dir,
+                            &remote_sha,
+                            update,
+                        )
+                        .await;
+                    // Kept because it is being read: try again after the
+                    // debounce, not on every call until then.
+                    if refreshed.as_ref().is_err_and(|e| e.is::<InUse>()) {
+                        self.touch_meta(&meta_path, &meta);
+                    }
+                    refreshed?;
                     return Ok(plugin_dir);
                 }
                 Err(e) => {
@@ -570,7 +565,7 @@ impl GitCacheManager {
 
         // Download and extract (fresh fetch — need to resolve SHA)
         let sha = self.client.resolve_commit_sha(source).await?;
-        self.fetch_and_cache_with_sha(source, source_url, &plugin_dir, &meta_path, &sha)
+        self.fetch_and_cache_with_sha(source, source_url, &plugin_dir, &sha, update)
             .await?;
         Ok(plugin_dir)
     }
@@ -579,63 +574,151 @@ impl GitCacheManager {
         &self,
         source: &GitSource,
         source_url: &str,
-        plugin_dir: &std::path::Path,
-        meta_path: &std::path::Path,
+        plugin_dir: &Path,
         sha: &str,
+        update: UpdateLevel,
     ) -> Result<()> {
         let tarball = self.client.download_tarball(source).await?;
+        let staging = self.staging()?;
+        let content = stage_tarball(&tarball, staging.path(), source)?;
 
-        // Extract to a temp directory first, then move into place
+        write_meta(
+            &content,
+            &PluginCacheMeta {
+                commit_sha: sha.to_string(),
+                fetched_at: chrono::Utc::now().to_rfc3339(),
+                source_url: source_url.to_string(),
+            },
+        )?;
+        self.replace(plugin_dir, &content, sha, staging, update)
+            .await
+    }
+
+    /// A directory to fetch into, beside the entries so that it can be renamed
+    /// into place, after removing what interrupted refreshes left: their lock
+    /// was released when they died.
+    fn staging(&self) -> Result<Staging> {
         std::fs::create_dir_all(&self.cache_dir).with_context(|| {
             format!(
                 "failed to create cache directory `{}`",
                 self.cache_dir.display()
             )
         })?;
-        let temp_dir = tempfile::tempdir_in(&self.cache_dir).with_context(|| {
+        self.remove_abandoned_staging();
+        let dir = tempfile::tempdir_in(&self.cache_dir).with_context(|| {
             format!(
-                "failed to create temp directory for extraction in {}",
+                "failed to create a staging directory in {}",
                 self.cache_dir.display()
             )
         })?;
-
-        extract_tarball(&tarball, temp_dir.path())?;
-
-        // If a subpath is specified, we need to find and move just that subtree
-        let subpath = source.subpath();
-        let source_dir = if subpath.is_empty() {
-            temp_dir.path().to_path_buf()
-        } else {
-            let sub = temp_dir.path().join(subpath);
-            if !sub.is_dir() {
-                bail!(
-                    "path '{}' not found in repository {}",
-                    subpath,
-                    source.repo_id()
-                );
-            }
-            sub
-        };
-
-        // Remove old cache and move new one into place
-        if plugin_dir.exists() {
-            std::fs::remove_dir_all(plugin_dir)
-                .with_context(|| format!("failed to remove old cache: {}", plugin_dir.display()))?;
+        // Locked before it takes its name, so a staging directory whose lock
+        // file is free is one whose refresh died.
+        let starting = dir.path().join("starting");
+        let alive = std::fs::File::create(&starting)?;
+        if let Err(e) = alive.lock() {
+            tracing::debug!(error = %e, "cannot lock the staging directory");
         }
-        // Copy (not rename — source may be a subdirectory of temp_dir)
-        copy_dir_recursive(&source_dir, plugin_dir)?;
+        std::fs::rename(&starting, dir.path().join(STAGING_LOCK))?;
+        Ok(Staging { _alive: alive, dir })
+    }
 
-        // Write meta
-        let meta = PluginCacheMeta {
-            commit_sha: sha.to_string(),
-            fetched_at: chrono::Utc::now().to_rfc3339(),
-            source_url: source_url.to_string(),
+    fn remove_abandoned_staging(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.cache_dir) else {
+            return;
         };
-        let meta_json = serde_json::to_string_pretty(&meta)?;
-        std::fs::write(meta_path, meta_json)?;
-        tracing::trace!(%sha, source_url, "cache meta written");
+        for entry in entries.flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(".tmp") {
+                continue;
+            }
+            let path = entry.path();
+            let old = || {
+                entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|at| at.elapsed().ok())
+                    .is_some_and(|age| age > ABANDONED_AFTER)
+            };
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if old() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                continue;
+            }
+            let abandoned = match std::fs::File::open(path.join(STAGING_LOCK)) {
+                Ok(lock) => lock.try_lock().is_ok(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => old(),
+                Err(_) => false,
+            };
+            if abandoned {
+                tracing::debug!(path = %path.display(), "removing an interrupted refresh");
+                let _ = std::fs::remove_dir_all(&path);
+            }
+        }
+    }
 
-        Ok(())
+    /// Put `content`, a copy of `commit`, in place of `entry` with two
+    /// renames, once no other process holds the entry for reading. Readers
+    /// come and go with each command, so a refresh waits for a moment without
+    /// any, longer the more it was asked for; when none comes, the cached copy
+    /// is kept and the next refresh tries again. A copy of the commit already
+    /// cached is dropped instead.
+    async fn replace(
+        &self,
+        entry: &Path,
+        content: &Path,
+        commit: &str,
+        staging: Staging,
+        update: UpdateLevel,
+    ) -> Result<()> {
+        if self
+            .read_meta(&entry.join(CACHE_META_FILENAME))
+            .is_some_and(|cached| cached.commit_sha == commit)
+        {
+            return Ok(());
+        }
+        let lock_path = entry_lock(entry);
+        let lock = open_lock(&lock_path)?;
+        let held = stop_reading(&lock_path);
+        let deadline = std::time::Instant::now()
+            + match update {
+                UpdateLevel::None => std::time::Duration::ZERO,
+                UpdateLevel::Check => READER_WAIT_CHECK,
+                UpdateLevel::Fetch => READER_WAIT_FETCH,
+            };
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if held {
+                        keep_reading(lock_path, lock);
+                    }
+                    return Err(InUse(entry.to_path_buf()).into());
+                }
+                Err(std::fs::TryLockError::Error(e)) => {
+                    tracing::debug!(entry = %entry.display(), error = %e, "cannot lock the cache entry, replacing it anyway");
+                    break;
+                }
+            }
+        }
+
+        let previous = staging.path().join("previous");
+        let swapped = {
+            let _critical = crate::interrupt::Critical::start();
+            swap_in(entry, content, &previous)
+        };
+        let _ = lock.unlock();
+        if held {
+            keep_reading(lock_path, lock);
+        }
+        if swapped.is_err() && previous.exists() {
+            let kept = staging.dir.keep().join("previous");
+            return swapped.with_context(|| format!("the previous copy is in {}", kept.display()));
+        }
+        swapped
     }
 
     fn read_meta(&self, path: &std::path::Path) -> Option<PluginCacheMeta> {
@@ -665,6 +748,139 @@ impl GitCacheManager {
             let _ = file.persist(path);
         }
     }
+}
+
+/// A refresh that kept the cached copy at this path, because other processes
+/// held it for reading the whole time it waited.
+#[derive(Debug)]
+struct InUse(PathBuf);
+
+impl std::fmt::Display for InUse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "other Symposium processes are reading the cached copy, so it was not replaced; run the command again"
+        )
+    }
+}
+
+impl std::error::Error for InUse {}
+
+fn keep_in_use(fetched: Result<PathBuf>) -> Result<PathBuf> {
+    fetched.or_else(|e| match e.downcast::<InUse>() {
+        Ok(InUse(entry)) => {
+            tracing::warn!(entry = %entry.display(), "kept the cached copy: other Symposium processes are reading it");
+            Ok(entry)
+        }
+        Err(e) => Err(e),
+    })
+}
+
+/// A directory a refresh fetches into. Its lock is held until it is dropped,
+/// or until the process dies, which is how a later refresh tells one in
+/// progress from one that was interrupted.
+struct Staging {
+    _alive: std::fs::File,
+    dir: tempfile::TempDir,
+}
+
+impl Staging {
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+fn entry_lock(entry: &Path) -> PathBuf {
+    let mut name = entry.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    entry.with_file_name(name)
+}
+
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+}
+
+/// Hold the cache entry `entry`, a path [`GitCacheManager`] gave, for reading
+/// until the process exits, so that no refresh replaces it while this process
+/// reads it. Call it before the first read: a process reads one revision of
+/// what it holds for its whole run. An entry that does not exist yet is not
+/// held, since a process that found nothing has nothing a refresh could take
+/// away, and holding it would stop the first fetch.
+pub fn hold(entry: &Path) {
+    let path = entry_lock(entry);
+    if reading().contains_key(&path) {
+        return;
+    }
+    // The lock comes before the look, so a reader arriving during a swap
+    // waits for it to finish.
+    match open_lock(&path) {
+        Ok(lock) => {
+            if let Err(e) = lock.lock_shared() {
+                tracing::debug!(entry = %entry.display(), error = %e, "cannot hold the cache entry for reading");
+            } else if entry.exists() {
+                reading().entry(path).or_insert(lock);
+            }
+        }
+        Err(e) => {
+            tracing::debug!(entry = %entry.display(), error = %e, "cannot hold the cache entry for reading");
+        }
+    }
+}
+
+fn keep_reading(path: PathBuf, lock: std::fs::File) {
+    match lock.lock_shared() {
+        Ok(()) => {
+            reading().entry(path).or_insert(lock);
+        }
+        Err(e) => {
+            tracing::debug!(path = %path.display(), error = %e, "cannot hold the cache entry for reading");
+        }
+    }
+}
+
+/// Whether this process held the entry.
+fn stop_reading(path: &Path) -> bool {
+    reading().remove(path).is_some()
+}
+
+fn reading() -> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, std::fs::File>> {
+    READING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Record `meta` in `dir`, replacing whatever the repository has at that name
+/// without following it.
+fn write_meta(dir: &Path, meta: &PluginCacheMeta) -> Result<()> {
+    let path = dir.join(CACHE_META_FILENAME);
+    match path.symlink_metadata() {
+        Ok(found) if found.is_dir() => std::fs::remove_dir_all(&path)?,
+        Ok(_) => std::fs::remove_file(&path)?,
+        Err(_) => {}
+    }
+    std::fs::File::create_new(&path)?.write_all(serde_json::to_string_pretty(meta)?.as_bytes())?;
+    Ok(())
+}
+
+fn swap_in(entry: &Path, content: &Path, previous: &Path) -> Result<()> {
+    let replaced = match std::fs::rename(entry, previous) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e).context("failed to move the cached copy aside"),
+    };
+    if let Err(e) = std::fs::rename(content, entry) {
+        let e = anyhow::Error::from(e).context("failed to move the fetched copy into the cache");
+        if replaced && let Err(restore) = std::fs::rename(previous, entry) {
+            return Err(e.context(format!("and failed to put the cached copy back: {restore}")));
+        }
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn git_command(interactive: bool, workdir: &Path) -> Result<std::process::Command> {
@@ -734,6 +950,7 @@ async fn run_git(
     what: &str,
     limit: Option<std::time::Duration>,
 ) -> Result<std::process::Output> {
+    let _interruptible = crate::interrupt::Interruptible::start();
     let running = crate::process_tree::output(command);
     let output = match limit {
         Some(limit) => tokio::time::timeout(limit, running)
@@ -756,6 +973,27 @@ async fn run_git(
         );
     }
     Ok(output)
+}
+
+/// Extract `tarball` under `staging` and copy the part of the repository
+/// `source` names into a directory of its own there, which is returned. The
+/// copy follows links, so a link to elsewhere in the repository still holds
+/// its content once that directory is moved into the cache.
+fn stage_tarball(tarball: &[u8], staging: &Path, source: &GitSource) -> Result<PathBuf> {
+    let extracted = staging.join("extracted");
+    extract_tarball(tarball, &extracted)?;
+    let subpath = source.subpath();
+    let selected = extracted.join(subpath);
+    if !subpath.is_empty() && !selected.is_dir() {
+        bail!(
+            "path '{}' not found in repository {}",
+            subpath,
+            source.repo_id()
+        );
+    }
+    let content = staging.join("content");
+    copy_dir_recursive(&selected, &content)?;
+    Ok(content)
 }
 
 /// Extract a gzip tarball, flattening the single top-level directory.
@@ -887,6 +1125,57 @@ mod tests {
         let workdir = PathBuf::from(format!("/tmp/project{separator}1/cache"));
         assert!(git_command(false, &workdir).is_err());
         assert!(git_command(false, Path::new("/tmp/project/cache")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staged_subtree_keeps_what_its_links_point_at() {
+        let mut archive = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
+        let mut add = |path: &str, kind: tar::EntryType, link: Option<&str>, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            if let Some(link) = link {
+                header.set_link_name(link).unwrap();
+            }
+            archive.append_data(&mut header, path, data).unwrap();
+        };
+        add(
+            "repo-sha/shared/notes.md",
+            tar::EntryType::Regular,
+            None,
+            b"shared",
+        );
+        add(
+            "repo-sha/skills/a/SKILL.md",
+            tar::EntryType::Regular,
+            None,
+            b"skill",
+        );
+        add(
+            "repo-sha/skills/a/notes.md",
+            tar::EntryType::Symlink,
+            Some("../../shared/notes.md"),
+            b"",
+        );
+        let tarball = archive.into_inner().unwrap().finish().unwrap();
+        let source = parse_git_url("https://github.com/o/r/tree/main/skills").unwrap();
+
+        let staging = tempfile::tempdir().unwrap();
+        let content = stage_tarball(&tarball, staging.path(), &source).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let entry = cache.path().join("entry");
+        std::fs::rename(&content, &entry).unwrap();
+        drop(staging);
+
+        assert_eq!(
+            std::fs::read_to_string(entry.join("a/notes.md")).unwrap(),
+            "shared"
+        );
     }
 
     #[test]

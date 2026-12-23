@@ -42,7 +42,8 @@ pub fn kill(pid: u32) {
 
 /// Runs `command` like [`Command::output`] without holding a thread.
 /// Dropping the future kills the command, together with everything it started
-/// when [`own_group`] gave it a group of its own.
+/// when [`own_group`] gave it a group of its own, and so does Ctrl-C or SIGTERM
+/// during a git refresh.
 pub async fn output(mut command: Command) -> std::io::Result<Output> {
     let stdout = tempfile::tempfile()?;
     let stderr = tempfile::tempfile()?;
@@ -50,13 +51,18 @@ pub async fn output(mut command: Command) -> std::io::Result<Output> {
         .stdin(Stdio::null())
         .stdout(stdout.try_clone()?)
         .stderr(stderr.try_clone()?);
+    let spawning = crate::interrupt::Critical::start();
+    let child = command.spawn()?;
     let mut running = Running {
-        child: command.spawn()?,
+        tracked: Some(crate::interrupt::Tracked::start(child.id())),
+        child,
         exited: false,
     };
+    drop(spawning);
     let status = loop {
         if let Some(status) = running.child.try_wait()? {
             running.exited = true;
+            running.tracked = None;
             break status;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -71,6 +77,7 @@ pub async fn output(mut command: Command) -> std::io::Result<Output> {
 struct Running {
     child: Child,
     exited: bool,
+    tracked: Option<crate::interrupt::Tracked>,
 }
 
 impl Drop for Running {
@@ -79,6 +86,7 @@ impl Drop for Running {
             kill(self.child.id());
             let _ = self.child.kill();
             let _ = self.child.wait();
+            self.tracked = None;
         }
     }
 }
