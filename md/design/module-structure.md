@@ -198,8 +198,10 @@ projects. The value selects the name and version rules for that PM's
 dependencies. PMs that omit the field use exact names and semver. A PM can
 report `"dependency_format": "python"` under any configured name.
 Hooks cache this map with the dependencies. A new or edited predicate
-can then match the snapshot without starting a PM. Older snapshots need
-a fresh sync and retain consent notices.
+can then match the snapshot without starting a PM. With no `auto-enable`
+or `use` entries, `enabled_dependencies` skips plugin identity lookups
+that would otherwise start the PM. Older snapshots need a fresh sync
+and retain consent notices.
 
 Plugin lookup and consent use `canonical_names`, which can require a remote
 PM call for a new spelling. Predicates use the cached format so they can

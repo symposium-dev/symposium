@@ -148,6 +148,73 @@ async fn project_gates_use_the_cached_workspace_without_dependencies() {
     .unwrap();
 }
 
+/// A new gate must use the cached PM's name and version rules. Editing a
+/// plugin between hooks shouldn't require starting the PM again.
+#[tokio::test]
+async fn dependency_gates_use_the_cached_format_without_starting_the_pm() {
+    use symposium::config::PackageManagerConfig;
+    use symposium::pm::{DependencyFormat, PackageId, WorkspaceInfo};
+    use symposium::workspace_state::WorkspaceState;
+
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugin-hook-decisions0"],
+        async |mut ctx| {
+            let root = &ctx.tempdir;
+            let started = root.join("pm-started");
+            ctx.sym.config.auto_sync = true;
+            ctx.sym.config.package_managers.push(PackageManagerConfig {
+                name: "pypi".into(),
+                command: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    r#"echo started > "$0""#.into(),
+                    started.to_string_lossy().replace('\\', "/"),
+                ],
+            });
+            let workspace = WorkspaceInfo {
+                root: root.clone(),
+                members: vec![],
+                inputs: vec![root.join("uv.lock")],
+                project_pms: [("pypi".into(), DependencyFormat::Python)].into(),
+            };
+            let mut state = WorkspaceState::default();
+            state.record_sync(
+                &ctx.sym,
+                &workspace,
+                &[PackageId::new("pypi", "my-package", "1.4.post1")],
+            );
+            state.save(&ctx.sym, root);
+
+            let manifest = ctx
+                .sym
+                .config_dir()
+                .join("plugins/decisions/Symposium.toml");
+            let plugin = std::fs::read_to_string(&manifest)?;
+            let agent = HookAgent::Claude;
+            for (req, matches) in [("~=1.5", false), ("~=1.4", true)] {
+                std::fs::write(
+                    &manifest,
+                    plugin.replace(
+                        r#"depends-on = ["*"]"#,
+                        &format!(r#"depends-on = ["pypi:My_Package{req}"]"#),
+                    ),
+                )?;
+                let response = respond(&ctx, agent, tool_call("DenyProbe")).await;
+                if matches {
+                    assert_denied(agent, &response, DENY_REASON);
+                } else {
+                    assert!(!String::from_utf8_lossy(&response.stdout).contains(DENY_REASON));
+                }
+                assert!(!started.exists(), "the hook started the PM for {req}");
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// Exit 2 is the plugin contract's other way to block. On a tool call it
 /// becomes the same denial, so it reaches Antigravity (which ignores exit
 /// codes) and keeps its reason on Copilot (which drops it on a non-zero exit).

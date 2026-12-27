@@ -282,6 +282,12 @@ pub async fn enabled_dependencies(
     update: UpdateLevel,
 ) -> Vec<PackageId> {
     let plugins = &sym.config.plugins;
+    // A hook can check dependency gates from the snapshot. Only ask PMs
+    // for plugin identities if there could be an enabled plugin to load.
+    if !plugins.has_enablement_entries() {
+        return Vec::new();
+    }
+
     let used = resolve_used(sym, pms, registry, workspace_root, update).await;
     let mut enabled = Vec::new();
     let mut known = HashSet::new();
