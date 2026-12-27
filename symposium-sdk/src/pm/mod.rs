@@ -173,6 +173,19 @@ impl<P> PluginListing<P> {
     }
 }
 
+/// How `depends-on` compares the direct dependencies a PM reports.
+/// Hooks can evaluate new predicates from a snapshot without calling
+/// [`PackageManager::canonical_names`], which resolves plugin identities.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyFormat {
+    /// Exact package names and semantic versions, as used by Cargo.
+    #[default]
+    Semver,
+    /// Normalized distribution names and PEP 440 versions.
+    Python,
+}
+
 /// The project a package manager finds from the directory it was given at
 /// `initialize`: where its ecosystem says the project is rooted, and what it
 /// holds.
@@ -198,6 +211,9 @@ pub struct ProjectInfo {
     /// deciding whether to sync never needs the PM itself.
     #[serde(default)]
     pub inputs: Vec<PathBuf>,
+    /// Cached with this project so hooks can match dependencies offline.
+    #[serde(default)]
+    pub dependency_format: DependencyFormat,
 }
 
 /// A fetched package: the exact id it resolved to, and the directory holding

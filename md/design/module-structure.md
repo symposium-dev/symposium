@@ -192,10 +192,20 @@ So a package manager cannot make itself trusted or wake a dormant plugin by what
 
 `Workspace` is the per-invocation handle threaded above `pm/`: the PM set plus the two facts about the workspace everything needs, both the package managers' answers, each resolved once and cached. `info()` is where the workspace is: the project the package managers find from the starting directory (for a hook, the payload's `cwd`, see [hook flow](./hook-flow.md)), as root, members and inputs. Where a project is rooted is each ecosystem's own rule, so only a package manager can say; every one that finds a project must report the same root, and a disagreement is an error (`require_info`) rather than a choice. Members outside the root are dropped, since their plugins would be trusted. `dep_ids()` (from `list_deps`) is what it depends on. A package manager that fails to answer is recorded (`failed()`): its silence is not an empty answer, so sync skips its cleanup. `reuse` takes the workspace and dependencies recorded at the last sync instead of asking, which is how a hook event with nothing changed avoids asking (or spawning) any package manager. `Symposium::workspace(cwd)` is the single construction point, so one invocation shares one PM set; that matters little when every PM is in-process and rebuilding the set is nearly free, and a great deal when one is a subprocess and rebuilding means respawning.
 
-`WorkspaceInfo::project_pms` records which package managers found the root.
-`project(pm)` tests membership in this set, independently of the dependency list.
-A hook reuses these names along with the combined workspace. A snapshot
-without them needs a fresh sync, which preserves existing consent notices.
+Each PM that finds the root contributes its `ProjectInfo::dependency_format`
+to `WorkspaceInfo::project_pms`. Keys answer `project(pm)` even for empty
+projects. The value selects the name and version rules for that PM's
+dependencies. PMs that omit the field use exact names and semver. A PM can
+report `"dependency_format": "python"` under any configured name.
+Hooks cache this map with the dependencies. A new or edited predicate
+can then match the snapshot without starting a PM. Older snapshots need
+a fresh sync and retain consent notices.
+
+Plugin lookup and consent use `canonical_names`, which can require a remote
+PM call for a new spelling. Predicates use the cached format so they can
+run offline and preserve Cargo's exact dependency matching. Cargo lookup
+accepts `serde-json` as an alias for `serde_json`, but a predicate for that
+crate must use `serde_json`.
 
 A hook can reuse a snapshot only if every PM that found a project reported
 at least one input. Other PMs can still contribute files to watch. When
@@ -255,7 +265,7 @@ Project, dependency and environment checks share one `Predicate` enum, `Predicat
 - The **`depends-on`** field uses dependency-atom syntax (`serde`, `serde>=1.0`, `npm:react`, `*`; a `Dependency` of optional PM, name and version requirement) and lowers, via `DependsOnList`, to `depends-on(...)` / `depends-on(*)` predicates OR-combined into a single `any(...)` that is appended to the same list. So `depends-on` is sugar — there is no separate dependency-predicate type.
 - The **`predicates`** field uses function-call syntax: `depends-on(<atom>)`, `project(<pm>)`, `shell(<cmd>)` (verbatim arg, `sh -c`, exit 0 holds), `path_exists(<arg>)` (disk, then `$PATH` for bare names), `env(<name>[=<value>])`, `workspace-member()` (the plugin is defined by a member of the active workspace — provenance stamped per plugin into `PredicateContext` via `Plugin::applies`; registry loading stamps false, workspace-plugin loading stamps true), and the combinators `not(<p>)`, `any(<p>, …)`, `all(<p>, …)`. The retired `crate(...)` spelling is rejected with a migration hint, as are the old `crates` fields.
 
-Each gated struct (plugin, skill group, skill, hook, MCP server, subcommand) stores a single merged `predicates: PredicateSet`. Evaluation is `PredicateSet::evaluate(ctx) -> bool` — a predicate is purely a boolean gate. A `depends-on` atom matches a dependency by exact name, from the PM it names or, naming none, from any; a version requirement is checked when the dependency id's version component parses as semver. `collect_dep_names` (crates.io validation) walks all positions regardless. Plugin/group/skill/MCP predicates are evaluated at sync time; hook dispatch evaluates the plugin-level set (so a plugin's `depends-on` now gates its hooks) plus the hook-level set. Hook dispatch threads in the workspace crate list, but resolves it (running cargo) only when some plugin- or hook-level predicate references a *concrete* `depends-on(...)`, or there is crate-plugin expansion to perform — a chained `[[plugins]]` edge or a `[plugins]` enablement entry (`plugins_for_dispatch`) — since expansion evaluates predicates against the crate graph too. A workspace whose plugins have none of these dispatches without a cargo query. See the [predicates reference](../reference/predicates.md).
+Each gated struct (plugin, skill group, skill, hook, MCP server, subcommand) stores a single merged `predicates: PredicateSet`. Evaluation is `PredicateSet::evaluate(ctx) -> bool` — a predicate is purely a boolean gate. A `depends-on` atom can name a PM or match any PM's dependency. The SDK preserves the original requirement across serialization because the PM that will supply a matching dependency is unknown at parse time. `plugin validate` uses `visit_dependencies` to find possible crate names anywhere in the tree. `plugin try` lists alternatives only for a single dependency or a simple `any(...)` of dependencies. Plugin/group/skill/MCP predicates are evaluated at sync time; hook dispatch evaluates the plugin-level set (so a plugin's `depends-on` now gates its hooks) plus the hook-level set. Hook dispatch threads in the workspace crate list, but resolves it (running cargo) only when some plugin- or hook-level predicate references a *concrete* `depends-on(...)`, or there is crate-plugin expansion to perform — a chained `[[plugins]]` edge or a `[plugins]` enablement entry (`plugins_for_dispatch`) — since expansion evaluates predicates against the crate graph too. A workspace whose plugins have none of these dispatches without a cargo query. See the [predicates reference](../reference/predicates.md).
 
 ### `skills.rs` — skill resolution and matching
 

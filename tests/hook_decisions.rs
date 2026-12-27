@@ -135,8 +135,9 @@ async fn project_gates_use_the_cached_workspace_without_dependencies() {
             let mut state = WorkspaceState::load(&ctx.sym, root);
             let last = state.last_sync.as_mut().expect("first hook synced");
             assert!(last.deps.is_empty());
-            assert!(last.project_pms.contains("cargo"));
-            last.project_pms.insert("pypi".into());
+            assert!(last.project_pms.contains_key("cargo"));
+            last.project_pms
+                .insert("pypi".into(), symposium::pm::DependencyFormat::Python);
             state.save(&ctx.sym, root);
             let response = respond(&ctx, agent, tool_call("DenyProbe")).await;
             assert_denied(agent, &response, DENY_REASON);

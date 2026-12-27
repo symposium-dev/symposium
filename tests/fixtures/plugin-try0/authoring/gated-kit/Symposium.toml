@@ -1,5 +1,5 @@
 name = "gated-kit"
-depends-on = ["serde"]
+depends-on = ["serde", "pypi:pydantic>=2,<3"]
 
 [[skills]]
 source.path = "skills"

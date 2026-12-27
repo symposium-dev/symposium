@@ -88,7 +88,9 @@ Other fields, such as `license`, `allowed-tools`, or the agentskills.io `metadat
 
 ## Crate atoms
 
-Crate atoms specify a crate name with an optional version constraint:
+Use a prefix such as `cargo:` to restrict a dependency to a package manager.
+The PM determines how to compare names and versions. For Cargo, a crate
+name can have an optional semver constraint.
 
 - `serde` — any version
 - `tokio>=1.40` — 1.40 or newer
@@ -102,7 +104,7 @@ Crate atoms specify a crate name with an optional version constraint:
 
 Write the atom without spaces. In `depends-on: serde>=1.0,<2.0, tokio`
 the two comparisons both apply to `serde`. A dependency on `tokio` also
-activates the skill. Use `cargo:serde` to restrict the match to Cargo.
+activates the skill.
 
 See [Dependency predicates](./depends-on.md) for the full syntax.
 

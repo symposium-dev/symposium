@@ -215,7 +215,18 @@ fn validate_chained_plugin(raw: RawChainedPlugin) -> Result<ChainedPlugin> {
                             dep.name
                         );
                     }
-                    (dep.name, dep.version.map(|r| r.to_string()))
+                    if dep.name.contains('.') {
+                        bail!("invalid crate name in `source.cargo`: {}", dep.name);
+                    }
+                    let version = dep
+                        .version
+                        .map(|req| {
+                            req.semver()
+                                .context("`source.cargo` needs a semver requirement")
+                                .map(|v| v.to_string())
+                        })
+                        .transpose()?;
+                    (dep.name, version)
                 }
                 _ => bail!("[[plugins]] source.cargo needs a crate name, not `*`"),
             },
@@ -1916,31 +1927,35 @@ fn portability_warnings(plugin: &Plugin) -> Vec<String> {
 
 /// Collect all crate names referenced in predicates across a plugin source directory.
 ///
-/// Scans TOML plugin manifests (skill group `depends-on`) and
-/// standalone SKILL.md files, returning deduplicated crate names: atoms naming
-/// cargo or no package manager, since another's package is no crate.
+/// Only query crates.io for atoms that could match a Cargo dependency.
 /// Items that fail to load are silently skipped.
 pub fn collect_crate_names_in_source_dir(dir: &Path) -> Result<Vec<String>> {
     let contents = scan_source_dir(dir, "")?;
     let mut names = std::collections::BTreeSet::new();
 
-    for plugin_result in contents
+    let mut collect = |dep: &crate::predicate::Dependency| {
+        if dep.pm.as_deref().is_none_or(|pm| pm == crate::pm::CARGO_PM)
+            && !dep.name.contains('.')
+            && dep
+                .version
+                .as_ref()
+                .is_none_or(|req| req.semver().is_some())
+        {
+            names.insert(dep.name.clone());
+        }
+    };
+    for plugin in contents
         .plugins
         .into_iter()
         .filter_map(|(_, plugin)| plugin.ok())
     {
-        plugin_result
-            .manifest
-            .predicates
-            .collect_dep_names(crate::pm::CARGO_PM, &mut names);
-        for group in &plugin_result.manifest.skills {
-            group
-                .predicates
-                .collect_dep_names(crate::pm::CARGO_PM, &mut names);
+        let manifest = plugin.manifest;
+        manifest.predicates.visit_dependencies(&mut collect);
+        for group in &manifest.skills {
+            group.predicates.visit_dependencies(&mut collect);
         }
-        for mcp in &plugin_result.manifest.mcp_servers {
-            mcp.predicates
-                .collect_dep_names(crate::pm::CARGO_PM, &mut names);
+        for mcp in &manifest.mcp_servers {
+            mcp.predicates.visit_dependencies(&mut collect);
         }
     }
 
@@ -2431,6 +2446,19 @@ mod tests {
         assert_eq!(plugin.chained[1].name, "gadget");
         assert_eq!(plugin.chained[1].version.as_deref(), Some("2"));
         assert!(!plugin.chained[1].predicates.is_empty());
+    }
+
+    /// A Cargo source must remain a crate and a semver requirement even
+    /// though a dependency predicate can also name a Python distribution.
+    #[test]
+    fn chained_cargo_sources_reject_python_atoms() {
+        for atom in ["widget.lib", "widget~=1.4", "pypi:widget"] {
+            let err = from_str(&format!(
+                "name = 'recs'\n[[plugins]]\nsource.cargo = '{atom}'"
+            ))
+            .unwrap_err();
+            assert!(err.to_string().contains("source.cargo"), "{err}");
+        }
     }
 
     #[test]
@@ -3226,10 +3254,9 @@ mod tests {
         assert_eq!(plugin.manifest.name, "my-crate");
         assert!(!plugin.manifest.requires_use);
         let mut deps = std::collections::BTreeSet::new();
-        plugin
-            .manifest
-            .predicates
-            .collect_dep_names(crate::pm::CARGO_PM, &mut deps);
+        plugin.manifest.predicates.visit_dependencies(|dep| {
+            deps.insert(dep.name.clone());
+        });
         assert_eq!(deps.into_iter().collect::<Vec<_>>(), ["serde", "tokio"]);
         assert_eq!(plugin.manifest.skills.len(), 1);
     }
@@ -3314,7 +3341,7 @@ mod tests {
                 depends-on = ["*"]
 
                 [[skills]]
-                depends-on = ["serde", "cargo:serde_json>=1.0", "npm:react"]
+                depends-on = ["serde", "cargo:serde_json>=1.0", "npm:react", "zope.interface", "wheel~=1.0"]
                 source.path = "skills"
             "#},
             ),
@@ -3333,8 +3360,8 @@ mod tests {
         ]);
 
         let names = collect_crate_names_in_source_dir(tmp.path()).unwrap();
-        // BTreeSet means sorted output. Another package manager's package is
-        // not looked up on crates.io.
+        // Only look up atoms that could match a crate. A package from
+        // another PM or a Python-only requirement cannot match one.
         assert_eq!(names, vec!["anyhow", "serde", "serde_json"]);
     }
 

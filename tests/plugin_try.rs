@@ -239,7 +239,7 @@ async fn try_leaves_a_gated_plugin_to_its_gate() {
                 "{events:#?}"
             );
             for expected in [
-                "`gated-kit` activates only in workspaces that depend on `serde`, as it does for its users",
+                "`gated-kit` activates only in workspaces that depend on `pypi:pydantic>=2,<3` or `serde`, as it does for its users",
                 "no skill of `gated-kit` applies in this workspace, so none is installed here",
             ] {
                 assert!(messages.iter().any(|m| m == expected), "{messages:#?}");

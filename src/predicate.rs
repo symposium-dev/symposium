@@ -24,7 +24,7 @@ pub use symposium_sdk::predicate::syntax::{
     validate_custom_predicate_name,
 };
 
-use crate::pm::{PackageId, WorkspaceInfo};
+use crate::pm::{DependencyFormat, PackageId, WorkspaceInfo};
 use crate::predicate_cache::{
     CacheEntry, CacheTtl, Fingerprints, PredicateCache, WatchSet, cache_key, now_ms,
 };
@@ -43,7 +43,14 @@ impl PredicateEval for Predicate {
     /// false.
     fn evaluate(&self, ctx: &mut PredicateContext) -> bool {
         match self {
-            Predicate::DependsOn(wanted) => ctx.deps.iter().any(|dep| dep_matches(dep, wanted)),
+            Predicate::DependsOn(wanted) => ctx.deps.iter().any(|dep| {
+                let format = ctx
+                    .workspace
+                    .and_then(|ws| ws.project_pms.get(&dep.pm))
+                    .copied()
+                    .unwrap_or_default();
+                dep_matches(dep, wanted, format)
+            }),
             Predicate::DependsOnWildcard => true,
             Predicate::Shell(cmd) => run_shell(cmd, ctx.cwd.as_deref()),
             Predicate::PathExists(arg) => path_exists(arg, ctx.cwd.as_deref()),
@@ -51,7 +58,7 @@ impl PredicateEval for Predicate {
             Predicate::WorkspaceMember => ctx.workspace_member,
             Predicate::Project(pm) => ctx
                 .workspace
-                .is_some_and(|workspace| workspace.project_pms.contains(pm)),
+                .is_some_and(|workspace| workspace.project_pms.contains_key(pm)),
             Predicate::Not(inner) => !inner.evaluate(ctx),
             Predicate::Any(children) => children.iter().any(|p| p.evaluate(ctx)),
             Predicate::All(children) => children.iter().all(|p| p.evaluate(ctx)),
@@ -248,17 +255,38 @@ fn watch_set_from_entry(entry: &CacheEntry) -> WatchSet {
     }
 }
 
-/// A dependency id satisfies a `depends-on` atom when the name matches
-/// exactly and, when the atom carries a version requirement, the id's
-/// version component parses as semver and satisfies it. An atom that names no
-/// package manager matches a dependency from any.
-fn dep_matches(dep: &PackageId, wanted: &Dependency) -> bool {
-    wanted.pm.as_ref().is_none_or(|pm| *pm == dep.pm)
-        && dep.name == wanted.name
-        && wanted
-            .version
-            .as_ref()
-            .is_none_or(|req| semver::Version::parse(&dep.version).is_ok_and(|v| req.matches(&v)))
+/// Each candidate supplies its own comparison rules, including when the
+/// predicate doesn't name a PM. A versionless predicate only needs the name.
+fn dep_matches(dep: &PackageId, wanted: &Dependency, format: DependencyFormat) -> bool {
+    if wanted.pm.as_ref().is_some_and(|pm| *pm != dep.pm) {
+        return false;
+    }
+    let same_name = match format {
+        DependencyFormat::Semver => dep.name == wanted.name,
+        DependencyFormat::Python => {
+            python_name(&dep.name).eq_ignore_ascii_case(&python_name(&wanted.name))
+        }
+    };
+    if !same_name {
+        return false;
+    }
+    let Some(req) = &wanted.version else {
+        return true;
+    };
+    match format {
+        DependencyFormat::Semver => req
+            .semver()
+            .is_some_and(|spec| dep.version.parse().is_ok_and(|v| spec.matches(&v))),
+        DependencyFormat::Python => req
+            .python()
+            .is_some_and(|spec| dep.version.parse().is_ok_and(|v| spec.contains(&v))),
+    }
+}
+
+fn python_name(name: &str) -> std::borrow::Cow<'_, str> {
+    static SEPARATORS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[-_.]+").unwrap());
+    SEPARATORS.replace_all(name, "-")
 }
 
 // --- environment evaluation ---
@@ -495,7 +523,7 @@ mod tests {
             Predicate::DependsOn(Dependency {
                 pm: None,
                 name: "serde".into(),
-                version: Some(semver::VersionReq::parse(">=1.0").unwrap()),
+                version: Some(">=1.0".parse().unwrap()),
             })
         );
         assert_eq!(parse_dep_atom("*").unwrap(), Predicate::DependsOnWildcard);
@@ -520,6 +548,56 @@ mod tests {
         assert!(holds("depends-on(npm:react>=18)"));
         assert!(!holds("depends-on(npm:react<18)"));
         assert!(holds("depends-on(react)"));
+    }
+
+    /// In a Cargo range, `=` means compatible and `==` means exact
+    /// regardless of which constraint the author wrote first.
+    #[test]
+    fn cargo_range_comparators_are_order_independent() {
+        let deps = ws(&[("serde", "1.2.3")]);
+        for (constraint, expected) in [("=1.1.0", true), ("==1.2.3", true), ("==1.1.0", false)] {
+            for range in [format!(">=1,{constraint}"), format!("{constraint},>=1")] {
+                let input = format!("depends-on(cargo:serde{range})");
+                let predicate = parse(&input).unwrap();
+                assert_eq!(predicate.to_string(), input);
+                assert_eq!(predicate.evaluate(&mut ctx(&deps)), expected, "{input}");
+            }
+        }
+    }
+
+    /// An unqualified atom uses the rules of each candidate. A Python
+    /// alias must not change which names or versions match Cargo packages.
+    #[test]
+    fn dependency_matching_uses_the_reporting_pm_format() {
+        let workspace = WorkspaceInfo {
+            root: "workspace".into(),
+            members: vec![],
+            inputs: vec![],
+            project_pms: [
+                ("cargo".into(), DependencyFormat::Semver),
+                ("mirror".into(), DependencyFormat::Python),
+            ]
+            .into(),
+        };
+        let deps = [
+            PackageId::new("cargo", "some_lib", "1.4.1"),
+            PackageId::new("mirror", "some-lib", "1.4.post1"),
+        ];
+        let holds = |input: &str| {
+            PredicateSet::from_depends_on(input)
+                .unwrap()
+                .evaluate(&mut ctx(&deps).with_workspace(Some(&workspace)))
+        };
+
+        assert!(holds("Some._-Lib~=1.4"));
+        assert!(holds("mirror:Some.Lib==1.4.post1"));
+        assert!(holds("mirror:some_lib>=1.4,!=1.4.1"));
+        assert!(!holds("mirror:some_lib>=1.4,!=1.4.post1"));
+        assert!(!holds("mirror:some_lib^1.4"));
+        assert!(!holds("cargo:some-lib"));
+        assert!(!holds("cargo:some_lib!=1.4.0"));
+        assert!(holds("cargo:some_lib=1.4.0"));
+        assert!(!holds("cargo:some_lib==1.4.0"));
     }
 
     #[test]
@@ -671,7 +749,9 @@ mod tests {
     fn collect_and_references_walk_the_tree() {
         let p = parse("any(depends-on(serde), not(depends-on(tokio)))").unwrap();
         let mut names = std::collections::BTreeSet::new();
-        p.collect_dep_names(crate::pm::CARGO_PM, &mut names);
+        p.visit_dependencies(&mut |dep| {
+            names.insert(dep.name.clone());
+        });
         assert_eq!(
             names.into_iter().collect::<Vec<_>>(),
             vec!["serde", "tokio"]
@@ -855,7 +935,9 @@ mod tests {
             arg: "x".into(),
         };
         let mut names = std::collections::BTreeSet::new();
-        p.collect_dep_names(crate::pm::CARGO_PM, &mut names);
+        p.visit_dependencies(&mut |dep| {
+            names.insert(dep.name.clone());
+        });
         assert!(names.is_empty());
     }
 

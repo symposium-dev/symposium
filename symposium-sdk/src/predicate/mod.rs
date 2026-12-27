@@ -23,7 +23,8 @@ pub mod syntax;
 
 pub use syntax::{
     BUILTIN_PREDICATE_NAMES, Dependency, DependsOnList, Predicate, PredicateSet,
-    parse_comma_separated, parse_dep_atom, parse_predicate, validate_custom_predicate_name,
+    VersionRequirement, parse_comma_separated, parse_dep_atom, parse_predicate,
+    validate_custom_predicate_name,
 };
 
 /// A record emitted by a custom predicate on stdout. Each event describes an

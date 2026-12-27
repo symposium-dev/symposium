@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Symposium;
-use crate::pm::{PackageId, WorkspaceInfo};
+use crate::pm::{DependencyFormat, PackageId, WorkspaceInfo};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WorkspaceState {
@@ -50,9 +50,9 @@ pub struct LastSync {
     pub deps: Vec<PackageId>,
     pub inputs: BTreeMap<PathBuf, Option<u64>>,
     /// Every workspace has at least one PM that found its root. An empty
-    /// set marks an older snapshot without losing the rest of the state.
-    #[serde(default, rename = "project-pms")]
-    pub project_pms: BTreeSet<String>,
+    /// map marks an older snapshot without losing the rest of the state.
+    #[serde(default, rename = "dependency-formats")]
+    pub project_pms: BTreeMap<String, DependencyFormat>,
     #[serde(default, rename = "config-hash")]
     config_hash: Option<String>,
 }
@@ -185,7 +185,10 @@ mod tests {
             root: dir.to_path_buf(),
             members: vec![dir.join("member")],
             inputs: vec![dir.join("lock")],
-            project_pms: BTreeSet::from(["cargo".into(), "pypi".into()]),
+            project_pms: BTreeMap::from([
+                ("cargo".into(), DependencyFormat::Semver),
+                ("pypi".into(), DependencyFormat::Python),
+            ]),
         }
     }
 
@@ -221,7 +224,8 @@ mod tests {
         old["last-sync"]
             .as_object_mut()
             .unwrap()
-            .remove("project-pms");
+            .remove("dependency-formats");
+        old["last-sync"]["project-pms"] = serde_json::json!(["cargo"]);
         let loaded = serde_json::from_value::<WorkspaceState>(old).unwrap();
         assert!(loaded.fresh(&sym).is_none());
         assert!(loaded.surfaced.contains(&pending));
