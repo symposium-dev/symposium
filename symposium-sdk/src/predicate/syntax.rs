@@ -256,13 +256,21 @@ enum RawDependsOnList {
 impl DependsOnList {
     /// Parse comma-separated dependency atoms (`serde, tokio>=1.0, npm:react, *`).
     ///
-    /// Commas inside balanced parentheses are preserved so that custom
-    /// predicates like `battery_pack(a, b)` are not split incorrectly.
+    /// A comparator after a comma continues a range on the same dependency.
     pub fn parse(input: &str) -> Result<Self> {
-        let atoms = split_top_level(input)
+        let mut atoms: Vec<String> = Vec::new();
+        for part in input.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if part.starts_with(['<', '>', '=', '^', '~'])
+                && let Some(atom) = atoms.last_mut()
+            {
+                atom.push(',');
+                atom.push_str(part);
+            } else {
+                atoms.push(part.to_owned());
+            }
+        }
+        let atoms = atoms
             .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
             .map(|s| {
                 parse_dep_atom(s)
                     .with_context(|| format!("failed to parse depends-on predicate: {s:?}"))

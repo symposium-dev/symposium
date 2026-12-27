@@ -613,6 +613,16 @@ mod tests {
         assert!(parse("depends-on(*)").unwrap().evaluate(&mut ctx(&[])));
     }
 
+    /// In skill frontmatter, one dependency must satisfy both bounds.
+    /// A different package following the range is a separate alternative.
+    #[test]
+    fn a_version_range_in_frontmatter_matches_one_dependency() {
+        let gate = PredicateSet::from_depends_on("serde>=1,<2, tokio").unwrap();
+        assert!(gate.evaluate(&mut ctx(&ws(&[("serde", "1.5.0")]))));
+        assert!(gate.evaluate(&mut ctx(&ws(&[("tokio", "2.0.0")]))));
+        assert!(!gate.evaluate(&mut ctx(&ws(&[("serde", "0.9.0"), ("serde", "2.0.0")]))));
+    }
+
     #[test]
     fn evaluate_combinators() {
         let w = ws(&[("serde", "1.0.0")]);

@@ -44,7 +44,7 @@ Further rules:
 
 - Write the atom without spaces. `serde >=1.0` is rejected; write `serde>=1.0`.
 - Names match exactly, as the package is published: a `serde-json` atom does not match the `serde_json` crate.
-- In TOML, an atom may carry a comma-separated range, every part of which must hold: `"serde>=1.0,<2.0"`. SKILL.md frontmatter splits `depends-on` on commas, so a range cannot be written there; use `predicates: depends-on(serde>=1.0,<2.0)` instead.
+- A range such as `serde>=1.0,<2.0` requires one dependency to satisfy both bounds. In skill frontmatter a comma before a new name starts another alternative, as in `depends-on: serde>=1,<2, tokio`.
 
 Predicates match against **direct** workspace dependencies only, not transitive ones.
 
