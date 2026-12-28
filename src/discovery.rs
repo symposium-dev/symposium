@@ -1045,7 +1045,7 @@ mod tests {
     /// Hook dispatch, `--help` and subcommand dispatch build the active set at
     /// `UpdateLevel::None`, so a `use` entry for a crate that is neither a
     /// dependency nor cached is skipped without a crates.io search or a cargo
-    /// process; `sync` resolves it at `Check`.
+    /// process. `sync --update check` can resolve it online.
     #[tokio::test]
     async fn resolving_use_entries_without_update_stays_offline() {
         let tmp = tempfile::tempdir().unwrap();
