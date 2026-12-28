@@ -1,6 +1,8 @@
-//! Python dependencies and their local Symposium plugins.
+//! Python dependencies and their Symposium plugins.
 //! Both backends report the same PyPI identities over the SDK's stdio protocol.
 
+mod archive;
+mod artifact;
 mod environment;
 mod options;
 mod plugin;
@@ -8,13 +10,15 @@ mod project;
 mod requirements;
 mod resolve;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use options::Options;
-use resolve::Dependency;
+use plugin::Root;
+use resolve::{Content, Dependency};
 use std::path::PathBuf;
 use symposium_sdk::pm::{
-    PackageId, PackageManager, PluginListing, ProjectInfo, UnvalidatedPlugin, UpdateLevel,
+    FetchedPackage, PackageId, PackageManager, PluginListing, ProjectInfo, UnvalidatedPlugin,
+    UpdateLevel,
 };
 use tokio::sync::OnceCell;
 use uv_normalize::PackageName;
@@ -22,6 +26,8 @@ use uv_normalize::PackageName;
 struct PypiPm {
     options: Options,
     workspace: Option<PathBuf>,
+    cache: PathBuf,
+    _temporary: Option<tempfile::TempDir>,
     snapshot: OnceCell<Snapshot>,
 }
 
@@ -49,6 +55,30 @@ impl PypiPm {
                 Ok(Snapshot { info, deps })
             })
             .await
+    }
+
+    async fn package(
+        &self,
+        id: &PackageId,
+        update: UpdateLevel,
+    ) -> Result<Option<(PackageId, Root)>> {
+        if id.pm != self.name() {
+            return Ok(None);
+        }
+        let name: PackageName = id.name.parse()?;
+        if let Some(dep) = self.dependencies().await?.iter().find(|d| d.name == name) {
+            if !dep.matches_version(&id.version)? {
+                return Ok(None);
+            }
+            let resolved = dep.id();
+            let root = match &dep.content {
+                Some(Content::Local(root)) => Some(root.clone()),
+                Some(Content::Archive(file)) => file.open(&self.cache, &resolved, update).await?,
+                None => None,
+            };
+            return Ok(root.map(|root| (resolved, root)));
+        }
+        Ok(None)
     }
 
     async fn dependencies(&self) -> Result<&[Dependency]> {
@@ -89,12 +119,9 @@ impl PackageManager for PypiPm {
         let mut listing = PluginListing::complete(vec![]);
         for dep in self.dependencies().await? {
             let id = dep.id();
-            if let Some(root) = &dep.root
-                && deps.contains(&id)
-            {
-                match root.load(&id) {
-                    Ok(Some(plugin)) => listing.plugins.push(plugin),
-                    Ok(None) => {}
+            if deps.contains(&id) {
+                match self.load_plugin(&id, UpdateLevel::None).await {
+                    Ok(plugins) => listing.plugins.extend(plugins),
                     Err(e) => listing.errors.push(format!("{id}: {e:#}")),
                 }
             }
@@ -105,21 +132,23 @@ impl PackageManager for PypiPm {
     async fn load_plugin(
         &self,
         id: &PackageId,
-        _update: UpdateLevel,
+        update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
-        if id.pm != self.name() {
+        let Some((id, root)) = self.package(id, update).await? else {
             return Ok(vec![]);
-        }
-        let name = self.canonical_name(&id.name);
-        for dep in self.dependencies().await? {
-            if dep.name.as_ref() == name
-                && let Some(root) = &dep.root
-                && dep.matches_version(&id.version)?
-            {
-                return Ok(root.load(&dep.id())?.into_iter().collect());
-            }
-        }
-        Ok(vec![])
+        };
+        Ok(root.load(&id)?.into_iter().collect())
+    }
+
+    async fn fetch(&self, id: &PackageId, update: UpdateLevel) -> Result<FetchedPackage> {
+        let (id, root) = self
+            .package(id, update)
+            .await?
+            .with_context(|| format!("no local content for {id}"))?;
+        Ok(FetchedPackage {
+            id,
+            root: root.path,
+        })
     }
 }
 
@@ -127,8 +156,17 @@ impl PackageManager for PypiPm {
 async fn main() -> Result<()> {
     let options = Options::parse();
     symposium_sdk::pm::server::run(|params| async move {
+        let (cache, temporary) = match params.cache_dir {
+            Some(cache) => (cache, None),
+            None => {
+                let tmp = tempfile::tempdir()?;
+                (tmp.path().to_owned(), Some(tmp))
+            }
+        };
         Ok(PypiPm {
             options,
+            cache,
+            _temporary: temporary,
             workspace: params.workspace,
             snapshot: OnceCell::new(),
         })

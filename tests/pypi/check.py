@@ -186,7 +186,7 @@ dev = ["testtool"]
     # Only the discovered workspace determines which version to report.
     other = root / "other"
     other.mkdir()
-    wheel(wheels, "demo_name", "2.2", plugin="demo-name")
+    wheel(wheels, "demo_name", "2.2", plugin="wrong-version")
     (other / "pyproject.toml").write_text("""[project]
 name = "other"
 version = "1"
@@ -214,14 +214,23 @@ find-links = ["../wheels"]
     assert [p["id"]["name"] for p in result["plugins"]] == ["indirect"], result
     assert "demo-name" in result["errors"][0]
     broken.unlink()
-    # A direct install, even at the same version, cannot supply content
-    # for the locked index package. Neither can a different index version.
+    # A matching installation without a plugin is authoritative even
+    # when the wheelhouse contains guidance for the same version.
+    payload.rename(payload.with_name("no-plugin"))
+    sync(root, start, expected, states={"demo-name": None})
+    payload.with_name("no-plugin").rename(payload)
+
+    # A direct install or a different version cannot supply a locked
+    # index package's plugin. The locked wheel must still work offline.
     run(sys.executable, "-m", "pip", "--python", ".venv", "install", "--no-index",
         "--force-reinstall", "--no-deps", wheels / "demo_name-2.1-py3-none-any.whl", cwd=root)
-    sync(root, start, expected, states={"demo-name": None})
+    broken.write_text("[wrong-source")
+    sync(root, start, expected, consent=scoped, states={"demo-name": "active"})
+    broken.unlink()
     run(sys.executable, "-m", "pip", "--python", ".venv", "install", "--no-index",
         "--find-links", wheels, "demo-name==2.2", cwd=root)
-    sync(root, start, expected, states={"demo-name": None})
+    sync(root, start, expected, consent=scoped, states={"demo-name": "active"})
+    assert wheels / "demo_name-2.1-py3-none-any.whl" in map(Path, discover(start)[0]["inputs"])
     # A partial install cannot invalidate the lock.
     stale = metadata.parent.with_name("demo_name-2.2.dist-info") / "METADATA"
     stale.write_bytes(b"\xff")

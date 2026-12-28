@@ -76,6 +76,7 @@ process-wrap = { version = "10.0.1", default-features = false, features = ["toki
 uv-pep508 = "0.0.29"
 uv-normalize = "0.0.29"
 glob = "0.3"
+zip = { version = "8", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

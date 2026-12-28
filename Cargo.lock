@@ -3366,6 +3366,7 @@ dependencies = [
  "uuid",
  "uv-normalize",
  "uv-pep508",
+ "zip",
 ]
 
 [[package]]

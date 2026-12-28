@@ -1,4 +1,5 @@
 use crate::{
+    artifact::{Artifact, File},
     environment::{self, Distribution, Environment},
     options::{Backend, Options},
     plugin::Root,
@@ -18,7 +19,12 @@ use uv_pep508::{
 pub struct Dependency {
     pub name: PackageName,
     pub version: Version,
-    pub root: Option<Root>,
+    pub content: Option<Content>,
+}
+
+pub enum Content {
+    Local(Root),
+    Archive(Artifact),
 }
 
 impl Dependency {
@@ -55,7 +61,7 @@ impl Dependency {
         Ok(Self {
             name: dist.name,
             version,
-            root,
+            content: root.map(Content::Local),
         })
     }
 }
@@ -152,6 +158,10 @@ struct LockedPackage {
     version: Option<Version>,
     directory: Option<Directory>,
     index: Option<String>,
+    #[serde(default)]
+    wheels: Vec<File>,
+    sdist: Option<File>,
+    archive: Option<File>,
     marker: Option<MarkerTree>,
     requires_python: Option<VersionSpecifiers>,
 }
@@ -220,30 +230,41 @@ async fn locked(
         if let Some(spec) = &package.requires_python {
             check_python(spec, env)?;
         }
-        let (version, root) = if let Some(directory) = package.directory {
+        let (version, content) = if let Some(directory) = package.directory {
             let (version, root) = Root::source(
                 project.root().join(directory.path),
                 &package.name,
                 package.version.as_ref(),
                 inputs,
             )?;
-            (version, Some(root))
+            (version, Some(Content::Local(root)))
         } else {
             let version = package
                 .version
                 .with_context(|| format!("{} has no exact locked version", package.name))?;
-            let root = if package.index.is_some() {
-                env.index_payload(&package.name, &version)
-                    .map(|path| Root::wheel(path, inputs))
+            let content = if package.index.is_some()
+                && let Some(dist) = env.installed_index(&package.name, &version)
+            {
+                // An installed distribution without a plugin is authoritative too.
+                dist.payload
+                    .clone()
+                    .map(|path| Content::Local(Root::wheel(path, inputs)))
             } else {
-                None
+                let files = package
+                    .wheels
+                    .into_iter()
+                    .chain(package.sdist)
+                    .chain(package.archive);
+                let artifact = Artifact::select(files, Some(project.root()));
+                inputs.extend(artifact.as_ref().and_then(Artifact::local_path));
+                artifact.map(Content::Archive)
             };
-            (version, root)
+            (version, content)
         };
         available.push(Dependency {
             name: package.name,
             version,
-            root,
+            content,
         });
     }
     Ok(available)
