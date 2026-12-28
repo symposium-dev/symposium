@@ -24,3 +24,17 @@ Discovery works offline without `node_modules` and never runs project scripts.
 
 Workspace entries can be directories or patterns such as `packages/*`.
 Recursive globs, exclusions, Yarn and pnpm lockfiles are unsupported.
+
+## Plugins in installed packages
+
+Ship `Symposium.toml`, `skills/` or an Agent Plugins manifest at the root
+of the published package. Check the contents with `npm pack --dry-run`.
+Symposium looks in the locked `node_modules` directory and checks the
+installed name and version against the lock. It skips linked directories.
+When members depend on different versions, the highest locked version
+is the one offered for consent and loaded by name. A chained reference
+can request a specific version.
+
+A dependency can offer a plugin without enabling it. Run
+`symposium use @org/ui` to enable that package's plugin. A recommendation
+can load it with `source.package = { pm = "npm", name = "@org/ui" }`.

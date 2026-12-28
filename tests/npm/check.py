@@ -89,7 +89,10 @@ def fixture(root):
     write(client, name="client", version="1.0.0", dependencies={"lib": "*"},
           devDependencies={"tools": "file:../../tools.tgz"})
     write(lib, name="lib", version="1.0.0")
-    (root / "ui.tgz").write_bytes(package("@org/ui", "1.2.3"))
+    skill = "---\nname: ui-help\ndescription: Guidance for UI\n---\nUI\n"
+    files = {"Symposium.toml": '[[skills]]\nsource.path = "guides"\n',
+             "guides/ui-help/SKILL.md": skill}
+    (root / "ui.tgz").write_bytes(package("@org/ui", "1.2.3", files))
     (root / "tools.tgz").write_bytes(package("tools", "2.0.0"))
     discover(client, "missing npm lockfile")
     run(shutil.which("npm"), "install", "--offline", "--no-audit", "--no-fund",
@@ -113,6 +116,31 @@ def fixture(root):
     states = sync(client, config)
     assert states["frontend"] == states["npm-guide"] == "active", states
     assert states["wrong"] == "dormant", states
+    # Only a matching installation can offer guidance. Consent is
+    # required even when a trusted recommendation matches the dependency.
+    ui = root / "node_modules/@org/ui"
+    assert {ui / "guides/ui-help/SKILL.md", ui / "mcp.json"} <= set(map(Path, info["inputs"]))
+    if os.name != "nt":
+        alias = root / "alias"
+        alias.symlink_to(client)
+        assert Path(discover(alias)[0]["root"]) == root
+    installed = root / ".agents/skills/ui-help/SKILL.md"
+    assert states["@org/ui"] == "candidate" and not installed.exists(), states
+    states = sync(client, config, use=["@org/ui"])
+    assert states["@org/ui"] == "active" and installed.is_file(), states
+    pkg = dict(pm="npm", name="@org/ui", version="^1")
+    hit, miss = rpc(root, ("load_plugin", {"id": pkg}),
+                    ("load_plugin", {"id": dict(pkg, version="1.0.0")}))
+    assert Path(hit["result"]["plugins"][0]["root"]) == ui, hit
+    assert miss["result"]["plugins"] == [], miss
+    # One damaged installation must not hide other locked dependencies.
+    (ui / "package.json").write_text("{")
+    assert discover(client)[1] == [("@org/ui", "1.2.3"), ("tools", "2.0.0")]
+    assert "error" in rpc(root, ("load_plugin", {"id": pkg}))[0]
+    write(ui, name="@org/ui", version="1.0.0")
+    assert rpc(root, ("load_plugin", {"id": pkg}))[0]["result"]["plugins"] == []
+    write(ui, name="different", version="1.2.3")
+    assert rpc(root, ("load_plugin", {"id": pkg}))[0]["result"]["plugins"] == []
     assert lock.read_bytes() == before
 
     # A nested version shadows the root installation for that member.
@@ -123,6 +151,23 @@ def fixture(root):
     tree["packages"]["node_modules/indirect"] = {"version": "1.0.0"}
     (root / "npm-shrinkwrap.json").write_text(json.dumps(tree))
     assert discover(client)[1] == [("@org/ui", "1.2.3"), ("tools", "2.1.0")]
+    # The version offered for consent must be the version loaded by
+    # name, even when lexical ordering differs from semver ordering.
+    tree["packages"][""]["dependencies"] = {"tools": "*"}
+    app = json.loads((root / "package.json").read_text())
+    app["dependencies"] = {"tools": "*"}
+    write(root, **app)
+    tree["packages"]["node_modules/tools"]["version"] = "10.0.0"
+    (root / "npm-shrinkwrap.json").write_text(json.dumps(tree))
+    for path, version in [(root, "10.0.0"), (client, "2.1.0")]:
+        tools = path / "node_modules/tools"
+        write(tools, name="tools", version=version)
+        (tools / "Symposium.toml").write_text('description = "package"')
+    ids = [dict(pm="npm", name="tools", version=v) for v in ("2.1.0", "10.0.0")]
+    offers, loaded = rpc(client, ("active_plugins", {"deps": ids}),
+                         ("load_plugin", {"id": dict(ids[0], version="*")}))
+    for response in (offers, loaded):
+        assert response["result"]["plugins"][0]["id"] == ids[1], response
     write(client, name="client", dependencies={"lib": "*"})
     discover(client, "stale")
 

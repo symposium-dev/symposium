@@ -22,7 +22,11 @@ pub struct Root {
 
 impl Root {
     pub fn new(path: PathBuf, metadata: Option<toml::Value>, inputs: &mut Vec<PathBuf>) -> Self {
-        inputs.extend([path.join(MANIFEST_FILE), path.join(AGENT_PLUGIN_FILE)]);
+        inputs.extend([
+            path.join(MANIFEST_FILE),
+            path.join(AGENT_PLUGIN_FILE),
+            path.join("mcp.json"),
+        ]);
         let has_skills = skill_inputs(&path, Path::new(DEFAULT_SKILLS_PATH), inputs);
         let root = Self {
             path,
