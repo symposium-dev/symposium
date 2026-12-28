@@ -425,11 +425,7 @@ impl RawConfig {
         let mut seen: Vec<&str> = Vec::new();
         for pm in &self.package_managers {
             let name = pm.name.as_str();
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-            {
+            if !symposium_sdk::pm::is_valid_pm_name(name) {
                 return Err(format!(
                     "`[[package-manager]]` name {name:?} must be letters, digits, `_` and `-`"
                 ));

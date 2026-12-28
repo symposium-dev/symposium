@@ -119,6 +119,44 @@ async fn sync_forwards_the_update_level_to_the_package_manager() {
     .unwrap();
 }
 
+/// A chained reference vouches for the package without an enablement entry.
+/// The named PM gets its own version syntax unchanged, even during offline sync.
+#[tokio::test]
+async fn chained_package_reaches_the_named_pm_with_its_requirement() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let ws = workspace(root, &content(root)?, "ok", "demo")?;
+            std::fs::write(
+                ctx.sym
+                    .config_dir()
+                    .join("plugins/gateless-plugin/Symposium.toml"),
+                r#"
+                    name = "recs"
+                    depends-on = ["widget_lib"]
+                    [[plugins]]
+                    source.package = { pm = "demo", name = "widget_lib", version = "~=1.0" }
+                "#,
+            )?;
+
+            symposium::sync::sync(&ctx.sym, &ws, UpdateLevel::None).await?;
+            let load = last_load(root)?;
+            assert_eq!(load.id, PackageId::new("demo", "widget_lib", "~=1.0"));
+            assert_eq!(load.update, UpdateLevel::None);
+            assert!(
+                root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md")
+                    .is_file()
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 async fn check_load_error_cleanup(mode: &str, preserve: bool) {
     with_fixture(
         TestMode::SimulationOnly,

@@ -250,6 +250,9 @@ pub struct RawChainedPlugin {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RawChainedSource {
+    /// A package in a named ecosystem. Its PM interprets the version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<RawChainedPackage>,
     /// Dependency-atom string (`source.cargo = "widget>=1"`) or explicit
     /// table (`source.cargo = { name = "widget", version = ">=1" }`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,6 +264,15 @@ pub struct RawChainedSource {
     /// Not yet implemented — reserved like `git`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<toml::Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawChainedPackage {
+    pub pm: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

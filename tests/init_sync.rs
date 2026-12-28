@@ -2094,6 +2094,12 @@ async fn chained_cargo_requirements_apply_to_the_workspace_version() {
             for (source, expected) in [
                 (r#"source.cargo = "crate-w==0.1.0""#, 1),
                 (r#"source.cargo = { name = "crate-w", version = ">=1" }"#, 0),
+                (r#"source.package = { pm = "cargo", name = "crate-w" }"#, 1),
+                (
+                    r#"source.package = { pm = "cargo", name = "crate-w", version = "1" }"#,
+                    0,
+                ),
+                (r#"source.package = { pm = "other", name = "crate-w" }"#, 0),
             ] {
                 std::fs::write(
                     &manifest,

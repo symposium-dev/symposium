@@ -58,7 +58,7 @@ A registry plugin gets no default skill group: its skills load only through the 
 
 A `depends-on(...)` predicate counts wherever it sits in the list, including `depends-on(*)` and one nested inside `not`, `any`, or `all`.
 
-These do not count: the crate named by a `[[plugins]]` edge's `source.cargo`, a `[subcommand.<name>]`'s `depends-on` or `predicates`, and the frontmatter of a `SKILL.md` inside a `[[skills]]` group. Crate and workspace plugins never go dormant: what loaded the crate (a chained reference or the user's enablement), or membership in the active workspace, is their gate.
+These do not count: the package named by a `[[plugins]]` source, a `[subcommand.<name>]`'s `depends-on` or `predicates`, and the frontmatter of a `SKILL.md` inside a `[[skills]]` group. Crate and workspace plugins never go dormant: what loaded the crate (a chained reference or the user's enablement), or membership in the active workspace, is their gate.
 
 ## Plugin-level filtering
 
@@ -88,10 +88,13 @@ A skill group must have exactly one of `source.path` or `source.git`. A crate is
 
 ## Chained plugins
 
-A `[[plugins]]` entry names *another* plugin that loads whenever this plugin is active (the "a package is a plugin" edge). Today the referenced plugin is a **crate**, which always loads as a first-class plugin built from its manifest sources (see [Crate-embedded manifest](#crate-embedded-manifest) below). The referenced crate loads without a consent step of its own: the plugin that names it vouches for it (see [Configuration](./configuration.md#plugins)).
+A `[[plugins]]` entry loads another package's plugin when the owning plugin
+is active and the entry's predicates hold. The owner vouches for that
+plugin, so there is no separate consent prompt. Specify exactly one source.
 
 | Field | Type | Description |
 |-------|------|-------------|
+| `source.package` | table | A package in a named package manager. Requires `pm` and `name`. The optional `version` uses that PM’s syntax. |
 | `source.cargo` | string or table | The crate carrying the plugin. A dependency-atom string (`"serde"`, `"serde>=1"`) or a `{ name = "...", version = "..." }` table. |
 | `depends-on` | string or array | Gate for this edge — the referenced plugin loads only when these hold (in addition to the owning plugin's own gate). |
 | `predicates` | array of strings | Additional gate for this edge. See [Predicates](./predicates.md). |
@@ -105,14 +108,28 @@ depends-on = ["serde"]
 source.cargo = "serde"
 ```
 
-The edge's `depends-on` decides *whether* to load the referenced crate; the crate name in `source.cargo` decides *which* crate. List several `[[plugins]]` entries to load several crates.
+The gate and the package can name different things. With a
+[package manager](./configuration.md#package-manager) configured as `pypi`,
+this example loads a companion plugin for projects that depend on `widget`.
 
+```toml
+[[plugins]]
+depends-on = ["widget"]
+source.package = { pm = "pypi", name = "widget-guidance", version = ">=1,<2" }
+```
+
+The named PM resolves the package and enforces the requirement. Omit
+`version` or use `"*"` to let the PM choose. If the PM is unavailable or
+has no matching package, the reference contributes nothing. A registry
+name cannot be used as `pm`. Chained `source.git` and `source.path` are
+reserved and rejected.
+
+For Cargo, `source.package = { pm = "cargo", name = "serde", version = "1" }`
+is equivalent to `source.cargo = { name = "serde", version = "1" }`.
 If the workspace already depends on the crate, the plugin comes from that
 dependency, including a local path dependency. A version requirement that
 excludes it skips the reference. For crates outside the workspace dependency
 graph, Cargo uses its cache or, when updates are allowed, crates.io.
-
-> Only `source.cargo` is supported today; `source.git` / `source.path` chained plugins are reserved and rejected with a clear error.
 
 ### Crate-embedded manifest
 
@@ -140,7 +157,10 @@ A crate can delegate to another crate with a `[[plugins]]` chained reference of 
 source.cargo = "companion-crate"
 ```
 
-Chained references are followed until no new crate is reached; there is no depth limit. A crate reached through several references loads only once (crates are identified by name, hyphen/underscore-insensitively), which also makes cycles harmless, and a `SKILL.md` reached two ways installs once, since a skill is identified by the path of its `SKILL.md`. See [Supporting your crate](../crate-authors/supporting-your-crate.md) for the full crate-author walkthrough.
+Chained references can cross ecosystems. Symposium activates a package once
+per PM and canonical name, even if several references reach it or form a cycle.
+For Cargo, hyphens and underscores compare equal. A skill reached twice through
+the same `SKILL.md` path installs once. See [Supporting your crate](../crate-authors/supporting-your-crate.md) for the full crate-author walkthrough.
 
 ## Installations
 

@@ -387,7 +387,7 @@ impl PmRegistry {
         self.instances.iter()
     }
 
-    fn owner(&self, id: &PackageId) -> Option<&PmInstance> {
+    pub(crate) fn owner(&self, id: &PackageId) -> Option<&PmInstance> {
         self.instances.iter().find(|inst| inst.name == id.pm)
     }
 
