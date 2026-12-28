@@ -22,6 +22,7 @@
 - [Installing Symposium](./install.md)
 - [Workspace skills](./workspace-skills.md)
 - [Python projects](./python-projects.md)
+- [npm projects](./npm-projects.md)
 - [Custom plugin sources](./custom-plugin-source.md)
 
 # For crate authors

@@ -29,6 +29,10 @@ path = "src/bin/symposium-pm-cargo.rs"
 name = "symposium-pm-pypi"
 path = "src/bin/symposium-pm-pypi/main.rs"
 
+[[bin]]
+name = "symposium-pm-npm"
+path = "src/bin/symposium-pm-npm/main.rs"
+
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/{ name }-v{ version }/symposium-{ target }.tar.gz"
 bin-dir = "{ bin }{ binary-ext }"

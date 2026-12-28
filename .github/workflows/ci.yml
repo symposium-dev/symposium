@@ -140,6 +140,10 @@ jobs:
           cargo build --bins -p symposium -p symposium-testlib
           python tests/pypi/check.py
 
+      - name: Exercise npm workspace discovery
+        if: matrix.name != 'musl'
+        run: python tests/npm/check.py
+
       # nextest does not run doctests.
       - name: Doctests
         run: cargo test --workspace --doc ${{ matrix.target && format('--target {0}', matrix.target) || '' }}
