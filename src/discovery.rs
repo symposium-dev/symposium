@@ -221,7 +221,7 @@ async fn chained_dependencies(
         .with_used(&woken)
         .with_cwd(ws.start())
         .with_disk_cache(&cache);
-    let active = crate::plugins::active_plugins(
+    crate::plugins::resolve_active_plugins(
         sym,
         registry,
         pms,
@@ -229,26 +229,8 @@ async fn chained_dependencies(
         &mut ctx,
         UpdateLevel::None,
     )
-    .await;
-    let mut loaded = HashSet::new();
-    for plugin in &active {
-        if let Ok(identity) = pms.identity(&plugin.canonical).await {
-            loaded.insert(identity);
-        }
-    }
-    let mut chained = HashMap::new();
-    for plugin in &active {
-        for id in crate::plugins::chained_references(plugin, &mut ctx) {
-            if let Ok(identity) = pms.identity(&id).await
-                && loaded.contains(&identity)
-            {
-                chained
-                    .entry(identity)
-                    .or_insert_with(|| plugin.manifest.name.clone());
-            }
-        }
-    }
-    chained
+    .await
+    .chained
 }
 
 /// The packages whose plugins the user has enabled, to load at sync time.
@@ -559,7 +541,7 @@ async fn decide(
     let plugins = &sym.config.plugins;
     // `disable` is tested first because it is the last word: every other
     // entry says a plugin *may* run, and this is the only one that says it
-    // may not. Activation agrees (see `record_active`), so classifying a
+    // may not. Activation agrees (see `resolve_active_plugins`), so classifying a
     // disabled plugin as `Used` here would report it active while it stays
     // off.
     let Ok(identity) = pms.identity(id).await else {
@@ -573,7 +555,7 @@ async fn decide(
         Enablement::Used
     } else if plugins.is_auto_enabled(pms, id).await {
         Enablement::AutoEnabled
-    } else if let Some(by) = chained.get(&identity) {
+    } else if let Some(by) = chained.get(id) {
         Enablement::Chained(by.clone())
     } else {
         Enablement::Candidate
@@ -980,6 +962,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_dependency_chained_through_another_crate_is_active_through_it() {
+        // Only the indirect reference accepts the workspace version. The
+        // rejected direct reference must not take credit for loading it.
         let found = discover_with_registry_entry(
             "",
             indoc! {r#"
@@ -988,6 +972,9 @@ mod tests {
 
                 [[plugins]]
                 source.cargo = "serde"
+
+                [[plugins]]
+                source.cargo = "widget-lib>=2"
             "#},
             Some(indoc! {r#"
                 [[plugins]]
@@ -1003,6 +990,29 @@ mod tests {
             ]
         );
         assert!(found.candidates.is_empty());
+    }
+
+    /// Disabling an intermediate package must also stop the resolver from
+    /// following its references. The child needs its own consent again.
+    #[tokio::test]
+    async fn a_disabled_package_cannot_enable_another_dependency() {
+        let found = discover_with_registry_entry(
+            r#"[plugins]
+                disable = ["serde"]"#,
+            indoc! {r#"
+                name = "widget-recs"
+                depends-on = ["widget-lib"]
+                [[plugins]]
+                source.cargo = "serde"
+            "#},
+            Some(indoc! {r#"
+                [[plugins]]
+                source.cargo = "widget-lib"
+            "#}),
+        )
+        .await;
+        assert!(found.active.is_empty());
+        assert_eq!(found.candidates[0].name(), "widget-lib");
     }
 
     /// A `use` entry recorded for another workspace does not enable anything

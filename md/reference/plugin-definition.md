@@ -124,6 +124,9 @@ has no matching package, the reference contributes nothing. A registry
 name cannot be used as `pm`. Chained `source.git` and `source.path` are
 reserved and rejected.
 
+A package listed in `[plugins] disable` stays off even when another plugin
+references it. Symposium skips that package and its own references.
+
 For Cargo, `source.package = { pm = "cargo", name = "serde", version = "1" }`
 is equivalent to `source.cargo = { name = "serde", version = "1" }`.
 If the workspace already depends on the crate, the plugin comes from that
