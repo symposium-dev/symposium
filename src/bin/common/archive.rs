@@ -30,6 +30,16 @@ pub fn extract_tar_gz(bytes: &[u8], target: &Path) -> Result<()> {
         validate_path(&path)?;
         if kind.is_file() {
             write_file(target, &path, entry.size(), &mut remaining, &mut entry)?;
+            // Skill helpers can be invoked directly. Preserve only the
+            // owner's execute bit from the archive, never privileged bits.
+            #[cfg(unix)]
+            if entry.header().mode()? & 0o100 != 0 {
+                use std::os::unix::fs::PermissionsExt;
+                let file = target.join(&path);
+                let mut permissions = fs::metadata(&file)?.permissions();
+                permissions.set_mode(permissions.mode() | 0o100);
+                fs::set_permissions(file, permissions)?;
+            }
         }
     }
     let mut decoder = tar.into_inner();

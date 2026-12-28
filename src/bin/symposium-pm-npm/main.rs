@@ -1,31 +1,90 @@
 //! The npm package manager, served over the SDK's stdio protocol.
+#[path = "../common/archive.rs"]
+mod package_archive;
 #[path = "../common/plugin.rs"]
 mod package_plugin;
 mod project;
+mod registry;
 
 use anyhow::{Context, Result};
-use project::{Package, Project};
+use clap::Parser;
+use package_plugin::Root;
+use project::Project;
+use registry::Registry;
 use semver::{Version, VersionReq};
 use symposium_sdk::pm::{
-    FetchedPackage, PackageId, PackageManager, PluginListing, ProjectInfo, UnvalidatedPlugin,
-    UpdateLevel,
+    FetchedPackage, PackageId, PackageManager, PluginInfo, PluginListing, ProjectInfo,
+    UnvalidatedPlugin, UpdateLevel,
 };
+
+#[derive(Parser)]
+struct Options {
+    /// Registry for companion packages and allowed origin for locked tarballs.
+    #[arg(long, default_value = "https://registry.npmjs.org/")]
+    registry: url::Url,
+}
 
 struct Npm {
     project: Project,
+    registry: Registry,
+}
+
+enum Requested {
+    Any,
+    Exact(Version),
+    Range(VersionReq),
+}
+
+impl Requested {
+    fn parse(value: &str) -> Result<Self> {
+        if value == "*" {
+            return Ok(Self::Any);
+        }
+        if let Ok(version) = value.parse() {
+            return Ok(Self::Exact(version));
+        }
+        Ok(Self::Range(value.parse()?))
+    }
+
+    fn matches(&self, version: &Version) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact(v) => v == version,
+            Self::Range(range) => range.matches(version),
+        }
+    }
 }
 
 impl Npm {
-    fn package(&self, request: &PackageId) -> Result<Option<&Package>> {
-        let exact = request.version.parse::<Version>().is_ok();
-        let range = request.version.parse::<VersionReq>()?;
-        Ok(self.project.dependencies()?.iter().find(|dep| {
-            dep.id.pm == request.pm
-                && dep.id.name == request.name
-                && (request.version == "*"
-                    || dep.id.version == request.version
-                    || (!exact && range.matches(&dep.version)))
-        }))
+    async fn package(
+        &self,
+        id: &PackageId,
+        update: UpdateLevel,
+    ) -> Result<Option<(PackageId, Root)>> {
+        if id.pm != self.name() {
+            return Ok(None);
+        }
+        project::validate_name(&id.name)?;
+        let request = Requested::parse(&id.version)?;
+        if let Some(dep) = self
+            .project
+            .dependencies()?
+            .iter()
+            .find(|d| d.id.name == id.name && request.matches(&d.version))
+        {
+            let root = if let Some(root) = dep.installed()? {
+                Some(root.clone())
+            } else if let Some(file) = &dep.tarball {
+                self.registry.open(file, &dep.id, update).await?
+            } else {
+                None
+            };
+            return Ok(root.map(|root| (dep.id.clone(), root)));
+        }
+        if self.project.reserved.contains(&id.name) {
+            return Ok(None);
+        }
+        self.registry.package(&id.name, &request, update).await
     }
 }
 
@@ -66,33 +125,55 @@ impl PackageManager for Npm {
     async fn load_plugin(
         &self,
         id: &PackageId,
-        _update: UpdateLevel,
+        update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
-        if let Some(dep) = self.package(id)?
-            && let Some(root) = dep.installed()?
-        {
-            return Ok(root.load(&dep.id)?.into_iter().collect());
-        }
-        Ok(vec![])
+        let package = match self.package(id, update).await {
+            Err(e) if update == UpdateLevel::Check => {
+                Some(self.package(id, UpdateLevel::None).await?.ok_or(e)?)
+            }
+            result => result?,
+        };
+        let Some((id, root)) = package else {
+            return Ok(vec![]);
+        };
+        Ok(root.load(&id)?.into_iter().collect())
     }
 
-    async fn fetch(&self, id: &PackageId, _update: UpdateLevel) -> Result<FetchedPackage> {
-        let dep = self
-            .package(id)?
-            .with_context(|| format!("no installed package for {id}"))?;
-        let root = dep.installed()?.context("package is not installed")?;
+    async fn search(&self, query: &str) -> Result<Vec<PluginInfo>> {
+        if project::validate_name(query).is_err()
+            || self.project.dependencies().is_err()
+            || self.project.reserved.contains(query)
+        {
+            return Ok(vec![]);
+        }
+        Ok(self
+            .registry
+            .search(query)
+            .await?
+            .map(PluginInfo::from_id)
+            .into_iter()
+            .collect())
+    }
+
+    async fn fetch(&self, id: &PackageId, update: UpdateLevel) -> Result<FetchedPackage> {
+        let (id, root) = self
+            .package(id, update)
+            .await?
+            .with_context(|| format!("no package content for {id}"))?;
         Ok(FetchedPackage {
-            id: dep.id.clone(),
-            root: root.path.clone(),
+            id,
+            root: root.path,
         })
     }
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
+    let options = Options::parse();
     symposium_sdk::pm::server::run(|params| async move {
         Ok(Npm {
             project: Project::discover(params.workspace.as_deref())?,
+            registry: Registry::new(options.registry, params.cache_dir)?,
         })
     })
     .await
