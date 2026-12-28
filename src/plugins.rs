@@ -215,7 +215,7 @@ fn validate_chained_plugin(raw: RawChainedPlugin) -> Result<ChainedPlugin> {
                             dep.name
                         );
                     }
-                    if dep.name.contains('.') {
+                    if dep.name.contains(['.', '/']) {
                         bail!("invalid crate name in `source.cargo`: {}", dep.name);
                     }
                     let version = dep
@@ -1935,7 +1935,7 @@ pub fn collect_crate_names_in_source_dir(dir: &Path) -> Result<Vec<String>> {
 
     let mut collect = |dep: &crate::predicate::Dependency| {
         if dep.pm.as_deref().is_none_or(|pm| pm == crate::pm::CARGO_PM)
-            && !dep.name.contains('.')
+            && !dep.name.contains(['.', '/'])
             && dep
                 .version
                 .as_ref()
@@ -2449,10 +2449,10 @@ mod tests {
     }
 
     /// A Cargo source must remain a crate and a semver requirement even
-    /// though a dependency predicate can also name a Python distribution.
+    /// though a dependency predicate can also name packages from other PMs.
     #[test]
-    fn chained_cargo_sources_reject_python_atoms() {
-        for atom in ["widget.lib", "widget~=1.4", "pypi:widget"] {
+    fn chained_cargo_sources_reject_non_cargo_atoms() {
+        for atom in ["widget.lib", "widget~=1.4", "pypi:widget", "@types/react"] {
             let err = from_str(&format!(
                 "name = 'recs'\n[[plugins]]\nsource.cargo = '{atom}'"
             ))
@@ -3341,7 +3341,7 @@ mod tests {
                 depends-on = ["*"]
 
                 [[skills]]
-                depends-on = ["serde", "cargo:serde_json>=1.0", "npm:react", "zope.interface", "wheel~=1.0"]
+                depends-on = ["serde", "cargo:serde_json>=1.0", "npm:react", "@types/react", "zope.interface", "wheel~=1.0"]
                 source.path = "skills"
             "#},
             ),
