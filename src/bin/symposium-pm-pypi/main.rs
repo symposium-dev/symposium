@@ -5,6 +5,8 @@ mod archive;
 mod artifact;
 mod environment;
 mod options;
+#[path = "../common/plugin.rs"]
+mod package_plugin;
 mod plugin;
 mod project;
 mod registry;
