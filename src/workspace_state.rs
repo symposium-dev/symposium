@@ -49,6 +49,8 @@ pub struct LastSync {
     pub members: Vec<PathBuf>,
     pub deps: Vec<PackageId>,
     pub inputs: BTreeMap<PathBuf, Option<u64>>,
+    #[serde(default)]
+    env: Vec<String>,
     /// Every workspace has at least one PM that found its root. An empty
     /// map marks an older snapshot without losing the rest of the state.
     #[serde(default, rename = "dependency-formats")]
@@ -84,7 +86,7 @@ impl WorkspaceState {
         let last = self.last_sync.as_ref()?;
         let unchanged = !last.project_pms.is_empty()
             && !last.inputs.is_empty()
-            && last.config_hash == Some(config_hash(sym)?)
+            && last.config_hash == Some(config_hash(sym, &last.env)?)
             && last
                 .inputs
                 .iter()
@@ -93,6 +95,7 @@ impl WorkspaceState {
             let info = WorkspaceInfo {
                 root: last.root.clone(),
                 members: last.members.clone(),
+                env: last.env.clone(),
                 inputs: last.inputs.keys().cloned().collect(),
                 project_pms: last.project_pms.clone(),
             };
@@ -125,7 +128,8 @@ impl WorkspaceState {
     /// Record a sync over `info` and `deps`.
     pub fn record_sync(&mut self, sym: &Symposium, info: &WorkspaceInfo, deps: &[PackageId]) {
         self.last_sync = Some(LastSync {
-            config_hash: config_hash(sym),
+            config_hash: config_hash(sym, &info.env),
+            env: info.env.clone(),
             root: info.root.clone(),
             members: info.members.clone(),
             deps: deps.to_vec(),
@@ -141,9 +145,17 @@ impl WorkspaceState {
 
 /// Hash the configuration this invocation actually used. Reading config.toml
 /// after sync could pair the old PM results with a concurrent edit.
-fn config_hash(sym: &Symposium) -> Option<String> {
+fn config_hash(sym: &Symposium, env: &[String]) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let settings = serde_json::to_vec(&sym.config).ok()?;
+    // A malformed variable name from a PM must never reach var_os.
+    if env
+        .iter()
+        .any(|name| name.is_empty() || name.contains(['=', '\0']))
+    {
+        return None;
+    }
+    let values: Vec<_> = env.iter().map(|name| (name, sym.env_var(name))).collect();
+    let settings = serde_json::to_vec(&(&sym.config, values)).ok()?;
     Some(format!("{:x}", Sha256::digest(settings)))
 }
 
@@ -185,6 +197,7 @@ mod tests {
             root: dir.to_path_buf(),
             members: vec![dir.join("member")],
             inputs: vec![dir.join("lock")],
+            env: vec!["VIRTUAL_ENV".into()],
             project_pms: BTreeMap::from([
                 ("cargo".into(), DependencyFormat::Semver),
                 ("pypi".into(), DependencyFormat::Python),
@@ -210,6 +223,25 @@ mod tests {
             loaded.fresh(&sym),
             Some((workspace_with_input(&workspace), vec![]))
         );
+    }
+
+    /// A project input can change more than once in the same second as
+    /// packages are installed. Both changes must invalidate the snapshot.
+    #[test]
+    fn input_changes_within_a_second_are_visible() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let info = workspace_with_input(tmp.path());
+        let input = &info.inputs[0];
+        let file = fs::File::create(input).unwrap();
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let mut state = WorkspaceState::default();
+        file.set_modified(base).unwrap();
+        state.record_sync(&sym, &info, &[]);
+        file.set_modified(base + Duration::from_millis(500))
+            .unwrap();
+        assert!(state.fresh(&sym).is_none());
     }
 
     #[test]

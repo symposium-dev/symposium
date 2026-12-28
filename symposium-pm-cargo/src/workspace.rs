@@ -312,17 +312,18 @@ pub fn workspace_dir_name(workspace_root: &Path) -> String {
     format!("{tail}-{hash}")
 }
 
-/// Get a file's mtime as seconds since the Unix epoch.
+/// Nanoseconds since the Unix epoch. Several workspace or environment
+/// changes can happen within one second.
 /// Returns `None` if the file doesn't exist or its metadata can't be read.
 pub fn file_mtime(path: &Path) -> Option<u64> {
     let meta = fs::metadata(path).ok()?;
     let mtime = meta.modified().ok()?;
-    Some(
-        mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs(),
-    )
+    mtime
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?
+        .as_nanos()
+        .try_into()
+        .ok()
 }
 
 /// Run `cargo metadata` and extract workspace root + direct deps.

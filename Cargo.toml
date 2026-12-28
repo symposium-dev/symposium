@@ -19,12 +19,15 @@ path = "src/bin/symposium.rs"
 name = "cargo-agents"
 path = "src/bin/cargo-agents.rs"
 
-# The cargo package manager, as a standalone PM binary. Shipped from this crate
-# so `cargo install symposium` installs it alongside `symposium`: a PM the
-# user has to install separately would be a PM that is usually missing.
+# Ship the standalone package managers from this crate so that
+# `cargo install symposium` installs them alongside `symposium`.
 [[bin]]
 name = "symposium-pm-cargo"
 path = "src/bin/symposium-pm-cargo.rs"
+
+[[bin]]
+name = "symposium-pm-pypi"
+path = "src/bin/symposium-pm-pypi/main.rs"
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/{ name }-v{ version }/symposium-{ target }.tar.gz"
@@ -70,6 +73,9 @@ hmac = "0.12.1"
 getrandom = "0.4.2"
 dunce = "1.0.5"
 process-wrap = { version = "10.0.1", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
+uv-pep508 = "0.0.29"
+uv-normalize = "0.0.29"
+glob = "0.3"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

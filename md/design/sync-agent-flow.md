@@ -79,11 +79,14 @@ Each skill directory symposium installs receives a `.gitignore` containing just 
 When `auto-sync = true` is set in the user config, the hook handler runs `sync` automatically during agent sessions. This keeps skills in sync as dependencies change.
 
 For each starting directory, a sync records the workspace, its dependencies,
-a digest of the loaded settings and the modification times of the files each
-package manager reports in `ProjectInfo::inputs`. Most events reuse that
-snapshot without asking the package managers. A change to the settings or
-a file that changes, appears or disappears triggers a new sync. A config
-edit during sync takes effect on the next invocation.
+a digest of the loaded settings and selected environment variables, and the
+modification times of the paths each PM reports in `ProjectInfo::inputs`.
+A PM can include directories to detect new members and name variables in
+`ProjectInfo::env` to detect a switch of interpreter or virtual environment.
+Only the variable names and the digest are saved. Most events reuse that
+snapshot without asking the package managers. A change to a watched input
+triggers a new sync. A config edit during sync takes effect on the next
+invocation.
 
 Cargo reports `Cargo.lock`, `battery-pack.toml` and each possible `Cargo.toml`
 from the starting directory through the workspace root. A nearer manifest

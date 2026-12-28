@@ -176,6 +176,7 @@ async fn dependency_gates_use_the_cached_format_without_starting_the_pm() {
                 root: root.clone(),
                 members: vec![],
                 inputs: vec![root.join("uv.lock")],
+                env: vec![],
                 project_pms: [("pypi".into(), DependencyFormat::Python)].into(),
             };
             let mut state = WorkspaceState::default();

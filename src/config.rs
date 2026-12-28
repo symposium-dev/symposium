@@ -757,8 +757,12 @@ impl Symposium {
         self.env = Arc::new(env);
     }
 
-    pub(crate) fn env_dir(&self, var: &str) -> Option<PathBuf> {
+    pub(crate) fn env_var(&self, var: &str) -> Option<std::ffi::OsString> {
         (self.env)(var)
+    }
+
+    pub(crate) fn env_dir(&self, var: &str) -> Option<PathBuf> {
+        self.env_var(var)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     }

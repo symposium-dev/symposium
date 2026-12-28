@@ -205,12 +205,16 @@ pub struct ProjectInfo {
     /// the root.
     #[serde(default)]
     pub local_packages: Vec<PathBuf>,
-    /// Files whose change means this PM's answers may have changed: a
-    /// lockfile, say. Symposium records their modification times when it
-    /// syncs, and syncs again once one changes, appears, or disappears, so
-    /// deciding whether to sync never needs the PM itself.
+    /// Files or directories whose change means this PM's answers may have
+    /// changed, such as a lockfile or the parent of workspace members.
+    /// Symposium records their modification times at sync and syncs again
+    /// once one changes, appears, or disappears. Checking these inputs
+    /// never needs the PM itself.
     #[serde(default)]
     pub inputs: Vec<PathBuf>,
+    /// Environment variables whose values affect discovery or resolution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env: Vec<String>,
     /// Cached with this project so hooks can match dependencies offline.
     #[serde(default)]
     pub dependency_format: DependencyFormat,
