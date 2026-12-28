@@ -104,4 +104,4 @@ The failed PM is retried on the next input change or `SessionStart`.
 `source.git` skill groups arrive even when dependencies are unchanged.
 Manual `symposium sync` uses the global `--update` flag.
 
-Crates reached through `[[plugins]]` chained references or `[plugins]` enablement are resolved with `UpdateLevel::Check` whatever `--update` says, so `sync` downloads one that cargo has not cached yet. The other paths that build the active plugin set (`--help`, subcommand dispatch, hook dispatch) only read the cargo cache.
+Project and user-wide sync pass the caller's update level to the PM for both chained and enabled plugins. `None` uses local sources only. `SessionStart` and `symposium sync --update check` allow the PM to download missing packages.

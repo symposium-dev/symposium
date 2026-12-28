@@ -11,6 +11,7 @@ use symposium::config::Symposium;
 use symposium::pm::{
     PackageId, PluginKind, PmInstance, PmRegistry, RemotePm, RemotePmCommand, Workspace,
 };
+use symposium_sdk::pm::protocol::LoadPluginParams;
 use symposium_testlib::{TestMode, with_fixture};
 
 fn workspace(root: &Path, content: &Path, mode: &str, name: &str) -> Result<Arc<Workspace>> {
@@ -41,6 +42,7 @@ while IFS= read -r line; do
     *'"load_plugin"'*|*'"active_plugins"'*)
       case "$line" in
         *'"load_plugin"'*)
+          printf '%s\n' "$line" > "$root/load-plugin.json"
           case "$mode" in
             exit) exit 1 ;;
             timeout) while IFS= read -r ignored; do :; done; exit 0 ;;
@@ -87,10 +89,38 @@ fn content(root: &Path) -> Result<std::path::PathBuf> {
     Ok(content)
 }
 
+fn last_load(root: &Path) -> Result<LoadPluginParams> {
+    let mut request: Value =
+        serde_json::from_slice(&std::fs::read(root.join("load-plugin.json"))?)?;
+    Ok(serde_json::from_value(request["params"].take())?)
+}
+
 fn mcp_config(root: &Path) -> Result<Value> {
     Ok(serde_json::from_str(&std::fs::read_to_string(
         root.join(".mcp.json"),
     )?)?)
+}
+
+/// Loading an enabled plugin must respect the sync caller's update policy.
+/// In particular, a mid-session sync must not ask a PM to download a package.
+#[tokio::test]
+async fn sync_forwards_the_update_level_to_the_package_manager() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.sym.config.plugins.auto_enable = vec!["*".into()];
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let ws = workspace(root, &content(root)?, "ok", "demo")?;
+            for update in [UpdateLevel::None, UpdateLevel::Fetch] {
+                symposium::sync::sync(&ctx.sym, &ws, update).await?;
+                assert_eq!(last_load(root)?.update, update);
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn check_load_error_cleanup(mode: &str, preserve: bool) {
