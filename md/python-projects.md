@@ -1,7 +1,8 @@
 # Python projects
 
-To use Python recommendations, add this to `~/.symposium/config.toml` and
-run `symposium sync` from your project or a uv workspace member.
+To use Python recommendations and dependency plugins, add this to
+`~/.symposium/config.toml` and run `symposium sync` from your project
+or a uv workspace member.
 
 ```toml
 [[package-manager]]
@@ -11,8 +12,9 @@ command = "symposium-pm-pypi"
 
 Symposium ships this PM alongside `symposium`. It matches registry
 recommendations against your project's direct dependencies locally. It
-does not install dependencies, update locks, build extensions or load
-plugins from Python distributions. Workspace skills follow the [usual rules](./workspace-skills.md).
+also looks for plugins in local copies of those dependencies. It never
+downloads packages, installs dependencies, updates locks or builds extensions.
+Workspace skills follow the [usual rules](./workspace-skills.md).
 
 ## Where versions come from
 
@@ -63,7 +65,37 @@ as in a PyO3 project.
   constraints are supported. Constraints alone never activate recommendations.
   The pip reader does not support `-e` or direct URL requirements.
 - Dependencies must have a static declaration and an exact version in
-  the selected environment or uv export. The PM does not evaluate `setup.py`.
+  the selected environment or uv export. For a uv directory dependency
+  without an exported version, the PM reads `project.version` from its
+  `pyproject.toml`. It never evaluates `setup.py`.
+
+## Plugins in dependencies
+
+Run `symposium status` to see which dependencies offer plugins. A dependency
+needs [consent](./reference/configuration.md#plugins) before its plugin can
+run, even when you installed it in editable mode. For example, to enable
+the plugin from `demo-name`, add this to your Symposium config.
+
+```toml
+[plugins]
+auto-enable = ["demo-name"]
+```
+
+A wheel can ship a skill at
+`demo_name-2.1.dist-info/symposium/skills/example/SKILL.md`. Put an optional
+`Symposium.toml` next to `skills/`. Relative paths in the manifest start
+in `.dist-info/symposium/`. The shared `site-packages` directory is never
+the plugin root.
+
+For a uv directory dependency or a named dependency installed editable
+with pip, put `skills/` and `Symposium.toml` next to the dependency's
+`pyproject.toml`. You can also use `[tool.symposium]` in that file.
+`Symposium.toml` takes precedence when both set the same scalar field.
+
+For uv index packages, Symposium uses the plugin only if one installed
+distribution matches the locked name and version. A direct install from
+a path or URL cannot supply an index package's plugin. Registry
+recommendations still work without a matching installation.
 
 ## Trying a recommendation
 

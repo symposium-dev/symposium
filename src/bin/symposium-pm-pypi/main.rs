@@ -1,8 +1,9 @@
-//! Python dependency discovery for registry recommendations.
+//! Python dependencies and their local Symposium plugins.
 //! Both backends report the same PyPI identities over the SDK's stdio protocol.
 
 mod environment;
 mod options;
+mod plugin;
 mod project;
 mod requirements;
 mod resolve;
@@ -10,8 +11,11 @@ mod resolve;
 use anyhow::Result;
 use clap::Parser;
 use options::Options;
+use resolve::Dependency;
 use std::path::PathBuf;
-use symposium_sdk::pm::{PackageId, PackageManager, ProjectInfo, UnvalidatedPlugin, UpdateLevel};
+use symposium_sdk::pm::{
+    PackageId, PackageManager, PluginListing, ProjectInfo, UnvalidatedPlugin, UpdateLevel,
+};
 use tokio::sync::OnceCell;
 use uv_normalize::PackageName;
 
@@ -23,11 +27,11 @@ struct PypiPm {
 
 struct Snapshot {
     info: ProjectInfo,
-    deps: Result<Vec<PackageId>>,
+    deps: Result<Vec<Dependency>>,
 }
 
 impl PypiPm {
-    // Either RPC can come first. Report the project even if a missing lock
+    // Any RPC can come first. Report the project even if a missing lock
     // or a broken environment prevents listing its dependencies.
     async fn snapshot(&self) -> Result<&Snapshot> {
         self.snapshot
@@ -45,6 +49,14 @@ impl PypiPm {
                 Ok(Snapshot { info, deps })
             })
             .await
+    }
+
+    async fn dependencies(&self) -> Result<&[Dependency]> {
+        self.snapshot()
+            .await?
+            .deps
+            .as_deref()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))
     }
 }
 
@@ -65,20 +77,49 @@ impl PackageManager for PypiPm {
     }
 
     async fn list_deps(&self) -> Result<Vec<PackageId>> {
-        self.snapshot()
+        Ok(self
+            .dependencies()
             .await?
-            .deps
-            .as_ref()
-            .cloned()
-            .map_err(|e| anyhow::anyhow!("{e:#}"))
+            .iter()
+            .map(Dependency::id)
+            .collect())
+    }
+
+    async fn active_plugins(&self, deps: &[PackageId]) -> Result<PluginListing> {
+        let mut listing = PluginListing::complete(vec![]);
+        for dep in self.dependencies().await? {
+            let id = dep.id();
+            if let Some(root) = &dep.root
+                && deps.contains(&id)
+            {
+                match root.load(&id) {
+                    Ok(Some(plugin)) => listing.plugins.push(plugin),
+                    Ok(None) => {}
+                    Err(e) => listing.errors.push(format!("{id}: {e:#}")),
+                }
+            }
+        }
+        Ok(listing)
     }
 
     async fn load_plugin(
         &self,
-        _id: &PackageId,
+        id: &PackageId,
         _update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
-        Ok(Vec::new())
+        if id.pm != self.name() {
+            return Ok(vec![]);
+        }
+        let name = self.canonical_name(&id.name);
+        for dep in self.dependencies().await? {
+            if dep.name.as_ref() == name
+                && let Some(root) = &dep.root
+                && dep.matches_version(&id.version)?
+            {
+                return Ok(root.load(&dep.id())?.into_iter().collect());
+            }
+        }
+        Ok(vec![])
     }
 }
 

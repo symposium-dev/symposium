@@ -21,12 +21,15 @@ What deliberately stays in Symposium is *validation*: defaults, inline-installat
 ### Python project discovery
 
 `src/bin/symposium-pm-pypi/` implements the SDK's stdio PM protocol.
-`project_info` and `list_deps` share one resolution per process. The PM
+Project, dependency and plugin queries share one resolution per process. The PM
 collects direct requirements from static project metadata and requirements
 files, filters environment markers and workspace members, then looks up
 versions in an offline uv export or installed distribution metadata.
 Both backends report `DependencyFormat::Python`. Core applies the same
-registry predicates to both. See [Python projects](../python-projects.md).
+registry predicates to both. The PM associates each resolved dependency
+with its local plugin root, if available. `active_plugins` and `load_plugin`
+read the same content. Core validates the manifest and handles consent.
+See [Python projects](../python-projects.md).
 
 After `cargo build --bins -p symposium -p symposium-testlib`, run
 `python3 tests/pypi/check.py` with Python 3.12, pip and uv on PATH.

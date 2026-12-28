@@ -10,7 +10,7 @@ use std::{
 };
 use tokio::process::Command;
 use uv_normalize::PackageName;
-use uv_pep508::{MarkerEnvironment, Requirement};
+use uv_pep508::{MarkerEnvironment, Requirement, uv_pep440::Version};
 
 #[derive(Debug, Deserialize)]
 pub struct Environment {
@@ -24,6 +24,26 @@ pub struct Environment {
 pub struct Distribution {
     pub name: PackageName,
     pub version: String,
+    pub payload: Option<PathBuf>,
+    #[serde(default)]
+    pub direct: bool,
+    pub editable: Option<String>,
+}
+
+impl Environment {
+    /// A unique matching installation can supply content for a locked index
+    /// package. Direct installs (including editables) have a different origin.
+    pub fn index_payload(&self, name: &PackageName, version: &Version) -> Option<PathBuf> {
+        let mut matches = self.distributions.iter().filter(|d| d.name == *name);
+        let dist = matches.next()?;
+        if matches.next().is_some()
+            || dist.direct
+            || dist.version.parse::<Version>().ok()? != *version
+        {
+            return None;
+        }
+        dist.payload.clone()
+    }
 }
 
 pub async fn output(command: &mut Command) -> Result<Vec<u8>> {
@@ -76,6 +96,7 @@ pub async fn inspect(
     inputs.push(project_python.clone());
     // Preserve the path through a venv's symlink. Resolving it would run
     // the base interpreter outside the selected environment.
+    let mut inspect_installed = true;
     let python = if let Some(path) = options
         .python
         .clone()
@@ -93,6 +114,9 @@ pub async fn inspect(
             "bin/python"
         })
     } else if project.backend == Backend::Uv {
+        // A system interpreter found only to evaluate markers does not
+        // supply packages for this project.
+        inspect_installed = false;
         let bytes = output(uv(project, options).args(["python", "find"])).await?;
         PathBuf::from(String::from_utf8(bytes)?.trim())
     } else {
@@ -107,7 +131,7 @@ pub async fn inspect(
     command
         .current_dir(project.root())
         .args(["-I", "-c", include_str!("inspect.py")]);
-    if project.backend == Backend::Environment {
+    if inspect_installed {
         command.args(deps.iter().map(|r| r.name.as_ref()));
     }
     let bytes = output(&mut command).await?;
