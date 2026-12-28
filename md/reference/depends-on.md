@@ -15,6 +15,11 @@ The `depends-on` field is shorthand: `depends-on = ["serde", "tokio"]` lowers to
 Write `[<pm>:]<name>[<req>]` without spaces. A name on its own matches
 any version. `*` matches every workspace, even one with no dependencies.
 
+Keep the scope in a scoped package name. `@types/react` matches that
+package from any PM. `npm:@types/react>=18` requires the PM named `npm`
+and a matching version. Quote a value starting with `@` in YAML, e.g.
+`depends-on: "@types/react"`.
+
 The PM that reported the dependency determines how to compare it. An
 unqualified atom uses each candidate's rules in turn.
 
