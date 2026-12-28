@@ -568,7 +568,7 @@ while IFS= read -r line; do
     *'"initialize"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocol_version":1,"name":"npm"}}}}\n' "$id" ;;
     *'"project_info"'*)
-      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"project":{{"root":"{ws}","inputs":{inputs}}}}}}}\n' "$id" ;;
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"project":{{"root":"{ws}","inputs":{inputs},"env":["SYMPOSIUM_TEST_PM_ENV"]}}}}}}\n' "$id" ;;
     *'"list_deps"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"deps":[]}}}}\n' "$id" ;;
     *)
@@ -638,6 +638,24 @@ async fn a_hook_can_skip_the_pm_only_when_it_reports_project_inputs() {
     assert!(!spawned(&sym).await, "nothing changed, so nothing is asked");
     std::fs::write(&input, "{}").unwrap();
     assert!(spawned(&sym).await, "an input appeared, so the event syncs");
+
+    // A different environment can select different dependencies even if
+    // the lockfile is unchanged. The next hook must ask the PM again.
+    let mut alternate = sym.clone();
+    alternate
+        .set_env(|name| (name == "SYMPOSIUM_TEST_PM_ENV").then(|| "alternate-environment".into()));
+    assert!(spawned(&alternate).await, "the environment changed");
+    assert!(!spawned(&alternate).await, "the environment is unchanged");
+    let state = symposium::workspace_state::WorkspaceState::load(&sym, &ws_root);
+    assert!(
+        !serde_json::to_string(&state)
+            .unwrap()
+            .contains("alternate-environment")
+    );
+    assert!(
+        spawned(&sym).await,
+        "switched back to the original environment"
+    );
 }
 
 /// Name rules belong to the PM even when they have nothing to do with Cargo.

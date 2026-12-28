@@ -588,6 +588,8 @@ pub struct WorkspaceInfo {
     /// Files to check before reusing this workspace. Empty if any PM that
     /// found a project gave us no way to detect a change.
     pub inputs: Vec<PathBuf>,
+    /// Environment variables that affect the package managers' answers.
+    pub env: Vec<String>,
     /// Each PM that found this root and how to match its dependencies.
     pub project_pms: BTreeMap<String, DependencyFormat>,
 }
@@ -600,6 +602,7 @@ impl WorkspaceInfo {
         let mut root: Option<(String, PathBuf)> = None;
         let mut members = Vec::new();
         let mut inputs = Vec::new();
+        let mut env = Vec::new();
         let mut project_pms = BTreeMap::new();
         // A PM that found no project can watch for a missing manifest, but
         // that tells us nothing about changes to another PM's project.
@@ -609,6 +612,7 @@ impl WorkspaceInfo {
         for (pm, project) in found {
             if cacheable {
                 inputs.extend(project.inputs);
+                env.extend(project.env);
             }
             let Some(found_root) = project.root else {
                 continue;
@@ -636,6 +640,7 @@ impl WorkspaceInfo {
             root,
             members,
             inputs,
+            env,
             project_pms,
         }))
     }

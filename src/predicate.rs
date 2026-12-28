@@ -573,6 +573,7 @@ mod tests {
             root: "workspace".into(),
             members: vec![],
             inputs: vec![],
+            env: vec![],
             project_pms: [
                 ("cargo".into(), DependencyFormat::Semver),
                 ("mirror".into(), DependencyFormat::Python),
