@@ -1,4 +1,5 @@
 use crate::{
+    artifact::{Artifact, File},
     environment::{self, Distribution, Environment},
     options::{Backend, Options},
     plugin::Root,
@@ -18,24 +19,17 @@ use uv_pep508::{
 pub struct Dependency {
     pub name: PackageName,
     pub version: Version,
-    pub root: Option<Root>,
+    pub content: Option<Content>,
+}
+
+pub enum Content {
+    Local(Root),
+    Archive(Artifact),
 }
 
 impl Dependency {
     pub fn id(&self) -> PackageId {
         PackageId::new("pypi", self.name.to_string(), self.version.to_string())
-    }
-
-    pub fn matches_version(&self, requested: &str) -> Result<bool> {
-        if requested == symposium_sdk::pm::ANY_VERSION {
-            return Ok(true);
-        }
-        if let Ok(exact) = requested.parse::<Version>() {
-            return Ok(exact == self.version);
-        }
-        Ok(requested
-            .parse::<VersionSpecifiers>()?
-            .contains(&self.version))
     }
 
     fn installed(dist: Distribution, inputs: &mut Vec<PathBuf>) -> Result<Self> {
@@ -55,8 +49,43 @@ impl Dependency {
         Ok(Self {
             name: dist.name,
             version,
-            root,
+            content: root.map(Content::Local),
         })
+    }
+}
+
+/// A PM request can carry either a resolved version or a Python requirement.
+pub enum Requested {
+    Exact(Version),
+    Range(VersionSpecifiers),
+}
+
+impl Requested {
+    pub fn parse(value: &str) -> Result<Self> {
+        if value == symposium_sdk::pm::ANY_VERSION {
+            return Ok(Self::Range(VersionSpecifiers::default()));
+        }
+        // Core pins audit lookups with a single "=".
+        if let Ok(version) = value.strip_prefix('=').unwrap_or(value).parse() {
+            return Ok(Self::Exact(version));
+        }
+        Ok(Self::Range(value.parse()?))
+    }
+
+    pub fn matches(&self, version: &Version) -> bool {
+        match self {
+            Self::Exact(v) => v == version,
+            Self::Range(spec) => spec.contains(version),
+        }
+    }
+
+    pub fn allows_prerelease(&self) -> bool {
+        match self {
+            Self::Exact(v) => v.any_prerelease(),
+            Self::Range(spec) => spec
+                .iter()
+                .any(|s| s.has_lower_bound() && s.any_prerelease()),
+        }
     }
 }
 
@@ -64,11 +93,16 @@ pub async fn resolve(
     project: &Project,
     options: &Options,
     inputs: &mut Vec<PathBuf>,
+    reserved: &mut Vec<PackageName>,
 ) -> Result<Vec<Dependency>> {
     let Requirements {
         direct: mut deps,
         constraints,
     } = project.declarations(options, inputs)?;
+    // Never send a workspace member or an inactive direct requirement
+    // to the public registry just because it isn't in the resolved set.
+    reserved.extend(project.packages().filter_map(|p| p.name.clone()));
+    reserved.extend(deps.iter().map(|r| r.name.clone()));
     if deps.is_empty() {
         return Ok(vec![]);
     }
@@ -152,6 +186,10 @@ struct LockedPackage {
     version: Option<Version>,
     directory: Option<Directory>,
     index: Option<String>,
+    #[serde(default)]
+    wheels: Vec<File>,
+    sdist: Option<File>,
+    archive: Option<File>,
     marker: Option<MarkerTree>,
     requires_python: Option<VersionSpecifiers>,
 }
@@ -220,30 +258,41 @@ async fn locked(
         if let Some(spec) = &package.requires_python {
             check_python(spec, env)?;
         }
-        let (version, root) = if let Some(directory) = package.directory {
+        let (version, content) = if let Some(directory) = package.directory {
             let (version, root) = Root::source(
                 project.root().join(directory.path),
                 &package.name,
                 package.version.as_ref(),
                 inputs,
             )?;
-            (version, Some(root))
+            (version, Some(Content::Local(root)))
         } else {
             let version = package
                 .version
                 .with_context(|| format!("{} has no exact locked version", package.name))?;
-            let root = if package.index.is_some() {
-                env.index_payload(&package.name, &version)
-                    .map(|path| Root::wheel(path, inputs))
+            let content = if package.index.is_some()
+                && let Some(dist) = env.installed_index(&package.name, &version)
+            {
+                // An installed distribution without a plugin is authoritative too.
+                dist.payload
+                    .clone()
+                    .map(|path| Content::Local(Root::wheel(path, inputs)))
             } else {
-                None
+                let files = package
+                    .wheels
+                    .into_iter()
+                    .chain(package.sdist)
+                    .chain(package.archive);
+                let artifact = Artifact::select(files, Some(project.root()));
+                inputs.extend(artifact.as_ref().and_then(Artifact::local_path));
+                artifact.map(Content::Archive)
             };
-            (version, root)
+            (version, content)
         };
         available.push(Dependency {
             name: package.name,
             version,
-            root,
+            content,
         });
     }
     Ok(available)

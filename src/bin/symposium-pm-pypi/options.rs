@@ -20,6 +20,9 @@ pub struct Options {
     /// Interpreter executable. Otherwise use the project's or active environment.
     #[arg(long)]
     pub python: Option<PathBuf>,
+    /// Base URL of the PyPI JSON API for packages outside this project.
+    #[arg(long, default_value = "https://pypi.org")]
+    pub registry: url::Url,
     #[arg(long, default_value = "uv")]
     pub uv: PathBuf,
     /// Requirements file, relative to the discovered project. Repeatable.

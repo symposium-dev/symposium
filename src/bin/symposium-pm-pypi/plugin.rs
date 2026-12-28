@@ -16,13 +16,30 @@ use symposium_sdk::{
 use uv_normalize::PackageName;
 use uv_pep508::uv_pep440::Version;
 
+#[derive(Clone)]
 pub struct Root {
-    path: PathBuf,
+    pub path: PathBuf,
     metadata: Option<toml::Value>,
-    has_skills: io::Result<bool>,
+    has_skills: Result<bool, String>,
 }
 
 impl Root {
+    pub fn archived(path: PathBuf, format: crate::archive::Format) -> Result<Self> {
+        let pyproject = path.join("pyproject.toml");
+        let metadata = if format != crate::archive::Format::Wheel && pyproject.is_file() {
+            let table: toml::Table = toml::from_str(&fs::read_to_string(pyproject)?)?;
+            table
+                .get("tool")
+                .and_then(|tool| tool.get("symposium"))
+                .cloned()
+        } else {
+            None
+        };
+        // Cached artifacts are immutable. Their lock or registry selects a
+        // different directory when the package changes.
+        Ok(Self::new(path, metadata, &mut vec![]))
+    }
+
     pub fn wheel(path: PathBuf, inputs: &mut Vec<PathBuf>) -> Self {
         Self::new(path, None, inputs)
     }
@@ -33,7 +50,7 @@ impl Root {
         let root = Self {
             path,
             metadata,
-            has_skills,
+            has_skills: has_skills.map_err(|e| e.to_string()),
         };
         // Report manifest errors when asked for this plugin, so a broken
         // plugin cannot prevent dependency resolution.

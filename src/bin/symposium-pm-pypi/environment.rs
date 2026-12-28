@@ -33,7 +33,7 @@ pub struct Distribution {
 impl Environment {
     /// A unique matching installation can supply content for a locked index
     /// package. Direct installs (including editables) have a different origin.
-    pub fn index_payload(&self, name: &PackageName, version: &Version) -> Option<PathBuf> {
+    pub fn installed_index(&self, name: &PackageName, version: &Version) -> Option<&Distribution> {
         let mut matches = self.distributions.iter().filter(|d| d.name == *name);
         let dist = matches.next()?;
         if matches.next().is_some()
@@ -42,7 +42,7 @@ impl Environment {
         {
             return None;
         }
-        dist.payload.clone()
+        Some(dist)
     }
 }
 
