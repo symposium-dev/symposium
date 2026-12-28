@@ -536,9 +536,10 @@ pub(crate) async fn sync_disabling(
     // reached through `[[plugins]]` chained references and dependency
     // enablement. Every facet resolves over this one set, so a crate plugin's
     // skills and MCP servers install exactly like a registry plugin's.
-    let plugins::ActivePlugins { active, revoked } =
-        plugins::resolve_active_plugins(sym, &registry, pms, Some(&project_root), &mut ctx, update)
-            .await;
+    let plugins::ActivePlugins {
+        active, revoked, ..
+    } = plugins::resolve_active_plugins(sym, &registry, pms, Some(&project_root), &mut ctx, update)
+        .await;
 
     // Find all applicable skills.
     let applicable = skills::collect_skills(sym, &active, &mut ctx, update).await;
@@ -973,8 +974,9 @@ pub(crate) async fn sync_user_plugins(
         crate::predicate::PredicateContext::with_custom_predicates(dep_ids, custom_entries)
             .with_used(&used)
             .with_cwd(Some(here));
-    let plugins::ActivePlugins { active, revoked } =
-        plugins::resolve_active_plugins(sym, &registry, pms, Some(here), &mut ctx, update).await;
+    let plugins::ActivePlugins {
+        active, revoked, ..
+    } = plugins::resolve_active_plugins(sym, &registry, pms, Some(here), &mut ctx, update).await;
     let global = compile::global_plugins(sym, pms, &registry, &active, &mut ctx, update).await;
     let for_user = compile::installed_for_user(sym, pms, &registry.plugins, &active).await;
     let mcp_servers = applicable_mcp_servers(sym, for_user, &mut ctx);

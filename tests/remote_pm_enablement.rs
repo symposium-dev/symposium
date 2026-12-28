@@ -150,9 +150,19 @@ async fn chained_package_reaches_the_named_pm_with_its_requirement() {
             let load = last_load(root)?;
             assert_eq!(load.id, PackageId::new("demo", "widget_lib", "~=1.0"));
             assert_eq!(load.update, UpdateLevel::None);
+            let skill = root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md");
+            assert!(skill.is_file());
+            assert!(mcp_config(root)?["mcpServers"]["widget-server"].is_object());
+
+            // A chain grants consent only while the user hasn't declined the
+            // package. Both skills and servers must go away on the next sync.
+            ctx.sym.config.plugins.disable = vec!["widget_lib".into()];
+            symposium::sync::sync(&ctx.sym, &ws, UpdateLevel::None).await?;
+            assert!(!skill.exists());
             assert!(
-                root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md")
-                    .is_file()
+                mcp_config(root)?["mcpServers"]
+                    .get("widget-server")
+                    .is_none()
             );
             Ok(())
         },

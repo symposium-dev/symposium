@@ -1,4 +1,5 @@
 use crate::predicate::{PredicateContext, PredicateEval};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -1381,8 +1382,12 @@ pub async fn active_plugins(
 
 /// What [`resolve_active_plugins`] found: the active set, and the packages
 /// withheld from it because the audits list revoked them.
+#[derive(Default)]
 pub struct ActivePlugins {
     pub active: Vec<Plugin>,
+    /// The parent that activated each chained package, keyed by the exact
+    /// version the PM returned. Discovery uses this to explain the activation.
+    pub(crate) chained: HashMap<PackageId, String>,
     /// Never active. Sync reads them to retire what they installed before the
     /// revocation landed.
     pub revoked: Vec<Plugin>,
@@ -1397,20 +1402,20 @@ pub async fn resolve_active_plugins(
     ctx: &mut crate::predicate::PredicateContext<'_>,
     update: UpdateLevel,
 ) -> ActivePlugins {
-    let mut active = Vec::new();
-    let mut revoked = Vec::new();
+    let mut resolved = ActivePlugins::default();
     // Package identities already loaded through the set, keyed on `(pm, name)` so
     // a crate reached through two chains — or a chain and dependency enablement —
     // loads once (its hooks don't double-fire, its subcommands aren't a false
     // conflict), while a registry plugin and a crate of the same name stay
     // distinct.
     let mut visited = std::collections::HashSet::new();
-    // Package ids still to resolve through the set.
-    let mut worklist: Vec<crate::pm::PackageId> = Vec::new();
+    // An enabled package has no parent. A chained one carries the plugin
+    // that requested it until we know whether the reference succeeded.
+    let mut worklist = Vec::new();
 
     // Seed with the trust-root plugins (registry + workspace), gated.
     for parsed in &registry.plugins {
-        record_active(parsed.clone(), ctx, &mut active, &mut worklist);
+        record_active(parsed.clone(), None, ctx, &mut resolved, &mut worklist);
     }
 
     // Enabled packages: consented dependencies and what `use` entries name,
@@ -1425,7 +1430,9 @@ pub async fn resolve_active_plugins(
                 root,
                 update,
             )
-            .await,
+            .await
+            .into_iter()
+            .map(|id| (id, None)),
         );
     }
 
@@ -1434,7 +1441,7 @@ pub async fn resolve_active_plugins(
     // through here, whether a chained reference, `auto-enable` or `use` named
     // it, so this is the one place a revocation is enforced.
     let audits = crate::audits::AuditIndex::configured(sym);
-    while let Some(id) = worklist.pop() {
+    while let Some((id, parent)) = worklist.pop() {
         // Registry ids are paths within a trust root. A package reference
         // must never supply a path for a registry to load.
         let Some(pm) = pms.owner(&id).filter(|pm| pm.kind == PluginKind::Package) else {
@@ -1446,15 +1453,15 @@ pub async fn resolve_active_plugins(
                 && visited.insert(identity)
             {
                 if withheld(pms, &audits, &plugin).await {
-                    revoked.push(plugin);
-                } else {
-                    record_active(plugin, ctx, &mut active, &mut worklist);
+                    resolved.revoked.push(plugin);
+                } else if !sym.config.plugins.is_disabled(pms, &plugin.canonical).await {
+                    record_active(plugin, parent.as_deref(), ctx, &mut resolved, &mut worklist);
                 }
             }
         }
     }
 
-    ActivePlugins { active, revoked }
+    resolved
 }
 
 /// Whether the audits list revokes `plugin`, a package the package managers
@@ -1485,14 +1492,15 @@ async fn withheld(
     true
 }
 
-/// Gate `plugin` and, if it passes, record it into `active` and enqueue its
+/// Gate `plugin` and, if it passes, record its activation and enqueue its
 /// `[[plugins]]` chained references (evaluated against this plugin's provenance)
 /// onto `worklist`.
 fn record_active(
     plugin: Plugin,
+    parent: Option<&str>,
     ctx: &mut crate::predicate::PredicateContext<'_>,
-    active: &mut Vec<Plugin>,
-    worklist: &mut Vec<crate::pm::PackageId>,
+    resolved: &mut ActivePlugins,
+    worklist: &mut Vec<(PackageId, Option<String>)>,
 ) {
     if !plugin.applies(ctx) {
         tracing::debug!(
@@ -1512,28 +1520,22 @@ fn record_active(
         },
     );
     warn_undispatched_crate_features(&plugin);
-    worklist.extend(chained_references(&plugin, ctx));
-    active.push(plugin);
-}
-
-pub(crate) fn chained_references(
-    plugin: &Plugin,
-    ctx: &mut crate::predicate::PredicateContext<'_>,
-) -> Vec<crate::pm::PackageId> {
-    ctx.set_workspace_member(plugin.workspace_member);
-    plugin
-        .manifest
-        .chained
-        .iter()
-        .filter(|edge| edge.predicates.evaluate(ctx))
-        .map(|edge| {
-            PackageId::new(
+    if let Some(parent) = parent {
+        resolved
+            .chained
+            .insert(plugin.canonical.clone(), parent.to_owned());
+    }
+    for edge in &plugin.manifest.chained {
+        if edge.predicates.evaluate(ctx) {
+            let id = PackageId::new(
                 &edge.pm,
                 &edge.name,
                 edge.version.as_deref().unwrap_or(ANY_VERSION),
-            )
-        })
-        .collect()
+            );
+            worklist.push((id, Some(plugin.manifest.name.clone())));
+        }
+    }
+    resolved.active.push(plugin);
 }
 
 /// Warn when a crate-embedded plugin declares custom predicates. Its skills,
