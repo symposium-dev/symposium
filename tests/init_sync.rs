@@ -2076,6 +2076,43 @@ async fn sync_installs_skill_via_chained_plugin() {
     .unwrap();
 }
 
+/// A versioned reference still loads the workspace's local crate. Tightening
+/// the requirement past that version must withdraw its guidance on the next sync.
+#[tokio::test]
+async fn chained_cargo_requirements_apply_to_the_workspace_version() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["chained-crate0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "codex"]).await?;
+            let manifest = ctx
+                .sym
+                .config_dir()
+                .join("plugins/vouch-plugin/Symposium.toml");
+            let plugin = std::fs::read_to_string(&manifest)?;
+            let skills = ctx.workspace_root.as_ref().unwrap().join(".agents/skills");
+            for (source, expected) in [
+                (r#"source.cargo = "crate-w==0.1.0""#, 1),
+                (r#"source.cargo = { name = "crate-w", version = ">=1" }"#, 0),
+            ] {
+                std::fs::write(
+                    &manifest,
+                    plugin.replace(r#"source.cargo = "crate-w""#, source),
+                )?;
+                ctx.symposium(&["sync"]).await?;
+                assert_eq!(
+                    find_installed_skills(&skills, "w-guidance").len(),
+                    expected,
+                    "{source}"
+                );
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// `sync` loads a crate that ships its own `Symposium.toml` as a first-class
 /// plugin through a `[[plugins]]` chained reference.
 ///
