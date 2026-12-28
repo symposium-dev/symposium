@@ -88,7 +88,8 @@ snapshot without asking the package managers. A change to a watched input
 triggers a new sync. A config edit during sync takes effect on the next
 invocation.
 
-Cargo reports `Cargo.lock`, `battery-pack.toml` and each possible `Cargo.toml`
+Cargo reports `Cargo.lock`, `battery-pack.toml` member and direct path
+dependency manifests, and each possible `Cargo.toml`
 from the starting directory through the workspace root. A nearer manifest
 can move the root. Editing a manifest can also change dependencies before
 the lockfile changes, so Cargo rechecks its metadata. Outside a Cargo

@@ -404,6 +404,85 @@ async fn the_cargo_pm_answers_from_its_own_process() {
     assert!(widget.root.join("skills/usage/SKILL.md").is_file());
 }
 
+/// A requirement can select either direct version of a crate. The PM must
+/// return the source that belongs to that version, including for path overrides.
+#[tokio::test]
+async fn chained_plugins_can_select_either_workspace_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("ws");
+    let first = tmp.path().join("widget");
+    let second = tmp.path().join("widget2");
+    std::fs::create_dir_all(&root).unwrap();
+    cargo_workspace(&root, &first);
+    std::fs::create_dir_all(second.join("src")).unwrap();
+    std::fs::write(second.join("src/lib.rs"), "").unwrap();
+    std::fs::write(second.join("Symposium.toml"), "").unwrap();
+    std::fs::write(
+        second.join("Cargo.toml"),
+        "[package]\nname = \"widget\"\nversion = \"2.0.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    let app = root.join("app/Cargo.toml");
+    let manifest = std::fs::read_to_string(&app).unwrap();
+    std::fs::write(
+        app,
+        format!("{manifest}widget2 = {{ package = \"widget\", path = \"../../widget2\" }}\n"),
+    )
+    .unwrap();
+
+    let pm = cargo_pm(&root, &tmp.path().join("cache"));
+    let deps = pm.list_deps().await.unwrap();
+    let offers = pm.active_plugins(&deps).await.unwrap().plugins;
+    for (req, version, path) in [("0.1", "0.1.0", first), (">=2", "2.0.0", second)] {
+        let id = PackageId::new("cargo", "widget", req);
+        let resolved = pm.load_plugin(&id, UpdateLevel::None).await.unwrap();
+        let plugin = &resolved[0];
+        assert_eq!(plugin.id.version, version);
+        assert_eq!(plugin.root, std::fs::canonicalize(path).unwrap());
+        assert!(
+            offers
+                .iter()
+                .any(|o| o.id == plugin.id && o.root == plugin.root)
+        );
+    }
+}
+
+/// Editing a path dependency can invalidate a requirement before the
+/// consumer rebuilds. Both the hook and the next PM must notice the edit.
+#[tokio::test]
+async fn an_external_manifest_change_invalidates_the_cached_version() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("ws");
+    let widget = tmp.path().join("widget");
+    let cache = tmp.path().join("cache");
+    std::fs::create_dir_all(&root).unwrap();
+    cargo_workspace(&root, &widget);
+    let manifest = widget.join("Cargo.toml");
+    let id = PackageId::new("cargo", "widget", "0.1");
+    // The first metadata query creates Cargo.lock. The next can be cached.
+    for _ in 0..2 {
+        let pm = cargo_pm(&root, &cache);
+        let info = pm.project_info().await.unwrap();
+        assert!(
+            info.inputs
+                .contains(&std::fs::canonicalize(&manifest).unwrap())
+        );
+        assert!(pm.load_plugin(&id, UpdateLevel::None).await.is_ok());
+    }
+    let old = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(&manifest, old.replace("0.1.0", "2.0.0")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&manifest)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+
+    let pm = cargo_pm(&root, &cache);
+    assert_eq!(pm.list_deps().await.unwrap()[0].version, "2.0.0");
+    assert!(pm.load_plugin(&id, UpdateLevel::None).await.is_err());
+}
+
 #[tokio::test]
 async fn the_cargo_pm_reports_no_deps_outside_a_workspace() {
     let tmp = tempfile::tempdir().unwrap();

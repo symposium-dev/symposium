@@ -129,10 +129,11 @@ references it. Symposium skips that package and its own references.
 
 For Cargo, `source.package = { pm = "cargo", name = "serde", version = "1" }`
 is equivalent to `source.cargo = { name = "serde", version = "1" }`.
-If the workspace already depends on the crate, the plugin comes from that
-dependency, including a local path dependency. A version requirement that
-excludes it skips the reference. For crates outside the workspace dependency
-graph, Cargo uses its cache or, when updates are allowed, crates.io.
+If the workspace directly depends on the crate, Cargo loads the plugin from
+a matching workspace dependency, including a local path dependency. If the
+workspace uses several versions, Cargo prefers the first matching version
+that ships a plugin. If no version matches, Symposium skips the reference.
+For other crates, Cargo uses its cache or, when updates are allowed, crates.io.
 
 ### Crate-embedded manifest
 
