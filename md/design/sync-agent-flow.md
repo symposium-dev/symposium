@@ -105,4 +105,4 @@ The failed PM is retried on the next input change or `SessionStart`.
 `source.git` skill groups arrive even when dependencies are unchanged.
 Manual `symposium sync` uses the global `--update` flag.
 
-Project and user-wide sync pass the caller's update level to the PM for both chained and enabled plugins. `None` uses local sources only. `SessionStart` and `symposium sync --update check` allow the PM to download missing packages.
+Project and user-wide sync pass the caller's update level to the PM for both chained and enabled plugins. `None` uses local sources only. `SessionStart` and `symposium sync --update check` allow the PM to download missing packages. When enabling a plugin, `symposium use` defaults to `Check` for lookup and sync so a plugin can delegate to an uncached package.

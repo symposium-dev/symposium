@@ -49,7 +49,7 @@ async fn use_in(
 ) -> Result<()> {
     let pms = deps.pms();
     let registry = crate::plugins::load_registry(sym).await;
-    let found = match pms.find(&registry.plugins, name, UpdateLevel::Check).await {
+    let found = match pms.find(&registry.plugins, name, update).await {
         Ok(found) => found,
         Err(e) => bail!("{e} (try `symposium search {name}`)"),
     };
@@ -93,7 +93,7 @@ async fn use_in(
     // load, the same check every load route makes.
     if registry_plugin.is_none() {
         let audits = crate::audits::AuditIndex::configured(sym);
-        for plugin in pms.load_plugin(&found, UpdateLevel::Check).await {
+        for plugin in pms.load_plugin(&found, update).await {
             if let Some(revocation) = audits.revocation(pms, &plugin.canonical).await {
                 bail!("`{name}` is {revocation}; it cannot be enabled");
             }
@@ -115,7 +115,7 @@ async fn use_in(
     let mut matching = Vec::new();
     for (index, e) in sym.config.plugins.used.iter().enumerate() {
         if in_scope(e, global, workspace_root.as_deref())
-            && names(pms, &registry.plugins, e.name(), name, Some(&id)).await
+            && names(pms, &registry.plugins, e.name(), name, Some(&id), update).await
         {
             matching.push(index);
         }
@@ -172,10 +172,7 @@ pub async fn remove_plugin(
     let workspace_root = deps.root().await.map(Path::to_path_buf);
     let pms = deps.pms();
     let registry = crate::plugins::load_registry(sym).await;
-    let found = pms
-        .find(&registry.plugins, name, UpdateLevel::Check)
-        .await
-        .ok();
+    let found = pms.find(&registry.plugins, name, update).await.ok();
     let id = match &found {
         Some(found) => pms.identity(found).await.ok(),
         None => None,
@@ -186,7 +183,15 @@ pub async fn remove_plugin(
     let mut removed_global = Vec::new();
     for entry in used {
         let remove = in_scope(&entry, global, workspace_root.as_deref())
-            && names(pms, &registry.plugins, entry.name(), name, id.as_ref()).await;
+            && names(
+                pms,
+                &registry.plugins,
+                entry.name(),
+                name,
+                id.as_ref(),
+                update,
+            )
+            .await;
         if !remove {
             sym.config.plugins.used.push(entry);
         } else if let UseEntry::Global(stored) = entry {
@@ -331,15 +336,10 @@ async fn names(
     entry: &str,
     name: &str,
     id: Option<&PackageId>,
+    update: UpdateLevel,
 ) -> bool {
     entry == name
-        || (id.is_some()
-            && pms
-                .identify(plugins, entry, UpdateLevel::Check)
-                .await
-                .ok()
-                .as_ref()
-                == id)
+        || (id.is_some() && pms.identify(plugins, entry, update).await.ok().as_ref() == id)
 }
 
 #[cfg(test)]

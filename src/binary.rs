@@ -123,7 +123,7 @@ pub async fn main(binary: Binary, args: Vec<OsString>) -> ExitCode {
     let source_update = if session_start {
         symposium_install::UpdateLevel::Check
     } else {
-        cli.update
+        cli.update.unwrap_or_default()
     };
     let refresh_started = std::time::Instant::now();
     let refresh = plugins::ensure_registries(&sym, source_update);

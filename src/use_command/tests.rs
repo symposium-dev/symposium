@@ -99,7 +99,7 @@ async fn a_revoked_crate_outside_the_workspace_is_refused_by_any_spelling() {
     .unwrap();
 
     for typed in ["widget_lib", "widget-lib"] {
-        let err = use_in(&mut sym, &workspace, typed, true, UpdateLevel::None)
+        let err = use_in(&mut sym, &workspace, typed, true, UpdateLevel::Check)
             .await
             .expect_err("a revoked crate cannot be enabled");
 
@@ -113,7 +113,13 @@ async fn use_records_the_name_a_crate_is_published_as() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut sym, workspace) = outside_a_workspace(tmp.path());
 
+    // Local-only lookup cannot find an uncached crate. A normal enablement
+    // can then fetch it and record the published spelling.
     use_in(&mut sym, &workspace, "widget_lib", true, UpdateLevel::None)
+        .await
+        .expect_err("an uncached package must stay offline");
+    assert!(sym.config.plugins.used.is_empty());
+    use_in(&mut sym, &workspace, "widget_lib", true, UpdateLevel::Check)
         .await
         .unwrap();
 
