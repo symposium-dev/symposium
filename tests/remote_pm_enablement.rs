@@ -7,14 +7,14 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::Result;
 use serde_json::Value;
 use symposium::UpdateLevel;
-use symposium::config::Symposium;
+use symposium::config::{PackageManagerConfig, Symposium};
 use symposium::pm::{
     PackageId, PluginKind, PmInstance, PmRegistry, RemotePm, RemotePmCommand, Workspace,
 };
 use symposium_sdk::pm::protocol::LoadPluginParams;
 use symposium_testlib::{TestMode, with_fixture};
 
-fn workspace(root: &Path, content: &Path, mode: &str, name: &str) -> Result<Arc<Workspace>> {
+fn pm_command(root: &Path, content: &Path, mode: &str, name: &str) -> Result<RemotePmCommand> {
     let script = root.join(format!("{name}-{mode}.sh"));
     std::fs::write(
         &script,
@@ -39,10 +39,10 @@ while IFS= read -r line; do
       case "$line" in
         *'"load_plugin"'*)
           printf '%s\n' "$line" > "$root/load-plugin.json"
-          case "$mode" in
-            exit) exit 1 ;;
-            timeout) while IFS= read -r ignored; do :; done; exit 0 ;;
-            error)
+          case "$mode:$line" in
+            exit:*) exit 1 ;;
+            timeout:*) while IFS= read -r ignored; do :; done; exit 0 ;;
+            error:*|uncached:*'"update":"none"'*)
               printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32001,"message":"package not found"}}\n' "$id"
               continue ;;
           esac ;;
@@ -54,16 +54,17 @@ while IFS= read -r line; do
 done
 "#,
     )?;
-    let remote = RemotePm::new(
-        name,
-        RemotePmCommand::new("/bin/sh")
-            .arg(script.display().to_string())
-            .arg(root.display().to_string())
-            .arg(content.display().to_string())
-            .arg(mode)
-            .arg(name)
-            .timeout(Duration::from_secs(1)),
-    );
+    Ok(RemotePmCommand::new("/bin/sh")
+        .arg(script.display().to_string())
+        .arg(root.display().to_string())
+        .arg(content.display().to_string())
+        .arg(mode)
+        .arg(name)
+        .timeout(Duration::from_secs(1)))
+}
+
+fn workspace(root: &Path, content: &Path, mode: &str, name: &str) -> Result<Arc<Workspace>> {
+    let remote = RemotePm::new(name, pm_command(root, content, mode, name)?);
     Ok(Arc::new(Workspace::new(
         Some(root.to_path_buf()),
         PmRegistry::new(vec![PmInstance::new(
@@ -160,6 +161,47 @@ async fn chained_package_reaches_the_named_pm_with_its_requirement() {
                     .get("widget-server")
                     .is_none()
             );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Enabling a plugin that delegates to an uncached package should install
+/// the companion immediately unless the user explicitly requested local sources.
+#[tokio::test]
+async fn use_can_download_a_chained_package() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let root = ctx.workspace_root.clone().unwrap();
+            let command = pm_command(&root, &content(&root)?, "uncached", "demo")?;
+            ctx.sym.config.package_managers.push(PackageManagerConfig {
+                name: "demo".into(),
+                command: command.program.display().to_string(),
+                args: command.args,
+            });
+            std::fs::write(
+                ctx.sym
+                    .config_dir()
+                    .join("plugins/gateless-plugin/Symposium.toml"),
+                r#"
+                    name = "recs"
+                    [[plugins]]
+                    source.package = { pm = "demo", name = "widget_lib" }
+                "#,
+            )?;
+            let skill = root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md");
+            ctx.symposium(&["use", "recs", "--update", "none"]).await?;
+            assert_eq!(last_load(&root)?.update, UpdateLevel::None);
+            assert!(!skill.exists());
+
+            ctx.symposium(&["use", "recs"]).await?;
+            assert_eq!(last_load(&root)?.update, UpdateLevel::Check);
+            assert!(skill.is_file());
             Ok(())
         },
     )

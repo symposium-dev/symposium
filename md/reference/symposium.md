@@ -23,7 +23,7 @@
 |------|-------------|
 | `-v`, `--verbose` | Print detailed decision trace (which plugins matched, which skills were considered, etc.) |
 | `--json` | Output structured JSON report to stdout; suppresses human-readable output. Combine with `-v` to include the full decision trace. |
-| `--update <LEVEL>` | Plugin source update behavior: `none` (default), `check`, `fetch` |
+| `--update <LEVEL>` | Plugin source update behavior (`none`, `check`, `fetch`). Defaults to `check` when enabling a plugin with `use` and `none` otherwise |
 | `-q`, `--quiet` | Suppress status output: progress, installs and enablement changes. A command's results (`search` hits, `status` lines, `plugin list`, `plugin sync`, `plugin validate`, `plugin digest`, the agent check of `plugin try`) still print on stdout, and warnings and errors on stderr |
 | `--help` | Print help |
 | `--version` | Print version |
