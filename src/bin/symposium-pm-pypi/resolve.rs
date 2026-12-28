@@ -1,12 +1,13 @@
 use crate::{
     environment::{self, Distribution, Environment},
     options::{Backend, Options},
+    plugin::Root,
     project::Project,
     requirements::Requirements,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{collections::BTreeMap, path::PathBuf};
+use std::path::PathBuf;
 use symposium_sdk::pm::PackageId;
 use uv_normalize::PackageName;
 use uv_pep508::{
@@ -14,11 +15,56 @@ use uv_pep508::{
     uv_pep440::{Version, VersionSpecifiers},
 };
 
+pub struct Dependency {
+    pub name: PackageName,
+    pub version: Version,
+    pub root: Option<Root>,
+}
+
+impl Dependency {
+    pub fn id(&self) -> PackageId {
+        PackageId::new("pypi", self.name.to_string(), self.version.to_string())
+    }
+
+    pub fn matches_version(&self, requested: &str) -> Result<bool> {
+        if requested == symposium_sdk::pm::ANY_VERSION {
+            return Ok(true);
+        }
+        if let Ok(exact) = requested.parse::<Version>() {
+            return Ok(exact == self.version);
+        }
+        Ok(requested
+            .parse::<VersionSpecifiers>()?
+            .contains(&self.version))
+    }
+
+    fn installed(dist: Distribution, inputs: &mut Vec<PathBuf>) -> Result<Self> {
+        let version = dist.version.parse()?;
+        let root = if let Some(url) = dist.editable {
+            // Editable origins can outlive the checkout, or refer to a legacy
+            // project with no [project] table. Its installed version still
+            // counts even when we cannot verify a source tree for plugins.
+            url::Url::parse(&url)
+                .ok()
+                .and_then(|url| url.to_file_path().ok())
+                .and_then(|path| Root::source(path, &dist.name, Some(&version), inputs).ok())
+                .map(|(_, root)| root)
+        } else {
+            dist.payload.map(|path| Root::wheel(path, inputs))
+        };
+        Ok(Self {
+            name: dist.name,
+            version,
+            root,
+        })
+    }
+}
+
 pub async fn resolve(
     project: &Project,
     options: &Options,
     inputs: &mut Vec<PathBuf>,
-) -> Result<Vec<PackageId>> {
+) -> Result<Vec<Dependency>> {
     let Requirements {
         direct: mut deps,
         constraints,
@@ -35,12 +81,16 @@ pub async fn resolve(
         check_python(spec, &env)?;
     }
     deps.retain(|r| r.evaluate_markers(&env.markers, &options.extras));
-    let available = match project.backend {
-        Backend::Uv => locked(project, options, &env, &deps).await?,
-        Backend::Environment => env.distributions,
+    let mut available = match project.backend {
+        Backend::Uv => locked(project, options, &env, &deps, inputs).await?,
+        Backend::Environment => env
+            .distributions
+            .into_iter()
+            .filter(|dist| deps.iter().any(|req| req.name == dist.name))
+            .map(|dist| Dependency::installed(dist, inputs))
+            .collect::<Result<_>>()?,
         Backend::Auto => unreachable!("backend selected at discovery"),
     };
-    let mut selected = BTreeMap::new();
     for req in &deps {
         let mut candidates = available.iter().filter(|p| p.name == req.name);
         let candidate = candidates.next().with_context(|| {
@@ -54,7 +104,7 @@ pub async fn resolve(
             "ambiguous resolution for {}",
             req.name
         );
-        let version: Version = candidate.version.parse()?;
+        let version = &candidate.version;
         for requirement in
             std::iter::once(req).chain(constraints.iter().filter(|r| {
                 r.name == req.name && r.evaluate_markers(&env.markers, &options.extras)
@@ -62,7 +112,7 @@ pub async fn resolve(
         {
             match &requirement.version_or_url {
                 Some(VersionOrUrl::VersionSpecifier(spec)) => ensure!(
-                    spec.contains(&version),
+                    spec.contains(version),
                     "{} resolved to {version}, which does not satisfy {spec}",
                     req.name
                 ),
@@ -72,12 +122,9 @@ pub async fn resolve(
                 _ => {}
             }
         }
-        selected.insert(
-            &req.name,
-            PackageId::new("pypi", req.name.to_string(), version.to_string()),
-        );
     }
-    Ok(selected.into_values().collect())
+    available.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(available)
 }
 
 fn check_python(spec: &VersionSpecifiers, env: &Environment) -> Result<()> {
@@ -102,9 +149,16 @@ struct Lock {
 #[serde(rename_all = "kebab-case")]
 struct LockedPackage {
     name: PackageName,
-    version: Option<String>,
+    version: Option<Version>,
+    directory: Option<Directory>,
+    index: Option<String>,
     marker: Option<MarkerTree>,
     requires_python: Option<VersionSpecifiers>,
+}
+
+#[derive(Deserialize)]
+struct Directory {
+    path: PathBuf,
 }
 
 async fn locked(
@@ -112,7 +166,8 @@ async fn locked(
     options: &Options,
     env: &Environment,
     deps: &[Requirement],
-) -> Result<Vec<Distribution>> {
+    inputs: &mut Vec<PathBuf>,
+) -> Result<Vec<Dependency>> {
     ensure!(
         project.root().join("uv.lock").is_file(),
         "uv.lock is missing; run uv lock before syncing Symposium"
@@ -165,12 +220,30 @@ async fn locked(
         if let Some(spec) = &package.requires_python {
             check_python(spec, env)?;
         }
-        let version = package
-            .version
-            .with_context(|| format!("{} has no exact locked version", package.name))?;
-        available.push(Distribution {
+        let (version, root) = if let Some(directory) = package.directory {
+            let (version, root) = Root::source(
+                project.root().join(directory.path),
+                &package.name,
+                package.version.as_ref(),
+                inputs,
+            )?;
+            (version, Some(root))
+        } else {
+            let version = package
+                .version
+                .with_context(|| format!("{} has no exact locked version", package.name))?;
+            let root = if package.index.is_some() {
+                env.index_payload(&package.name, &version)
+                    .map(|path| Root::wheel(path, inputs))
+            } else {
+                None
+            };
+            (version, root)
+        };
+        available.push(Dependency {
             name: package.name,
             version,
+            root,
         });
     }
     Ok(available)

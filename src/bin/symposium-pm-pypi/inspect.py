@@ -3,6 +3,7 @@ import importlib.metadata
 import json
 import os
 import platform
+import re
 import site
 import sys
 from pathlib import Path
@@ -13,18 +14,71 @@ if implementation.releaselevel != 'final':
     implementation_version += implementation.releaselevel[0] + str(implementation.serial)
 
 inputs = [sys.executable, str(Path(sys.prefix) / "pyvenv.cfg")]
+
+
+def installed(name, dist):
+    # Anchor the payload to the distribution's own metadata directory.
+    # RECORD can contain paths outside the distribution, and locate_file("")
+    # would return a shared site-packages directory.
+    info = getattr(dist, "_path", None)
+    if isinstance(info, Path):
+        inputs.extend(map(str, (info.parent, info / "METADATA", info / "PKG-INFO")))
+
+    # A broken installation must not prevent reading a uv lock. Keep its
+    # metadata in the inputs so repairing it invalidates the snapshot.
+    try:
+        metadata = dist.metadata
+        if not metadata or not metadata.get("Version"):
+            return None
+        if re.sub(r"[-_.]+", "-", metadata.get("Name", "")).lower() != name:
+            return None
+        result = dict(name=name, version=metadata["Version"])
+    except (OSError, UnicodeError):
+        return None
+
+    if not isinstance(info, Path) or info.is_symlink():
+        return result
+    # A virtualenv can itself live inside the editable checkout. Its
+    # installed packages are never the checkout's own source metadata.
+    if info.suffix == ".egg-info" and str(info.parent) not in site.getsitepackages():
+        result["egg"] = info
+    if info.suffix != ".dist-info":
+        return result
+    direct = info / "direct_url.json"
+    payload = info / "symposium"
+    inputs.extend(map(str, (direct, payload)))
+    if payload.is_dir() and not payload.is_symlink():
+        result["payload"] = str(payload.resolve())
+    if direct.is_file():
+        result["direct"] = True
+        try:
+            origin = json.loads(direct.read_text(encoding="utf-8"))
+            if origin.get("dir_info", {}).get("editable") is True and isinstance(origin.get("url"), str):
+                result["editable"] = origin["url"]
+        except (OSError, ValueError, AttributeError):
+            pass  # Unknown provenance never qualifies as an index install.
+    return result
+
+
+def installations(name):
+    matches = [result for dist in importlib.metadata.distributions(name=name)
+               if (result := installed(name, dist))]
+    # Setuptools can expose the editable source's own .egg-info through
+    # a .pth file. Only that copy is redundant, not a second installation.
+    editable = {(d["editable"].rstrip("/"), d["version"]) for d in matches if "editable" in d}
+    for result in matches:
+        egg = result.pop("egg", None)
+        if egg and editable and any((p.as_uri(), result["version"]) in editable
+                                    for p in egg.resolve().parents):
+            continue
+        yield result
+
+
 distributions = []
-# With a uv lock only the marker environment matters. Don't consult
-# installed packages, even if a project environment happens to exist.
 if sys.argv[1:]:
     inputs.extend(site.getsitepackages())
     for name in sorted(set(sys.argv[1:])):
-        for dist in importlib.metadata.distributions(name=name):
-            distributions.append(dict(name=dist.metadata["Name"], version=dist.version))
-            inputs.append(str(dist.locate_file("")))
-            for file in dist.files or ():
-                if len(file.parts) == 2 and file.name in ("METADATA", "PKG-INFO"):
-                    inputs.append(str(dist.locate_file(file)))
+        distributions.extend(installations(name))
 
 print(json.dumps(dict(
     executable=sys.executable, inputs=inputs, distributions=distributions,

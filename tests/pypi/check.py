@@ -23,18 +23,18 @@ def run(*args, **kwargs):
     return result.stdout
 
 
-def discover(start, *args, error=None, env=None):
-    requests = [
-        ("initialize", {"protocol_version": 1, "workspace": str(start)}),
-        ("project_info", {}),
-        ("list_deps", {}),
-    ]
+def rpc(start, args, *requests, env=None):
+    requests = [("initialize", {"protocol_version": 1, "workspace": str(start)}), *requests]
     wire = "".join(
         json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
         for i, (m, p) in enumerate(requests)
     )
     replies = run(pm, *args, input=wire, cwd=start, env=env)
-    _, info, deps = map(json.loads, replies.splitlines())
+    return [json.loads(line) for line in replies.splitlines()[1:]]
+
+
+def discover(start, *args, error=None, env=None):
+    info, deps = rpc(start, args, ("project_info", {}), ("list_deps", {}), env=env)
     if error:
         assert error in deps["error"]["message"], deps
         return
@@ -57,14 +57,14 @@ plugins = {
 }
 
 
-def sync(root, start, expected, *args):
+def sync(root, start, expected, *args, consent="", states=None):
     with TemporaryDirectory() as config:
         for name, predicate in plugins.items():
             plugin = Path(config) / "plugins" / name
-            skill = plugin / "skills" / name
-            skill.mkdir(parents=True)
+            skill_dir = plugin / "skills" / name
+            skill_dir.mkdir(parents=True)
             (plugin / "Symposium.toml").write_text(f'name = "{name}"\n{predicate}\n[[skills]]\nsource.path = "skills"\n')
-            (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Example\n---\nExample\n")
+            (skill_dir / "SKILL.md").write_text(skill(name))
         (Path(config) / "config.toml").write_text(f"""auto-update = "off"
 hook-scope = "project"
 [[agent]]
@@ -75,35 +75,60 @@ symposium-recommendations = false
 name = "pypi"
 command = {json.dumps(str(pm))}
 args = {json.dumps(args)}
+[plugins]
+{consent}
 """)
         # Keep global hook cleanup inside the fixture on every platform.
         env = dict(os.environ, CARGO_NET_OFFLINE="true")
-        active = set(json.loads(run(test_sync, config, cwd=start, env=env)))
-        assert active.intersection(plugins) == set(expected), (active, expected)
+        status = dict(json.loads(run(test_sync, config, cwd=start, env=env)))
+        active = {name for name, state in status.items() if state == "active"}
+        assert active.intersection(plugins) == set(expected), (status, expected)
         skills = root / ".agents/skills"
         installed = {name for name in plugins if (skills / name / "SKILL.md").is_file()}
         assert installed == set(expected), (installed, expected, list(skills.glob("*")))
+        for name, state in (states or {}).items():
+            assert status.get(name) == state, (name, state, status)
+            assert (skills / name / "SKILL.md").is_file() == (state == "active"), list(skills.glob("*"))
 
 
-def wheel(directory, name, version, requires=""):
+def skill(name):
+    return f"---\nname: {name}\ndescription: Example\n---\nExample\n"
+
+
+def wheel(directory, name, version, requires="", plugin=None, editable=False):
     stem = f"{name}-{version}"
     info = f"{stem}.dist-info"
     with ZipFile(directory / f"{stem}-py3-none-any.whl", "w") as archive:
         archive.writestr(f"{info}/WHEEL", "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
-        archive.writestr(f"{info}/METADATA", f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{requires}\n")
-        archive.writestr(f"{info}/RECORD", "".join(f"{info}/{f},,\n" for f in ("METADATA", "WHEEL", "RECORD")))
+        metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n{requires}\n"
+        archive.writestr(f"{info}/METADATA", metadata)
+        if editable:
+            # The source metadata visible through a setuptools .pth file
+            # belongs to this installation, so resolution is unambiguous.
+            egg = directory / "src" / f"{name}.egg-info"
+            egg.mkdir(parents=True)
+            (egg / "PKG-INFO").write_text(metadata)
+            archive.writestr(f"{name}.pth", f"{directory / 'src'}\n")
+        if plugin:
+            archive.writestr(f"{info}/symposium/skills/{plugin}/SKILL.md", skill(plugin))
+        record = f"{info}/RECORD"
+        archive.writestr(record, "".join(f"{f},,\n" for f in [*archive.namelist(), record]))
 
 
 def fixture(root):
     wheels = root / "wheels"
     wheels.mkdir()
-    wheel(wheels, "demo_name", "2.1", "Requires-Dist: indirect")
-    wheel(wheels, "indirect", "1.0")
+    wheel(wheels, "demo_name", "2.1", "Requires-Dist: indirect", plugin="demo-name")
+    wheel(wheels, "indirect", "1.0", plugin="indirect")
     wheel(wheels, "optional", "1.2")
     wheel(wheels, "testtool", "3.0")
     run(sys.executable, "-m", "venv", "--without-pip", ".venv", cwd=root)
     run(sys.executable, "-m", "pip", "--python", ".venv", "install", "--no-index",
         "--find-links", wheels, "demo-name", cwd=root)
+    # A venv symlink must not make a wheel's own files appear external.
+    if os.name != "nt":
+        (root / ".venv").rename(root / "environment")
+        (root / ".venv").symlink_to(root / "environment")
     (root / "requirements.txt").write_text("-r deps.in\n-c constraints.txt\n")
     (root / "deps.in").write_text("Demo_Name>=1\nabsent ; python_version < '3'\n")
     constraint = root / "constraints.txt"
@@ -115,8 +140,17 @@ def fixture(root):
     info, deps = discover(root)
     assert deps == {"demo-name": "2.1"}, deps
     assert constraint in map(Path, info["inputs"])
-    assert any(Path(p).name == "METADATA" for p in info["inputs"])
-    sync(root, root, ["python-guidance", "demo-guidance"])
+    metadata, = (Path(p) for p in info["inputs"] if Path(p).name == "METADATA")
+    payload = metadata.resolve().parent / "symposium"
+    assert payload / "skills/demo-name/SKILL.md" in map(Path, info["inputs"])
+    # Even an installed plugin needs consent. A disable wins across
+    # spellings, and a transitive dependency is never offered.
+    expected = ["python-guidance", "demo-guidance"]
+    sync(root, root, expected, states={"demo-name": "candidate", "indirect": None})
+    sync(root, root, expected, consent='auto-enable = ["Demo_Name"]',
+         states={"demo-name": "active", "indirect": None})
+    sync(root, root, expected, consent='auto-enable = ["*"]\ndisable = ["Demo.Name"]',
+         states={"demo-name": "declined", "indirect": None})
     constraint.write_text("demo-name<2\n")
     discover(root, error="does not satisfy")
     (root / "requirements.txt").unlink()
@@ -152,7 +186,7 @@ dev = ["testtool"]
     # Only the discovered workspace determines which version to report.
     other = root / "other"
     other.mkdir()
-    wheel(wheels, "demo_name", "2.2")
+    wheel(wheels, "demo_name", "2.2", plugin="demo-name")
     (other / "pyproject.toml").write_text("""[project]
 name = "other"
 version = "1"
@@ -167,10 +201,102 @@ find-links = ["../wheels"]
     assert discover(root, "--no-default-groups", env=redirected)[1] == {
         "demo-name": "2.1", "optional": "1.2"
     }
-    sync(root, start, ["python-guidance", "demo-guidance", "test-guidance"])
+    expected = ["python-guidance", "demo-guidance", "test-guidance"]
+    scoped = 'use = [{name = "demo-name", workspace = ' + json.dumps(str(root)) + '}]'
+    sync(root, start, expected, consent=scoped, states={"demo-name": "active"})
+    # A malformed manifest must not hide other dependency plugins or
+    # contribute partial content from the broken one.
+    broken = payload / "Symposium.toml"
+    broken.write_text("[broken")
+    ids = [dict(pm="pypi", name=name, version=version) for name, version in deps.items()]
+    listing, = rpc(start, ("--extra", "extra"), ("active_plugins", {"deps": ids}))
+    result = listing["result"]
+    assert [p["id"]["name"] for p in result["plugins"]] == ["indirect"], result
+    assert "demo-name" in result["errors"][0]
+    broken.unlink()
+    # A direct install, even at the same version, cannot supply content
+    # for the locked index package. Neither can a different index version.
+    run(sys.executable, "-m", "pip", "--python", ".venv", "install", "--no-index",
+        "--force-reinstall", "--no-deps", wheels / "demo_name-2.1-py3-none-any.whl", cwd=root)
+    sync(root, start, expected, states={"demo-name": None})
+    run(sys.executable, "-m", "pip", "--python", ".venv", "install", "--no-index",
+        "--find-links", wheels, "demo-name==2.2", cwd=root)
+    sync(root, start, expected, states={"demo-name": None})
+    # A partial install cannot invalidate the lock.
+    stale = metadata.parent.with_name("demo_name-2.2.dist-info") / "METADATA"
+    stale.write_bytes(b"\xff")
+    info, deps = discover(start)
+    assert deps["demo-name"] == "2.1"
+    assert stale in map(Path, info["inputs"])
     manifest.write_text(manifest.read_text().replace('["testtool"]', '["optional"]'))
     discover(start, "--no-default-groups", error="uv lock")
     assert lock.read_bytes() == before
+
+
+def local_sources(root):
+    # One source tree supplies the same plugin through an installed
+    # editable and a uv directory dependency, alongside a Cargo project.
+    dep = root / "local library"
+    skill_dir = dep / "guides/local-lib"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(skill("local-lib"))
+    (dep / "Symposium.toml").write_text('description = "from file"\n')
+    (dep / "pyproject.toml").write_text("""[project]
+name = "local_lib"
+version = "1.2"
+[tool.symposium]
+description = "from metadata"
+[[tool.symposium.skills]]
+source.path = "guides"
+[build-system]
+requires = []
+build-backend = "backend"
+backend-path = ["."]
+""")
+    # Let pip write the editable origin without requiring a build tool
+    # or putting any plugin content in the wheel.
+    wheel(dep, "local_lib", "1.2", editable=True)
+    (dep / "backend.py").write_text("""from pathlib import Path
+import shutil
+
+def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
+    wheel = next(Path(__file__).parent.glob("*.whl"))
+    shutil.copy(wheel, wheel_directory)
+    return wheel.name
+""")
+    (root / "Cargo.toml").write_text('[package]\nname = "example"\nversion = "0.1.0"\n')
+    (root / "src").mkdir()
+    (root / "src/lib.rs").touch()
+    manifest = root / "pyproject.toml"
+    manifest.write_text("""[project]
+name = "example"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["local-lib"]
+""")
+    run(sys.executable, "-m", "venv", "--without-pip", ".venv", cwd=root)
+    run(sys.executable, "-m", "pip", "--python", ".venv", "install", "--no-build-isolation",
+        "--no-index", "--editable", dep, cwd=root)
+    expected = ["python-guidance", "rust-guidance"]
+    sync(root, root, expected, consent='auto-enable = ["local-lib"]', states={"local-lib": "active"})
+    manifest.write_text(manifest.read_text() + '[tool.uv.sources]\nlocal-lib = { path = "local library" }\n')
+    run("uv", "lock", "--offline", "--no-python-downloads", cwd=root)
+    # uv may omit a directory version from the export. Its metadata is
+    # sufficient even when there is no installed distribution.
+    (root / ".venv").rename(root / "old-venv")
+    info, deps = discover(root)
+    assert deps == {"local-lib": "1.2"}, deps
+    assert dep / "Symposium.toml" in map(Path, info["inputs"])
+    assert skill_dir / "SKILL.md" in map(Path, info["inputs"])
+    sync(root, root, expected, states={"local-lib": "candidate"})
+    sync(root, root, expected, consent='auto-enable = ["local-lib"]', states={"local-lib": "active"})
+    package = dict(pm="pypi", name="Local.Lib", version=">=1,<2")
+    match, mismatch = rpc(root, (), ("load_plugin", {"id": package}),
+                         ("load_plugin", {"id": dict(package, version="2.0")}))
+    plugin, = match["result"]["plugins"]
+    assert Path(plugin["root"]) == dep
+    assert plugin["manifest"]["description"] == "from file"
+    assert mismatch["result"]["plugins"] == []
 
 
 def corpus(work, prepare):
@@ -217,5 +343,7 @@ if __name__ == "__main__":
         os.environ.pop(var, None)
     with TemporaryDirectory() as temp:
         fixture(Path(temp).resolve())
+    with TemporaryDirectory() as temp:
+        local_sources(Path(temp).resolve())
     if options.corpus:
         corpus(options.corpus.resolve(), options.prepare)
