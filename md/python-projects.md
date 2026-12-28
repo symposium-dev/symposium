@@ -12,8 +12,8 @@ command = "symposium-pm-pypi"
 
 Symposium ships this PM alongside `symposium`. It matches registry
 recommendations against your project's direct dependencies locally. It
-also looks for plugins in local copies of those dependencies. It never
-downloads packages, installs dependencies, updates locks or builds extensions.
+also looks for plugins in those dependencies. It can download guidance
+without installing a package, updating a lock or building an extension.
 Workspace skills follow the [usual rules](./workspace-skills.md).
 
 ## Where versions come from
@@ -92,10 +92,43 @@ with pip, put `skills/` and `Symposium.toml` next to the dependency's
 `pyproject.toml`. You can also use `[tool.symposium]` in that file.
 `Symposium.toml` takes precedence when both set the same scalar field.
 
-For uv index packages, Symposium uses the plugin only if one installed
-distribution matches the locked name and version. A direct install from
-a path or URL cannot supply an index package's plugin. Registry
-recommendations still work without a matching installation.
+For uv index packages, the installed distribution must match the locked
+name and version. A direct install from a path or URL cannot supply an
+index package's plugin. If the matching package isn't installed, Symposium
+can read the artifact selected from `uv.lock`. Registry recommendations
+work even when no package content is available.
+
+## Fetching a plugin
+
+Use `symposium use demo-name` to enable a package, or
+`symposium sync --update check` to fetch missing content for plugins you
+already enabled. Plain `symposium sync` and `--update none` use local files
+and the PM cache. Discovery looks for plugins offline. If a registry check
+fails, Symposium can still load a cached plugin that satisfies the request.
+Use `symposium sync --update fetch` to replace a damaged cache entry.
+
+A plugin can also load a companion package by name and version range.
+
+```toml
+[[plugins]]
+source.package = { pm = "pypi", name = "demo-guidance", version = ">=1,<2" }
+```
+
+The project's direct dependencies take precedence. An installed package
+without guidance, an unavailable locked artifact or a version mismatch
+never triggers a search for a replacement on PyPI.
+
+For other names, the PM uses the PyPI JSON API. `symposium search` looks up
+an exact distribution name. The PM skips yanked files. To include
+prereleases, specify one explicitly, e.g. `>=2.0rc1`. Use `--registry` in
+the PM's `args` to set the base URL of a compatible registry.
+
+The PM prefers a portable wheel (`*-none-any.whl`), then a `.tar.gz` or
+`.zip` source distribution. Source distributions use the same plugin layout
+as a source checkout. The PM checks the SHA-256 digest and the embedded
+package name and version before caching the content. Local wheelhouse
+files without a lock digest are keyed by their contents. A native wheel
+can still supply a plugin once installed.
 
 ## Trying a recommendation
 

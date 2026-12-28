@@ -14,7 +14,9 @@ use uv_pep508::uv_pep440::Version;
 pub const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Format {
     Wheel,
     TarGz,
@@ -135,9 +137,9 @@ fn wheel_resource(path: &Path) -> bool {
 
 fn validate_path(path: &Path) -> Result<()> {
     ensure!(
-        !path.as_os_str().is_empty()
-            && path.components().all(|c| matches!(c, Component::Normal(_)))
-            && !path.to_string_lossy().contains(['\\', ':', '\0']),
+        !path.as_os_str().is_empty() && path.components().all(|c| {
+            matches!(c, Component::Normal(part) if !part.to_string_lossy().ends_with([' ', '.']))
+        }) && !path.to_string_lossy().contains(['\\', ':', '\0']),
         "unsafe archive path: {}",
         path.display()
     );
@@ -172,6 +174,7 @@ mod tests {
     fn reject_nonportable_paths() {
         for path in [
             "../outside",
+            ".. /outside",
             "/absolute",
             "a/../b",
             r"a\..\b",

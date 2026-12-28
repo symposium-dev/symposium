@@ -29,6 +29,13 @@ Both backends report `DependencyFormat::Python`. Core applies the same
 registry predicates to both. The PM associates each resolved dependency
 with its local plugin root, if available. `active_plugins` and `load_plugin`
 read the same content. Core validates the manifest and handles consent.
+
+`fetch` and `load_plugin` share the Python PM's package lookup. Project
+dependencies use their resolved local or locked source. Only other names
+can use the registry. Discovery stays offline. Downloads are verified
+and extracted into a staging directory before publication in the PM
+cache. The offline index records only verified releases from that registry.
+Hooks can reuse them without running a build backend.
 See [Python projects](../python-projects.md).
 
 After `cargo build --bins -p symposium -p symposium-testlib`, run

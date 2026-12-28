@@ -32,18 +32,6 @@ impl Dependency {
         PackageId::new("pypi", self.name.to_string(), self.version.to_string())
     }
 
-    pub fn matches_version(&self, requested: &str) -> Result<bool> {
-        if requested == symposium_sdk::pm::ANY_VERSION {
-            return Ok(true);
-        }
-        if let Ok(exact) = requested.parse::<Version>() {
-            return Ok(exact == self.version);
-        }
-        Ok(requested
-            .parse::<VersionSpecifiers>()?
-            .contains(&self.version))
-    }
-
     fn installed(dist: Distribution, inputs: &mut Vec<PathBuf>) -> Result<Self> {
         let version = dist.version.parse()?;
         let root = if let Some(url) = dist.editable {
@@ -66,15 +54,55 @@ impl Dependency {
     }
 }
 
+/// A PM request can carry either a resolved version or a Python requirement.
+pub enum Requested {
+    Exact(Version),
+    Range(VersionSpecifiers),
+}
+
+impl Requested {
+    pub fn parse(value: &str) -> Result<Self> {
+        if value == symposium_sdk::pm::ANY_VERSION {
+            return Ok(Self::Range(VersionSpecifiers::default()));
+        }
+        // Core pins audit lookups with a single "=".
+        if let Ok(version) = value.strip_prefix('=').unwrap_or(value).parse() {
+            return Ok(Self::Exact(version));
+        }
+        Ok(Self::Range(value.parse()?))
+    }
+
+    pub fn matches(&self, version: &Version) -> bool {
+        match self {
+            Self::Exact(v) => v == version,
+            Self::Range(spec) => spec.contains(version),
+        }
+    }
+
+    pub fn allows_prerelease(&self) -> bool {
+        match self {
+            Self::Exact(v) => v.any_prerelease(),
+            Self::Range(spec) => spec
+                .iter()
+                .any(|s| s.has_lower_bound() && s.any_prerelease()),
+        }
+    }
+}
+
 pub async fn resolve(
     project: &Project,
     options: &Options,
     inputs: &mut Vec<PathBuf>,
+    reserved: &mut Vec<PackageName>,
 ) -> Result<Vec<Dependency>> {
     let Requirements {
         direct: mut deps,
         constraints,
     } = project.declarations(options, inputs)?;
+    // Never send a workspace member or an inactive direct requirement
+    // to the public registry just because it isn't in the resolved set.
+    reserved.extend(project.packages().filter_map(|p| p.name.clone()));
+    reserved.extend(deps.iter().map(|r| r.name.clone()));
     if deps.is_empty() {
         return Ok(vec![]);
     }

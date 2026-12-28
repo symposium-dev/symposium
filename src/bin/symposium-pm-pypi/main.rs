@@ -7,6 +7,7 @@ mod environment;
 mod options;
 mod plugin;
 mod project;
+mod registry;
 mod requirements;
 mod resolve;
 
@@ -14,11 +15,11 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use options::Options;
 use plugin::Root;
-use resolve::{Content, Dependency};
+use resolve::{Content, Dependency, Requested};
 use std::path::PathBuf;
 use symposium_sdk::pm::{
-    FetchedPackage, PackageId, PackageManager, PluginListing, ProjectInfo, UnvalidatedPlugin,
-    UpdateLevel,
+    FetchedPackage, PackageId, PackageManager, PluginInfo, PluginListing, ProjectInfo,
+    UnvalidatedPlugin, UpdateLevel,
 };
 use tokio::sync::OnceCell;
 use uv_normalize::PackageName;
@@ -34,6 +35,7 @@ struct PypiPm {
 struct Snapshot {
     info: ProjectInfo,
     deps: Result<Vec<Dependency>>,
+    reserved: Vec<PackageName>,
 }
 
 impl PypiPm {
@@ -44,15 +46,21 @@ impl PypiPm {
             .get_or_try_init(|| async {
                 let (mut info, project) =
                     project::discover(self.workspace.as_deref(), &self.options)?;
+                let mut reserved = vec![];
                 let deps = match project {
                     Some(project) => {
-                        resolve::resolve(&project, &self.options, &mut info.inputs).await
+                        resolve::resolve(&project, &self.options, &mut info.inputs, &mut reserved)
+                            .await
                     }
                     None => Ok(vec![]),
                 };
                 info.inputs.sort();
                 info.inputs.dedup();
-                Ok(Snapshot { info, deps })
+                Ok(Snapshot {
+                    info,
+                    deps,
+                    reserved,
+                })
             })
             .await
     }
@@ -66,8 +74,9 @@ impl PypiPm {
             return Ok(None);
         }
         let name: PackageName = id.name.parse()?;
+        let request = Requested::parse(&id.version)?;
         if let Some(dep) = self.dependencies().await?.iter().find(|d| d.name == name) {
-            if !dep.matches_version(&id.version)? {
+            if !request.matches(&dep.version) {
                 return Ok(None);
             }
             let resolved = dep.id();
@@ -78,7 +87,10 @@ impl PypiPm {
             };
             return Ok(root.map(|root| (resolved, root)));
         }
-        Ok(None)
+        if self.snapshot().await?.reserved.contains(&name) {
+            return Ok(None);
+        }
+        registry::package(&self.options.registry, &name, &request, &self.cache, update).await
     }
 
     async fn dependencies(&self) -> Result<&[Dependency]> {
@@ -134,17 +146,39 @@ impl PackageManager for PypiPm {
         id: &PackageId,
         update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
-        let Some((id, root)) = self.package(id, update).await? else {
-            return Ok(vec![]);
+        // A failed refresh must not turn a working plugin into a removal
+        // during SessionStart. A successful lookup with no match still does.
+        let (id, root) = match self.package(id, update).await {
+            Ok(Some(package)) => package,
+            Ok(None) => return Ok(vec![]),
+            Err(e) if update == UpdateLevel::Check => {
+                self.package(id, UpdateLevel::None).await?.ok_or(e)?
+            }
+            Err(e) => return Err(e),
         };
         Ok(root.load(&id)?.into_iter().collect())
+    }
+
+    async fn search(&self, query: &str) -> Result<Vec<PluginInfo>> {
+        let Ok(name) = query.parse::<PackageName>() else {
+            return Ok(vec![]);
+        };
+        let snapshot = self.snapshot().await?;
+        if snapshot.deps.is_err() || snapshot.reserved.contains(&name) {
+            return Ok(vec![]);
+        }
+        Ok(registry::search(&self.options.registry, &name)
+            .await?
+            .map(PluginInfo::from_id)
+            .into_iter()
+            .collect())
     }
 
     async fn fetch(&self, id: &PackageId, update: UpdateLevel) -> Result<FetchedPackage> {
         let (id, root) = self
             .package(id, update)
             .await?
-            .with_context(|| format!("no local content for {id}"))?;
+            .with_context(|| format!("no package content for {id}"))?;
         Ok(FetchedPackage {
             id,
             root: root.path,
