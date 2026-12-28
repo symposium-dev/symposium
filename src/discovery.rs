@@ -167,8 +167,16 @@ pub async fn discover(
     // are embedded in dependencies and run only with consent. Classify
     // each against the `[plugins]` config.
     for inst in pms.instances().filter(|i| !i.trusted) {
-        for plugin in inst.active_plugins(dep_ids).await {
+        // Consent is by package name. Show the version a chain activated,
+        // or the PM's first offer, so one decision cannot prompt twice.
+        let mut offers = inst.active_plugins(dep_ids).await;
+        offers.sort_by_key(|plugin| !chained.contains_key(&plugin.canonical));
+        let mut seen = HashSet::new();
+        for plugin in offers {
             let name = plugin.canonical.name.clone();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let description = Some(match plugin.format() {
                 Some(_) => format!(
                     "the Agent Plugins package `{}` ({})",
@@ -265,8 +273,8 @@ pub async fn enabled_dependencies(
             continue;
         };
         let is_used = used.iter().any(|(_, used)| *used == identity);
-        known.insert(identity);
-        if !plugins.is_disabled(pms, id).await
+        if known.insert(identity)
+            && !plugins.is_disabled(pms, id).await
             && (plugins.is_auto_enabled(pms, id).await || is_used)
         {
             enabled.push(PackageId::any_version(&id.pm, &id.name));
@@ -923,6 +931,48 @@ mod tests {
             let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
             assert_eq!(names, vec!["widget-lib"], "{unchained}");
         }
+    }
+
+    /// Consent covers a name across versions. Once a chain activates one of
+    /// them, status should show that version and the prompt should stay quiet.
+    #[tokio::test]
+    async fn multiple_versions_have_one_consent_decision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = sym_with(tmp.path(), "[[registry]]\nname = \"reg\"\npath = \"reg\"\n");
+        let crates = [1, 2]
+            .into_iter()
+            .map(|major| {
+                let dir = tmp.path().join(format!("widget-{major}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("Symposium.toml"), "").unwrap();
+                WorkspaceCrate::new(
+                    "widget".into(),
+                    semver::Version::new(major, 0, 0),
+                    Some(dir),
+                )
+            })
+            .collect();
+        let ws = Workspace::fixture(tmp.path(), crates);
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
+        assert_eq!(found.candidates.len(), 1);
+
+        let dir = tmp.path().join("config/reg/recs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Symposium.toml"),
+            indoc! {r#"
+            name = "recs"
+            depends-on = ["widget"]
+            [[plugins]]
+            source.cargo = "widget>=2"
+        "#},
+        )
+        .unwrap();
+        let registry = crate::plugins::load_registry(&sym).await;
+        let found = discover(&sym, &ws, &registry).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(found.active.len(), 1);
+        assert_eq!(found.active[0].id.version, "2.0.0");
     }
 
     #[tokio::test]

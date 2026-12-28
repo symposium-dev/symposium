@@ -5,7 +5,7 @@
 //! that come out. This is the cargo PM's private business: Symposium learns
 //! the workspace through the PM's `project_info` and `list_deps`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
@@ -13,6 +13,7 @@ use std::{fmt::Write as _, fs};
 
 use cargo_metadata::{CargoOpt, MetadataCommand};
 use serde::{Deserialize, Serialize};
+use symposium_sdk::pm::{CARGO_PM, FetchedPackage, PackageId};
 
 /// A crate in the workspace's direct dependency graph.
 #[non_exhaustive]
@@ -35,6 +36,17 @@ pub struct WorkspaceCrate {
 }
 
 impl WorkspaceCrate {
+    pub(crate) fn id(&self) -> PackageId {
+        PackageId::new(CARGO_PM, &self.name, self.version.to_string())
+    }
+
+    pub(crate) fn source(&self) -> Option<FetchedPackage> {
+        Some(FetchedPackage {
+            id: self.id(),
+            root: self.source_dir.clone()?,
+        })
+    }
+
     /// A crate whose source lives at `path` (a path dependency), or a registry
     /// crate when `path` is `None`. `source_dir` defaults to `path`; use
     /// [`with_source_dir`](Self::with_source_dir) for a registry crate whose
@@ -66,21 +78,30 @@ pub struct LoadedWorkspace {
     pub member_crates: Vec<WorkspaceCrate>,
 }
 
+impl LoadedWorkspace {
+    /// These packages can change without an edit to the workspace lockfile.
+    pub(crate) fn local_manifests(&self) -> impl Iterator<Item = PathBuf> {
+        self.member_crates
+            .iter()
+            .chain(&self.crates)
+            .filter_map(|krate| krate.path.as_ref())
+            .map(|dir| dir.join("Cargo.toml"))
+    }
+}
+
 /// On-disk cache format. Adding a field is a compatible cache bump: an old
 /// cache file fails to deserialize, reads as a miss, and is rebuilt.
 #[derive(Serialize, Deserialize)]
 struct DiskCache {
     inputs: BTreeMap<PathBuf, Option<SystemTime>>,
-    root: PathBuf,
-    crates: Vec<WorkspaceCrate>,
-    member_crates: Vec<WorkspaceCrate>,
+    workspace: LoadedWorkspace,
 }
 
 /// Lazy, cached workspace dependency resolver.
 ///
 /// The first `load()` checks the disk cache (valid while `Cargo.lock` and the
-/// root and member manifests keep their modification times); on
-/// miss it runs `cargo metadata` (expensive) and writes through to disk, unless
+/// root, member and direct path dependency manifests keep their modification
+/// times). On a miss it runs `cargo metadata` and writes through to disk, unless
 /// `Cargo.lock` or the root manifest changed while it ran (the result may
 /// predate the change). The
 /// result is memoized in a [`OnceLock`], so resolution happens at most once per
@@ -187,7 +208,7 @@ impl WorkspaceDeps {
             return Ok(Arc::new(loaded));
         }
 
-        let before = cache.as_ref().map(|(root, _)| cache_inputs(root, &[]));
+        let before = cache.as_ref().map(|(root, _)| cache_inputs(root, []));
         let loaded = load_workspace(&self.cwd, self.config.cargo.as_deref()).map_err(|e| {
             if !self
                 .cwd
@@ -201,7 +222,7 @@ impl WorkspaceDeps {
         })?;
 
         if let Some((root, dir)) = &cache
-            && before.as_ref() == Some(&cache_inputs(root, &[]))
+            && before.as_ref() == Some(&cache_inputs(root, []))
         {
             write_disk_cache(dir, &loaded);
         }
@@ -228,23 +249,17 @@ fn try_disk_cache(ws_cache_dir: &Path) -> Option<LoadedWorkspace> {
     let cache_file = ws_cache_dir.join("workspace-deps.json");
     let contents = fs::read_to_string(&cache_file).ok()?;
     let cached: DiskCache = serde_json::from_str(&contents).ok()?;
-    if cached.inputs != cache_inputs(&cached.root, &cached.member_crates) {
+    let workspace = cached.workspace;
+    if cached.inputs != cache_inputs(&workspace.root, workspace.local_manifests()) {
         return None;
     }
-
-    Some(LoadedWorkspace {
-        root: cached.root,
-        crates: cached.crates,
-        member_crates: cached.member_crates,
-    })
+    Some(workspace)
 }
 
 fn write_disk_cache(ws_cache_dir: &Path, loaded: &LoadedWorkspace) {
     let disk = DiskCache {
-        inputs: cache_inputs(&loaded.root, &loaded.member_crates),
-        root: loaded.root.clone(),
-        crates: loaded.crates.clone(),
-        member_crates: loaded.member_crates.clone(),
+        inputs: cache_inputs(&loaded.root, loaded.local_manifests()),
+        workspace: loaded.clone(),
     };
 
     let _ = fs::create_dir_all(ws_cache_dir);
@@ -254,13 +269,11 @@ fn write_disk_cache(ws_cache_dir: &Path, loaded: &LoadedWorkspace) {
     );
 }
 
-/// What `cargo metadata`'s answer depends on: the lockfile and the root and
-/// member manifests, each with its modification time (`None` if absent).
-fn cache_inputs(root: &Path, members: &[WorkspaceCrate]) -> BTreeMap<PathBuf, Option<SystemTime>> {
-    let manifests = members
-        .iter()
-        .filter_map(|member| member.path.as_deref())
-        .map(|dir| dir.join("Cargo.toml"));
+/// Track the root files and each local manifest, including absent inputs.
+fn cache_inputs(
+    root: &Path,
+    manifests: impl IntoIterator<Item = PathBuf>,
+) -> BTreeMap<PathBuf, Option<SystemTime>> {
     [root.join("Cargo.lock"), root.join("Cargo.toml")]
         .into_iter()
         .chain(manifests)
@@ -352,45 +365,28 @@ fn load_workspace(cwd: &Path, cargo_path: Option<&Path>) -> Result<LoadedWorkspa
         }
     }
 
-    let path_overrides: HashMap<String, PathBuf> = metadata
-        .packages
-        .iter()
-        .filter(|p| p.source.is_none())
-        .filter_map(|p| {
-            p.manifest_path
-                .parent()
-                .map(|dir| (p.name.clone(), dir.into()))
-        })
-        .collect();
-
+    // Cargo already lists each resolved package once. Keep distinct releases
+    // and their own sources so a reference can select a compatible version.
+    let workspace_crate = |p: &cargo_metadata::Package| {
+        let dir = PathBuf::from(p.manifest_path.parent()?);
+        let path = p.source.is_none().then(|| dir.clone());
+        Some(
+            WorkspaceCrate::new(p.name.clone(), p.version.clone(), path).with_source_dir(Some(dir)),
+        )
+    };
     let mut crates: Vec<_> = metadata
         .packages
         .iter()
         .filter(|p| direct_dep_ids.contains(&p.id) && !ws_members.contains(&p.id))
-        .filter_map(|p| {
-            semver::Version::parse(&p.version.to_string())
-                .ok()
-                .map(|v| WorkspaceCrate {
-                    path: path_overrides.get(&p.name).cloned(),
-                    source_dir: p.manifest_path.parent().map(|dir| dir.into()),
-                    name: p.name.to_string(),
-                    version: v,
-                })
-        })
+        .filter_map(workspace_crate)
         .collect();
-
     crates.sort_by(|a, b| a.name.cmp(&b.name));
-    crates.dedup_by(|a, b| a.name == b.name);
 
-    let mut member_crates: Vec<WorkspaceCrate> = metadata
+    let mut member_crates: Vec<_> = metadata
         .packages
         .iter()
         .filter(|p| ws_members.contains(&p.id))
-        .filter_map(|p| {
-            let version = semver::Version::parse(&p.version.to_string()).ok()?;
-            let dir = p.manifest_path.parent()?.into();
-            Some(WorkspaceCrate::new(p.name.to_string(), version, Some(dir)))
-        })
+        .filter_map(workspace_crate)
         .collect();
     member_crates.sort_by(|a, b| a.path.cmp(&b.path));
 

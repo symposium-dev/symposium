@@ -17,6 +17,10 @@ at all; [*activation predicates*](./predicates.md) ask when it applies.
 `status` reports both, one line per plugin, each naming its **enablement
 root** — so it answers "why is this here?" with "enabled via `serde`".
 
+Consent applies to a package by name. When more than one version offers
+a plugin, Symposium shows the version a chain activated or, otherwise,
+the first offer from the package manager.
+
 Each line is in one of five states:
 
 | State | Meaning |

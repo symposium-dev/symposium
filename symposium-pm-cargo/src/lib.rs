@@ -95,12 +95,37 @@ impl CargoPm {
         PackageId::new(CARGO_PM, name, version.unwrap_or(ANY_VERSION))
     }
 
-    fn is_workspace_dependency(&self, name: &str) -> bool {
-        let name = self.canonical_name(name);
-        self.workspace
+    /// A plugin must use a matching workspace source if this crate is a
+    /// direct dependency. Only a crate absent altogether may use the registry.
+    fn workspace_source(&self, id: &PackageId) -> Result<Option<FetchedPackage>> {
+        let name = self.canonical_name(&id.name);
+        let mut deps = self
+            .workspace
             .crates()
             .iter()
-            .any(|dep| self.canonical_name(&dep.name) == name)
+            .filter(|dep| self.canonical_name(&dep.name) == name)
+            .peekable();
+        if deps.peek().is_none() {
+            return Ok(None);
+        }
+        let req = (id.version != ANY_VERSION)
+            .then(|| id.version.parse::<semver::VersionReq>())
+            .transpose()?;
+        let mut matches = deps
+            .filter(|dep| req.as_ref().is_none_or(|r| r.matches(&dep.version)))
+            .filter_map(WorkspaceCrate::source);
+        let mut selected = matches
+            .next()
+            .with_context(|| format!("no workspace dependency satisfies `{id}`"))?;
+        // Match discovery's first offer if several releases fit. With one
+        // release, there's no need to scan the source before loading it.
+        for next in matches {
+            if embedded_plugin_kind(&selected.root).is_some() {
+                break;
+            }
+            selected = next;
+        }
+        Ok(Some(selected))
     }
 
     /// Build the [`UnvalidatedPlugin`] for an already-fetched crate, layering its
@@ -230,33 +255,21 @@ impl PackageManager for CargoPm {
     /// `Plugin`. Whether each is *trusted* (may activate without consent)
     /// is the caller's decision — the cargo transport is marked untrusted.
     ///
-    /// Each dependency is fetched cache-only ([`UpdateLevel::None`]) to locate
-    /// its source, then inspected. A workspace dependency resolves into the
-    /// source `cargo metadata` already extracted — no probe, no network — so
-    /// registry dependencies are surfaced exactly like path ones. A dependency
-    /// whose source can't be served from cache is skipped.
+    /// Match the exact version in `deps` so two releases of a crate
+    /// are inspected in their respective source directories.
     async fn active_plugins(&self, deps: &[PackageId]) -> Result<PluginListing> {
-        let mut out = Vec::new();
-        for id in deps.iter().filter(|id| id.pm == CARGO_PM) {
-            // Fetch by name only: the concrete version in `id` would make
-            // `fetch` treat it as an explicit `--version` and probe, bypassing
-            // the workspace-source shortcut.
-            let fetched = match self
-                .fetch(&Self::id_for(&id.name, None), UpdateLevel::None)
-                .await
-            {
-                Ok(f) => f,
-                Err(e) => {
-                    tracing::debug!(id = %id, error = %e, "cannot serve dependency source from cache; skipping");
-                    continue;
-                }
-            };
-            // Only surface dependencies that actually embed plugin content.
-            if embedded_plugin_kind(&fetched.root).is_some() {
-                out.push(Self::plugin_from_fetched(fetched));
-            }
-        }
-        Ok(PluginListing::complete(out))
+        let requested: std::collections::HashSet<_> = deps.iter().collect();
+        let plugins = self
+            .workspace
+            .crates()
+            .iter()
+            .filter_map(WorkspaceCrate::source)
+            .filter(|source| {
+                requested.contains(&source.id) && embedded_plugin_kind(&source.root).is_some()
+            })
+            .map(Self::plugin_from_fetched)
+            .collect();
+        Ok(PluginListing::complete(plugins))
     }
 
     /// Resolve a specific crate id to its plugin (a chained reference or an
@@ -269,27 +282,13 @@ impl PackageManager for CargoPm {
         id: &PackageId,
         update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
-        // An explicit fetch (e.g. crate-info --version) bypasses workspace
-        // sources. A chained plugin must keep the workspace's pin or path
-        // override and check the requirement against that crate instead.
-        let target = if id.version != ANY_VERSION && self.is_workspace_dependency(&id.name) {
-            &Self::id_for(&id.name, None)
-        } else {
-            id
+        let fetched = match self.workspace_source(id)? {
+            Some(source) => source,
+            None => self
+                .fetch(id, update)
+                .await
+                .with_context(|| format!("fetching `{id}` for its plugin"))?,
         };
-        let fetched = self
-            .fetch(target, update)
-            .await
-            .with_context(|| format!("fetching `{id}` for its plugin"))?;
-        if id.version != ANY_VERSION {
-            let req = id.version.parse::<semver::VersionReq>()?;
-            anyhow::ensure!(
-                req.matches(&fetched.id.version.parse()?),
-                "resolved {} {} does not satisfy {req}",
-                fetched.id.name,
-                fetched.id.version
-            );
-        }
         Ok(vec![Self::plugin_from_fetched(fetched)])
     }
 
@@ -342,11 +341,7 @@ impl PackageManager for CargoPm {
         let Some(ws) = self.workspace.try_load().map_err(anyhow::Error::msg)? else {
             return Ok(Vec::new());
         };
-        Ok(ws
-            .crates
-            .iter()
-            .map(|c| PackageId::new(CARGO_PM, c.name.clone(), c.version.to_string()))
-            .collect())
+        Ok(ws.crates.iter().map(WorkspaceCrate::id).collect())
     }
 
     /// The cargo workspace containing the directory: its root, its members,
@@ -360,6 +355,9 @@ impl PackageManager for CargoPm {
             ws.root.join("battery-pack.toml"),
         ];
         inputs.extend(root_candidate_manifests(self.workspace.cwd(), &ws.root));
+        inputs.extend(ws.local_manifests());
+        inputs.sort();
+        inputs.dedup();
         Ok(ProjectInfo {
             root: Some(ws.root.clone()),
             local_packages: ws
@@ -503,6 +501,24 @@ mod tests {
         // The plugin points at the crate source; the default `skills/` group is
         // added by validation, not by the PM.
         assert!(active.plugins[0].root.join("skills").is_dir());
+    }
+
+    /// When only one release offers a plugin, enabling the package by name
+    /// must load the same release the consent prompt describes.
+    #[tokio::test]
+    async fn unversioned_load_uses_the_release_with_plugin_content() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plain = path_dep("widget", tmp.path().to_path_buf());
+        let mut offered = path_dep("widget", tmp.path().join("offered"));
+        offered.version = semver::Version::new(2, 0, 0);
+        let dir = offered.source_dir.as_ref().unwrap();
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("Symposium.toml"), "").unwrap();
+
+        let pm = CargoPm::new(WorkspaceDeps::fixture(tmp.path(), vec![plain, offered]));
+        let id = PackageId::any_version(CARGO_PM, "widget");
+        let loaded = pm.load_plugin(&id, UpdateLevel::None).await.unwrap();
+        assert_eq!(loaded[0].id.version, "2.0.0");
     }
 
     #[tokio::test]
