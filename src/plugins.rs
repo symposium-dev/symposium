@@ -425,9 +425,7 @@ pub struct ChainedPlugin {
     pub predicates: crate::predicate::PredicateSet,
     /// Crate carrying the chained plugin content (`source.cargo`).
     pub name: String,
-    /// Version requirement, if given. Recorded but not yet enforced — the crate
-    /// always resolves against the workspace (pin / path override), whether or
-    /// not this is set.
+    /// Version requirement the package manager must enforce, if given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
@@ -1511,7 +1509,7 @@ pub(crate) fn chained_references(
         .chained
         .iter()
         .filter(|edge| edge.predicates.evaluate(ctx))
-        .map(|edge| crate::pm::CargoPm::id_for(&edge.name, None))
+        .map(|edge| crate::pm::CargoPm::id_for(&edge.name, edge.version.as_deref()))
         .collect()
 }
 

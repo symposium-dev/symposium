@@ -107,6 +107,11 @@ source.cargo = "serde"
 
 The edge's `depends-on` decides *whether* to load the referenced crate; the crate name in `source.cargo` decides *which* crate. List several `[[plugins]]` entries to load several crates.
 
+If the workspace already depends on the crate, the plugin comes from that
+dependency, including a local path dependency. A version requirement that
+excludes it skips the reference. For crates outside the workspace dependency
+graph, Cargo uses its cache or, when updates are allowed, crates.io.
+
 > Only `source.cargo` is supported today; `source.git` / `source.path` chained plugins are reserved and rejected with a clear error.
 
 ### Crate-embedded manifest

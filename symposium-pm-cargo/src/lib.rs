@@ -95,6 +95,14 @@ impl CargoPm {
         PackageId::new(CARGO_PM, name, version.unwrap_or(ANY_VERSION))
     }
 
+    fn is_workspace_dependency(&self, name: &str) -> bool {
+        let name = self.canonical_name(name);
+        self.workspace
+            .crates()
+            .iter()
+            .any(|dep| self.canonical_name(&dep.name) == name)
+    }
+
     /// Build the [`UnvalidatedPlugin`] for an already-fetched crate, layering its
     /// manifest sources: `[package.metadata.symposium]` in `Cargo.toml` and a
     /// `Symposium.toml` at the root: via [`manifest::merge`].
@@ -261,10 +269,27 @@ impl PackageManager for CargoPm {
         id: &PackageId,
         update: UpdateLevel,
     ) -> Result<Vec<UnvalidatedPlugin>> {
+        // An explicit fetch (e.g. crate-info --version) bypasses workspace
+        // sources. A chained plugin must keep the workspace's pin or path
+        // override and check the requirement against that crate instead.
+        let target = if id.version != ANY_VERSION && self.is_workspace_dependency(&id.name) {
+            &Self::id_for(&id.name, None)
+        } else {
+            id
+        };
         let fetched = self
-            .fetch(id, update)
+            .fetch(target, update)
             .await
             .with_context(|| format!("fetching `{id}` for its plugin"))?;
+        if id.version != ANY_VERSION {
+            let req = id.version.parse::<semver::VersionReq>()?;
+            anyhow::ensure!(
+                req.matches(&fetched.id.version.parse()?),
+                "resolved {} {} does not satisfy {req}",
+                fetched.id.name,
+                fetched.id.version
+            );
+        }
         Ok(vec![Self::plugin_from_fetched(fetched)])
     }
 
