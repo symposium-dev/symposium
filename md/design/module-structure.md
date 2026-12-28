@@ -1,6 +1,6 @@
 # Key modules
 
-Symposium is a Rust crate with a library (`src/lib.rs`) and two command binaries, `symposium` (`src/bin/symposium.rs`) and `cargo-agents` (`src/bin/cargo-agents.rs`), plus the `symposium-pm-cargo` package manager binary. The library re-exports all modules so that integration tests can access internals.
+Symposium is a Rust crate with a library (`src/lib.rs`) and two command binaries, `symposium` (`src/bin/symposium.rs`) and `cargo-agents` (`src/bin/cargo-agents.rs`), plus the `symposium-pm-cargo` and `symposium-pm-pypi` package manager binaries. The library re-exports all modules so that integration tests can access internals.
 
 ### `binary.rs`: the shared `main`
 
@@ -17,6 +17,16 @@ Depended on by both Symposium and anything that extends it. Beyond the hook hand
 - `hook::HookAgent`, `manifest::HookFormat`, `manifest::Audience`: named by manifests, so they travel with the schema. Mapping a `HookAgent` to its wire-format handler needs Symposium's agent modules, so that stays behind as `hook_schema::agent_event`.
 
 What deliberately stays in Symposium is *validation*: defaults, inline-installation promotion, dormancy, trust. The schema says what a manifest can contain; Symposium decides what it means.
+
+### Python project discovery
+
+`src/bin/symposium-pm-pypi/` implements the SDK's stdio PM protocol.
+`project_info` and `list_deps` share one resolution per process. The PM
+collects direct requirements from static project metadata and requirements
+files, filters environment markers and workspace members, then looks up
+versions in an offline uv export or installed distribution metadata.
+Both backends report `DependencyFormat::Python`. Core applies the same
+registry predicates to both. See [Python projects](../python-projects.md).
 
 ### `symposium-pm-cargo`: the cargo package manager
 
