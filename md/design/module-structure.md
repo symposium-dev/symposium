@@ -28,6 +28,15 @@ versions in an offline uv export or installed distribution metadata.
 Both backends report `DependencyFormat::Python`. Core applies the same
 registry predicates to both. See [Python projects](../python-projects.md).
 
+After `cargo build --bins -p symposium -p symposium-testlib`, run
+`python3 tests/pypi/check.py` with Python 3.12, pip and uv on PATH.
+It creates local wheels and uses `symposium-test-sync` to check skill
+installation and plugin status offline in an isolated agent home.
+Add `--corpus DIR --prepare` to clone pinned Flask, FastAPI template and
+Pydantic Core checkouts into a scratch directory, install the Flask
+dependencies and prime Cargo's cache. Drop `--prepare` to rerun against
+those checkouts offline.
+
 ### `symposium-pm-cargo`: the cargo package manager
 
 Its own crate, because it is its own binary. It holds everything specific to the cargo ecosystem: `CargoPm` (the PM), `workspace` (`WorkspaceDeps` / `WorkspaceCrate` / `LoadedWorkspace`: the `cargo metadata` call and its disk cache), `sources` + `probe` (`RustCrateFetch`: path override, workspace pin, registry, crates.io), `metadata` (the `[package.metadata.symposium]` table), and `manifest::merge` (layering that table with a `Symposium.toml`, leniently). It depends on `symposium-sdk` and nothing else of Symposium's, which is the check that the boundary is real, since it could not compile if it still needed policy.
