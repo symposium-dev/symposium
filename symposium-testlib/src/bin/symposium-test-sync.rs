@@ -15,7 +15,12 @@ async fn main() -> Result<()> {
         .context("expected a fixture config directory")?;
     let sym = Symposium::from_dir(Path::new(&config));
     let cwd = env::current_dir()?;
-    sync::sync(&sym, &sym.workspace(&cwd), UpdateLevel::None).await?;
+    let update = if env::args_os().nth(2).is_some_and(|arg| arg == "--check") {
+        UpdateLevel::Check
+    } else {
+        UpdateLevel::None
+    };
+    sync::sync(&sym, &sym.workspace(&cwd), update).await?;
     let states: Vec<_> = workspace_status(&sym, &sym.workspace(&cwd))
         .await?
         .into_iter()

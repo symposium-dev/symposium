@@ -7,13 +7,18 @@ Omit --prepare to rerun against existing checkouts offline.
 """
 
 import argparse
+import hashlib
+import io
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
+from threading import Thread
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 
 def run(*args, **kwargs):
@@ -23,8 +28,11 @@ def run(*args, **kwargs):
     return result.stdout
 
 
-def rpc(start, args, *requests, env=None):
-    requests = [("initialize", {"protocol_version": 1, "workspace": str(start)}), *requests]
+def rpc(start, args, *requests, env=None, cache=None):
+    init = dict(protocol_version=1, workspace=str(start))
+    if cache:
+        init["cache_dir"] = str(cache)
+    requests = [("initialize", init), *requests]
     wire = "".join(
         json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
         for i, (m, p) in enumerate(requests)
@@ -218,6 +226,15 @@ find-links = ["../wheels"]
     # when the wheelhouse contains guidance for the same version.
     payload.rename(payload.with_name("no-plugin"))
     sync(root, start, expected, states={"demo-name": None})
+    # Neither a missing payload nor a mismatched requirement may send
+    # this dependency's name to the public registry, even during an update.
+    dep = dict(pm="pypi", name="demo-name", version="*")
+    search, missing, mismatch = rpc(start, ("--registry", "http://127.0.0.1:0"),
+        ("search", {"query": "Demo.Name"}),
+        ("load_plugin", dict(id=dep, update="check")),
+        ("load_plugin", dict(id=dict(dep, version=">=3"), update="check")))
+    for reply in (search, missing, mismatch):
+        assert reply["result"]["plugins"] == [], reply
     payload.with_name("no-plugin").rename(payload)
 
     # A direct install or a different version cannot supply a locked
@@ -308,6 +325,173 @@ dependencies = ["local-lib"]
     assert mismatch["result"]["plugins"] == []
 
 
+def artifacts(root):
+    """Serve the PyPI JSON API and its archives entirely on loopback."""
+    requests = []
+    responses = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path not in responses:
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(responses[self.path])
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            check_registry(root, f"http://127.0.0.1:{server.server_port}", requests, responses)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def check_registry(root, url, requests, responses):
+    (root / "pyproject.toml").write_text('[project]\nname = "private"\n')
+    cache = root / "cache"
+    package = dict(pm="pypi", name="Demo.Name", version=">=1,<2")
+    index = "/pypi/demo-name/json"
+
+    def call(method, **params):
+        reply, = rpc(root, ["--registry", url], (method, params), cache=cache)
+        return reply
+
+    def publish(path, data):
+        responses[path] = data
+        return dict(url=url + path, digests=dict(sha256=hashlib.sha256(data).hexdigest()))
+
+    def release(version, file):
+        responses[index] = json.dumps({"releases": {version: [file]}}).encode()
+
+    wheel(root, "demo_name", "1.10", plugin="fetched")
+    path = next(root.glob("*.whl"))
+    good = publish("/" + path.name, path.read_bytes())
+    responses[index] = json.dumps({"releases": {
+        "1.9": [good], "1.10": [good], "1.11": [dict(good, yanked=True)],
+        "1.12rc1": [good], "2.0": [dict(good, url=url + "/native-cp313-linux.whl")],
+    }}).encode()
+    # Cache misses, project names and failed requirements cannot trigger
+    # a public lookup through an offline or a reserved-name request.
+    assert call("load_plugin", id=package)["result"]["plugins"] == []
+    assert call("search", query="Private")["result"]["plugins"] == []
+    assert call("load_plugin", id=dict(package, name="private"), update="check")["result"]["plugins"] == []
+    assert requests == [], requests
+    hit, = call("search", query="DEMO_Name")["result"]["plugins"]
+    assert hit["id"]["version"] == "1.10", hit
+    assert requests == [index]
+    # Excluding one prerelease doesn't opt in to other prereleases.
+    stable = dict(package, version=">=1,!=1.11rc1")
+    fetched = call("fetch", id=stable, update="check")["result"]
+    assert fetched["id"]["version"] == "1.10"
+    payload = Path(fetched["root"])
+    assert (payload / "skills/fetched/SKILL.md").is_file()
+    assert payload.is_relative_to(cache)
+    requests.clear()
+    plugin, = call("load_plugin", id=package)["result"]["plugins"]
+    assert plugin["id"] == fetched["id"] and plugin["root"] == fetched["root"]
+    assert requests == []
+
+    # An explicit fetch must repair a cache entry even if its directory remains.
+    (payload / "skills/fetched/SKILL.md").unlink()
+    assert call("fetch", id=package, update="fetch")["result"] == fetched
+    assert (payload / "skills/fetched/SKILL.md").is_file()
+
+    # A failed update must leave the previous verified release usable offline.
+    release("1.10", dict(good, digests={"sha256": "0" * 64}))
+    assert "SHA-256 mismatch" in call("fetch", id=package, update="fetch")["error"]["message"]
+    assert call("fetch", id=package)["result"] == fetched
+    wheel(root, "demo_name", "1.11", plugin="invalid")
+    bad = root / "demo_name-1.11-py3-none-any.whl"
+    with ZipFile(bad, "a") as archive:
+        archive.writestr("demo_name-1.11.dist-info/symposium/Symposium.toml", "[invalid")
+    release("1.11", publish("/" + bad.name, bad.read_bytes()))
+    assert "error" in call("fetch", id=package, update="check")
+    assert call("fetch", id=package)["result"] == fetched
+    release("1.8", good)
+    assert "version mismatch" in call("fetch", id=package, update="check")["error"]["message"]
+    for filename, mode in [("../escape", 0o100644), ("link", 0o120777)]:
+        stream = io.BytesIO()
+        with ZipFile(stream, "w") as archive:
+            entry = ZipInfo(filename)
+            entry.create_system = 3
+            entry.external_attr = mode << 16
+            archive.writestr(entry, "outside")
+        release("1.10", publish("/bad.zip", stream.getvalue()))
+        error = call("fetch", id=package, update="check")["error"]["message"]
+        assert "unsafe archive path" in error or "unsupported zip entry" in error, error
+
+    # A registry response cannot direct the PM to open a local file.
+    release("1.10", dict(good, url=path.as_uri()))
+    assert call("load_plugin", id=package, update="check")["result"]["plugins"] == []
+
+    # A source distribution needs no wheel or build backend. A prerelease
+    # is selectable when the caller explicitly includes it.
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for name, body in [("PKG-INFO", b"Name: Demo_Name\nVersion: 1.12rc1\n"),
+                           ("pyproject.toml", b'[tool.symposium]\ndescription = "source"\n'),
+                           ("skills/source/SKILL.md", skill("source").encode())]:
+            entry = tarfile.TarInfo("demo-1.12rc1/" + name)
+            entry.size = len(body)
+            archive.addfile(entry, io.BytesIO(body))
+    release("1.12rc1", publish("/demo.tar.gz", stream.getvalue()))
+    pre = dict(package, version=">=1.12rc1")
+    loaded, = call("load_plugin", id=pre, update="check")["result"]["plugins"]
+    assert loaded["manifest"]["description"] == "source"
+
+    # A trusted plugin can load a companion by PM and version. An offline
+    # sync reuses that same content without contacting the registry.
+    release("1.10", good)
+    config = root / "config"
+    parent = config / "plugins/parent"
+    parent.mkdir(parents=True)
+    (parent / "Symposium.toml").write_text("""name = "parent"
+predicates = ["project(pypi)"]
+[[plugins]]
+source.package = { pm = "pypi", name = "demo-name", version = ">=1,<2" }
+""")
+    (config / "config.toml").write_text(f"""auto-update = "off"
+hook-scope = "project"
+[[agent]]
+name = "codex"
+[defaults]
+symposium-recommendations = false
+[[package-manager]]
+name = "pypi"
+command = {json.dumps(str(pm))}
+args = ["--registry", "{url}"]
+""")
+    installed = root / ".agents/skills/fetched/SKILL.md"
+    requests.clear()
+    run(test_sync, config, cwd=root)
+    assert not installed.exists() and not requests, requests
+    run(test_sync, config, "--check", cwd=root)
+    assert installed.is_file() and "/" + path.name in requests, requests
+    requests.clear()
+    run(test_sync, config, cwd=root)
+    assert installed.is_file() and not requests, requests
+
+    # Registry outages at session start must not uninstall working skills.
+    # A successful refresh that withdraws the only release must retire them,
+    # including on the next offline sync.
+    del responses[index]
+    run(test_sync, config, "--check", cwd=root)
+    assert installed.is_file() and index in requests, requests
+    release("1.10", dict(good, yanked=True))
+    run(test_sync, config, "--check", cwd=root)
+    assert not installed.exists()
+    requests.clear()
+    run(test_sync, config, cwd=root)
+    assert not installed.exists() and not requests, requests
+
+
 def corpus(work, prepare):
     assert sys.version_info[:2] == (3, 12), "the corpus records Python 3.12 expectations"
     for case in json.loads(Path(__file__).with_name("corpus.json").read_text()):
@@ -354,5 +538,7 @@ if __name__ == "__main__":
         fixture(Path(temp).resolve())
     with TemporaryDirectory() as temp:
         local_sources(Path(temp).resolve())
+    with TemporaryDirectory() as temp:
+        artifacts(Path(temp).resolve())
     if options.corpus:
         corpus(options.corpus.resolve(), options.prepare)
