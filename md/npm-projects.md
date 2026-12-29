@@ -1,0 +1,26 @@
+# npm projects
+
+Add the npm package manager to `~/.symposium/config.toml` and run
+`symposium sync` from a project or one of its workspace packages.
+
+```toml
+[[package-manager]]
+name = "npm"
+command = "symposium-pm-npm"
+```
+
+A recommendation with `depends-on = ["npm:@types/react>=18"]` applies
+when a workspace package directly depends on that version of `@types/react`.
+Use `project(npm)` for general guidance, including in a project without
+dependencies. A workspace package's own dependencies count, even when
+npm hoists them into the root. Links between members do not count.
+
+Symposium reads `package.json` and npm's [lockfile](https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json/)
+(version 2 or 3). `npm-shrinkwrap.json` takes precedence over `package-lock.json`.
+It includes direct runtime, development, optional and peer dependencies
+that npm resolved. It uses the package's published name for an npm alias.
+If the lock is missing or out of date, refresh it with npm.
+Discovery works offline without `node_modules` and never runs project scripts.
+
+Workspace entries can be directories or patterns such as `packages/*`.
+Recursive globs, exclusions, Yarn and pnpm lockfiles are unsupported.

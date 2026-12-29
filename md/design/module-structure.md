@@ -1,6 +1,6 @@
 # Key modules
 
-Symposium is a Rust crate with a library (`src/lib.rs`) and two command binaries, `symposium` (`src/bin/symposium.rs`) and `cargo-agents` (`src/bin/cargo-agents.rs`), plus the `symposium-pm-cargo` and `symposium-pm-pypi` package manager binaries. The library re-exports all modules so that integration tests can access internals.
+Symposium is a Rust crate with a library (`src/lib.rs`) and two command binaries, `symposium` (`src/bin/symposium.rs`) and `cargo-agents` (`src/bin/cargo-agents.rs`), plus the `symposium-pm-cargo`, `symposium-pm-pypi` and `symposium-pm-npm` package manager binaries. The library re-exports all modules so that integration tests can access internals.
 
 ### `binary.rs`: the shared `main`
 
@@ -17,6 +17,14 @@ Depended on by both Symposium and anything that extends it. Beyond the hook hand
 - `hook::HookAgent`, `manifest::HookFormat`, `manifest::Audience`: named by manifests, so they travel with the schema. Mapping a `HookAgent` to its wire-format handler needs Symposium's agent modules, so that stays behind as `hook_schema::agent_event`.
 
 What deliberately stays in Symposium is *validation*: defaults, inline-installation promotion, dormancy, trust. The schema says what a manifest can contain; Symposium decides what it means.
+
+### npm project discovery
+
+`src/bin/symposium-pm-npm/` reads the direct dependencies of each npm
+workspace package. It looks up each name in the lockfile's `packages` map
+from the member up to the root, so a nested version takes precedence over
+a hoisted copy. It reports the manifests, lockfile candidates and directories
+used for workspace expansion as hook inputs. See [npm projects](../npm-projects.md).
 
 ### Python project discovery
 

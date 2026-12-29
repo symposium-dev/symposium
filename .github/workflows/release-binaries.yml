@@ -55,8 +55,9 @@ jobs:
           cp target/${{ matrix.target }}/release/cargo-agents dist/
           cp target/${{ matrix.target }}/release/symposium-pm-cargo dist/
           cp target/${{ matrix.target }}/release/symposium-pm-pypi dist/
+          cp target/${{ matrix.target }}/release/symposium-pm-npm dist/
           cd dist
-          tar -czvf symposium-${{ matrix.target }}.tar.gz symposium cargo-agents symposium-pm-cargo symposium-pm-pypi
+          tar -czvf symposium-${{ matrix.target }}.tar.gz symposium cargo-agents symposium-pm-cargo symposium-pm-pypi symposium-pm-npm
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -66,8 +67,9 @@ jobs:
           copy target\${{ matrix.target }}\release\cargo-agents.exe dist\
           copy target\${{ matrix.target }}\release\symposium-pm-cargo.exe dist\
           copy target\${{ matrix.target }}\release\symposium-pm-pypi.exe dist\
+          copy target\${{ matrix.target }}\release\symposium-pm-npm.exe dist\
           cd dist
-          7z a symposium-${{ matrix.target }}.zip symposium.exe cargo-agents.exe symposium-pm-cargo.exe symposium-pm-pypi.exe
+          7z a symposium-${{ matrix.target }}.zip symposium.exe cargo-agents.exe symposium-pm-cargo.exe symposium-pm-pypi.exe symposium-pm-npm.exe
 
       - name: Upload to release
         if: github.event_name == 'release'
