@@ -3327,6 +3327,7 @@ dependencies = [
  "anyhow",
  "assert_matches",
  "async-trait",
+ "base64",
  "bytes",
  "cargo_metadata",
  "chrono",

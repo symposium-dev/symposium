@@ -1,17 +1,17 @@
 //! Artifact selection and the PM's immutable, verified package cache.
 
+pub use crate::package_archive::digest;
 use crate::{
-    archive::{Format, MAX_BYTES},
+    archive::Format,
+    package_archive::{self, MAX_BYTES, publish},
     plugin::Root,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    time::Duration,
 };
 use symposium_sdk::pm::{PackageId, UpdateLevel};
 use url::Url;
@@ -156,52 +156,9 @@ fn read_local(path: &Path) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn publish(stage: tempfile::TempDir, target: &Path, update: UpdateLevel) -> Result<()> {
-    // A forced download repairs a damaged tree. Keep the previous one
-    // available for rollback until the complete replacement is in place.
-    if update == UpdateLevel::Fetch && target.is_dir() {
-        let backup = tempfile::tempdir_in(target.parent().unwrap())?;
-        let previous = backup.path().join("old");
-        fs::rename(target, &previous)?;
-        if let Err(error) = fs::rename(stage.path(), target)
-            && !target.is_dir()
-        {
-            fs::rename(previous, target)?;
-            return Err(error.into());
-        }
-    } else if let Err(error) = fs::rename(stage.path(), target)
-        && !target.is_dir()
-    {
-        // A concurrent PM publishing the same digest also completes the fetch.
-        return Err(error.into());
-    }
-    Ok(())
-}
-
-pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
 pub async fn download(url: Url) -> Result<Vec<u8>> {
-    let mut response = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+    let client = reqwest::Client::builder()
         .user_agent("symposium-pm-pypi")
-        .build()?
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?;
-    ensure!(
-        response.content_length().unwrap_or(0) <= MAX_BYTES,
-        "download exceeds size limit"
-    );
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        ensure!(
-            (bytes.len() + chunk.len()) as u64 <= MAX_BYTES,
-            "download exceeds size limit"
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+        .build()?;
+    package_archive::download(client.get(url)).await
 }

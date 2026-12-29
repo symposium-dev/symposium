@@ -1,6 +1,6 @@
 //! Resolve direct dependencies at their locked installation locations.
 
-use crate::package_plugin::Root;
+use crate::{package_plugin::Root, registry::Tarball};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
@@ -18,6 +18,7 @@ pub struct Package {
     pub id: PackageId,
     pub version: semver::Version,
     installed: Result<Option<Root>>,
+    pub tarball: Option<Tarball>,
 }
 
 impl Package {
@@ -31,6 +32,7 @@ impl Package {
 
 pub struct Project {
     pub info: ProjectInfo,
+    pub reserved: BTreeSet<String>,
     // A stale lock must fail list_deps without hiding project(npm).
     deps: Result<Vec<Package>>,
 }
@@ -42,18 +44,24 @@ impl Project {
 
     pub fn discover(start: Option<&Path>) -> Result<Self> {
         let mut info = ProjectInfo::default();
+        let mut reserved = BTreeSet::new();
         let Some((root, packages)) = find_workspace(start, &mut info.inputs)? else {
             return Ok(Self {
                 info,
+                reserved,
                 deps: Ok(vec![]),
             });
         };
         info.local_packages = packages.keys().cloned().collect();
         info.root = Some(root.clone());
-        let deps = resolve(&root, packages, &mut info.inputs);
+        let deps = resolve(&root, packages, &mut info.inputs, &mut reserved);
         info.inputs.sort();
         info.inputs.dedup();
-        Ok(Self { info, deps })
+        Ok(Self {
+            info,
+            deps,
+            reserved,
+        })
     }
 }
 
@@ -181,7 +189,12 @@ fn members(
     Ok(members)
 }
 
-fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result<Vec<Package>> {
+fn resolve(
+    root: &Path,
+    packages: Packages,
+    inputs: &mut Vec<PathBuf>,
+    reserved: &mut BTreeSet<String>,
+) -> Result<Vec<Package>> {
     let shrinkwrap = root.join("npm-shrinkwrap.json");
     let lockfile = root.join("package-lock.json");
     inputs.extend([shrinkwrap.clone(), lockfile.clone()]);
@@ -203,6 +216,9 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
     };
     let mut deps = BTreeMap::new();
     for (dir, manifest) in &packages {
+        if let Some(name) = manifest["name"].as_str() {
+            reserved.insert(name.to_owned());
+        }
         let relative = dir.strip_prefix(root)?;
         let location = relative
             .to_str()
@@ -211,6 +227,7 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
         let entry = lock.as_ref().map(|lock| &lock["packages"][&location]);
         for name in direct_names(manifest, entry)? {
             validate_name(name)?;
+            reserved.insert(name.to_owned());
             let locked = &lock
                 .as_ref()
                 .context("missing npm lockfile, run npm install")?["packages"];
@@ -248,6 +265,7 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
                 .with_context(|| format!("missing version of {name}"))?;
             let published = entry["name"].as_str().unwrap_or(name);
             validate_name(published)?;
+            reserved.insert(published.to_owned());
             let parsed = semver::Version::parse(version)
                 .with_context(|| format!("invalid version for {published}"))?;
             // The first offer for a name is the one the user reviews.
@@ -257,6 +275,11 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
                 id: PackageId::new("npm", published, version),
                 version: parsed,
                 installed: Ok(None),
+                tarball: if linked {
+                    None
+                } else {
+                    Tarball::parse(&entry["resolved"], &entry["integrity"])
+                },
             });
             if !linked && !matches!(dep.installed, Ok(Some(_))) {
                 dep.installed = installed(&root.join(key), &dep.id, inputs);

@@ -26,7 +26,17 @@ from the member up to the root, so a nested version takes precedence over
 a hoisted copy. It reports the manifests, lockfile candidates and directories
 used for workspace expansion as hook inputs. Installed packages also
 contribute their metadata, plugin manifests and skill trees. npm and Python
-share the package plugin reader in `src/bin/common/plugin.rs`. See [npm projects](../npm-projects.md).
+share the package plugin reader in `src/bin/common/plugin.rs`.
+
+During sync, the PM reserves workspace and dependency names so only
+independent companion packages use registry lookup. Downloads share the
+bounded tar reader and cache publication code in `src/bin/common/archive.rs`
+with Python. See [npm projects](../npm-projects.md).
+
+To exercise workspace discovery and plugin loading, build both binaries
+with `cargo build --bins -p symposium -p symposium-testlib` and run
+`python3 tests/npm/check.py` with npm on PATH. The fixtures install local
+tarballs offline and serve registry metadata and downloads on loopback.
 
 ### Python project discovery
 

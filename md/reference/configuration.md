@@ -158,6 +158,8 @@ name = "npm"
 command = "symposium-pm-npm"
 ```
 
+See [npm projects](../npm-projects.md) for workspace support and registry options.
+
 For Python, use `name = "pypi"` and `command = "symposium-pm-pypi"`. See [Python projects](../python-projects.md) for uv and pip configuration.
 
 The `cargo` package manager is built in and needs no entry. An entry named `cargo` **replaces** it rather than adding a second one, which is how you run the cargo package manager as a separate process:

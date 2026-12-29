@@ -38,3 +38,29 @@ can request a specific version.
 A dependency can offer a plugin without enabling it. Run
 `symposium use @org/ui` to enable that package's plugin. A recommendation
 can load it with `source.package = { pm = "npm", name = "@org/ui" }`.
+
+## Fetching guidance
+
+`symposium use` and `symposium sync --update check` can download a
+plugin without running npm, installing dependencies or executing package
+scripts. Plain `sync` uses local files and cached downloads.
+
+For a direct dependency, Symposium uses the installation first. Otherwise
+it can fetch the tarball pinned by the lockfile. During workspace sync it
+doesn't look up a project package or declared dependency by name.
+An explicit `symposium search` runs outside the workspace and sends the
+query to configured registries, including npm.
+
+For a separate companion package, a recommendation can specify a range.
+
+```toml
+[[plugins]]
+source.package = { pm = "npm", name = "@org/ui-guide", version = "^2" }
+```
+
+Use an exact version or a Symposium semver range. Without a version,
+Symposium prefers the registry's `latest` release. Tarballs must come
+from the configured registry, carry SHA-512 integrity metadata and contain
+the requested package name and version. The default is `https://registry.npmjs.org/`.
+To use another HTTPS registry, set `args = ["--registry", "https://my.registry/"]`
+on the npm PM. It doesn't read `.npmrc` or send registry credentials.

@@ -1,6 +1,10 @@
 """Exercise npm with local packages after building symposium and symposium-testlib."""
 
 import argparse
+import base64
+import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
 import io
 import json
 import os
@@ -38,12 +42,14 @@ def discover(start, error=None):
     return info["result"]["project"], sorted((d["name"], d["version"]) for d in packages)
 
 
-def package(name, version, files=None, **fields):
+def package(name, version, files=None, prefix="package", **fields):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w:gz") as tar:
         manifest = json.dumps(dict(name=name, version=version, **fields))
         for path, content in {"package.json": manifest, **(files or {})}.items():
-            entry = tarfile.TarInfo("package/" + path)
+            entry = tarfile.TarInfo(prefix + "/" + path)
+            if path.endswith("/scripts/check"):
+                entry.mode = 0o4755
             entry.size = len(content.encode())
             tar.addfile(entry, io.BytesIO(content.encode()))
     return data.getvalue()
@@ -172,6 +178,139 @@ def fixture(root):
     discover(client, "stale")
 
 
+def artifacts(root):
+    requests, responses = [], {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path not in responses:
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(responses[self.path])
+
+        def log_message(self, *_):
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            registry(root, f"http://127.0.0.1:{server.server_port}", requests, responses)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def registry(root, url, requests, responses):
+    cache = root / "cache"
+    args = ["--registry", url]
+    name = "@org/guide"
+    endpoint = "/@org%2Fguide"
+    guide = dict(pm="npm", name=name, version="^1")
+    files = {"skills/guide/SKILL.md": "---\nname: guide\ndescription: Test\n---\nGuide\n",
+             "skills/guide/scripts/check": "#!/bin/sh\nexit 0\n"}
+
+    def call(method, **params):
+        return rpc(root, (method, params), args=args, cache=cache)[0]
+
+    def publish(path, data):
+        responses[path] = data
+        sri = base64.b64encode(hashlib.sha512(data).digest()).decode()
+        return dict(tarball=url + path, integrity="sha512-" + sri)
+
+    def release(versions, latest="1.0.0"):
+        metadata = {"name": name, "dist-tags": {"latest": latest},
+                    "versions": {v: {"dist": d} for v, d in versions.items()}}
+        responses[endpoint] = json.dumps(metadata).encode()
+
+    # Only the lock can supply a URL for a project dependency. A missing
+    # installation or mismatched range must never leak private names.
+    write(root, name="private", version="1.0.0", dependencies={"widget": "^2"})
+    widget = dict(pm="npm", name="widget", version="2.0.0")
+    locked = publish("/widget.tgz", package("widget", "2.0.0", files))
+    tree = {"lockfileVersion": 3, "packages": {
+        "": {"dependencies": {"widget": "^2"}},
+        "node_modules/widget": {"version": "2.0.0", "resolved": locked["tarball"],
+                                "integrity": locked["integrity"]}}}
+    (root / "package-lock.json").write_text(json.dumps(tree))
+    for query in ("widget", "private"):
+        assert "error" not in call("search", query=query)
+        assert not call("load_plugin", id=dict(widget, name=query, version="^3"),
+                        update="check")["result"]["plugins"]
+    assert not call("load_plugin", id=widget)["result"]["plugins"]
+    assert not requests, requests
+    assert call("load_plugin", id=widget, update="check")["result"]["plugins"]
+    assert call("load_plugin", id=widget)["result"]["plugins"]
+    assert requests == ["/widget.tgz"], requests
+
+    # Resolve companion packages by registry tag or range. Offline use
+    # must survive a new PM process and an unsuccessful refresh.
+    good = publish("/guide.tgz", package(name, "1.0.0", files))
+    # The leading directory is arbitrary, including in real @types archives.
+    other = publish("/next.tgz", package(name, "1.1.0", files, prefix="guide"))
+    release({"1.0.0": good, "1.1.0": other})
+    search = call("search", query=name)
+    assert "1.0.0" in json.dumps(search["result"]), search
+    result = call("fetch", id=guide, update="check")["result"]
+    assert result["id"]["version"] == "1.1.0", result
+    requests.clear()
+    assert call("fetch", id=guide)["result"] == result and not requests
+    for bad, error in [
+        (dict(good, integrity=other["integrity"]), "SHA-512"),
+        (publish("/wrong.tgz", package("other", "1.0.0")), "unexpected package"),
+        (publish("/path.tgz", package(name, "1.0.0", {"../escape": "bad"})), "unsafe archive"),
+        (publish("/invalid.tgz", package(name, "1.0.0", {"Symposium.toml": "["})), ""),
+    ]:
+        release({"1.0.0": bad})
+        failure = call("fetch", id=guide, update="fetch")
+        assert error in failure["error"]["message"], failure
+        assert call("fetch", id=guide)["result"] == result
+    release({"1.0.0": dict(good, tarball=(root / "guide.tgz").as_uri())})
+    assert "error" in call("fetch", id=guide, update="fetch")
+    assert call("fetch", id=guide)["result"] == result
+
+    # Sync can install a chained package, then keep it during an outage.
+    # Withdrawing the release removes its cached eligibility as well.
+    release({"1.0.0": good})
+    config = root / "config"
+    parent = config / "plugins/parent"
+    parent.mkdir(parents=True)
+    (parent / "Symposium.toml").write_text("""name = "parent"
+predicates = ["project(npm)"]
+[[plugins]]
+source.package = { pm = "npm", name = "@org/guide", version = "^1" }
+""")
+    installed = root / ".agents/skills/guide/SKILL.md"
+    requests.clear()
+    sync(root, config, *args)
+    assert not installed.exists() and not requests
+    sync(root, config, *args, check=True)
+    assert installed.is_file() and "/guide.tgz" in requests, requests
+    if os.name != "nt":
+        # A helper remains executable without inheriting setuid from the archive.
+        mode = (installed.parent / "scripts/check").stat().st_mode
+        assert mode & 0o7100 == 0o100, oct(mode)
+    requests.clear()
+    sync(root, config, *args)
+    assert installed.is_file() and not requests
+    del responses[endpoint]
+    sync(root, config, *args, check=True)
+    assert installed.is_file() and endpoint in requests
+    # Incomplete metadata must not masquerade as a withdrawal.
+    release({"1.0.0": {}})
+    sync(root, config, *args, check=True)
+    sync(root, config, *args)
+    assert installed.is_file()
+    release({})
+    sync(root, config, *args, check=True)
+    assert not installed.exists()
+    sync(root, config, *args)
+    assert not installed.exists()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, default=Path("target/debug"))
@@ -181,3 +320,5 @@ if __name__ == "__main__":
     test_sync = options.bin_dir.resolve() / ("symposium-test-sync" + suffix)
     with TemporaryDirectory() as tmp:
         fixture(Path(tmp).resolve())
+    with TemporaryDirectory() as tmp:
+        artifacts(Path(tmp).resolve())
