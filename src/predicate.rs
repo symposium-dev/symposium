@@ -536,6 +536,7 @@ mod tests {
         let deps = [
             PackageId::new(CARGO_PM, "widget", "1.2.0"),
             PackageId::new("npm", "react", "18.2.0"),
+            PackageId::new("npm", "@types/react", "19.0.0"),
         ];
         let holds = |input: &str| {
             symposium_sdk::predicate::parse_predicate(input)
@@ -548,6 +549,10 @@ mod tests {
         assert!(holds("depends-on(npm:react>=18)"));
         assert!(!holds("depends-on(npm:react<18)"));
         assert!(holds("depends-on(react)"));
+        assert!(holds("depends-on(@types/react)"));
+        assert!(holds("depends-on(npm:@types/react>=19)"));
+        assert!(!holds("depends-on(npm:react>=19)"));
+        assert!(!holds("depends-on(@other/react)"));
     }
 
     /// In a Cargo range, `=` means compatible and `==` means exact

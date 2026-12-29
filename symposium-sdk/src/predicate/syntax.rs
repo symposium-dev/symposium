@@ -541,13 +541,21 @@ pub fn parse_dep_atom(input: &str) -> Result<Predicate> {
         }
         None => (None, package),
     };
-    if name.is_empty()
-        || name.starts_with('.')
-        || name.ends_with('.')
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
-    {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && !part.ends_with('.')
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+    };
+    let valid = match name.strip_prefix('@') {
+        Some(scoped) => scoped
+            .split_once('/')
+            .is_some_and(|(scope, package)| valid_part(scope) && valid_part(package)),
+        None => valid_part(name),
+    };
+    if !valid {
         bail!("invalid dependency name {name:?}");
     }
     let version = if requirement.is_empty() {
@@ -641,6 +649,7 @@ mod tests {
             "depends-on(serde)",
             "depends-on(serde>=1.0.0)",
             "depends-on(npm:react^18)",
+            "depends-on(npm:@types/react^18)",
             "depends-on(serde==1.0.219)",
             "depends-on(pypi:pydantic>=2,<3)",
             "depends-on(*)",
@@ -709,6 +718,24 @@ mod tests {
             "serde >=1",
             "serde>= 1",
             "pypi:x~=1.2,no",
+        ] {
+            assert!(parse_dep_atom(atom).is_err(), "{atom}");
+        }
+    }
+
+    /// Only a scope can introduce a slash. Reject paths and incomplete
+    /// scopes so a typo cannot turn a dependency gate into a silent miss.
+    #[test]
+    fn malformed_scoped_names_are_rejected() {
+        for atom in [
+            "@types",
+            "@/x",
+            "@types/",
+            "a/b",
+            "@a/b/c",
+            "@../x",
+            "@a/..",
+            "npm:@a/@b",
         ] {
             assert!(parse_dep_atom(atom).is_err(), "{atom}");
         }
