@@ -1,8 +1,10 @@
 //! Resolve direct dependencies at their locked installation locations.
 
+use crate::package_plugin::Root;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
@@ -12,14 +14,29 @@ use symposium_sdk::{
     predicate::{Dependency, Predicate, parse_dep_atom},
 };
 
+pub struct Package {
+    pub id: PackageId,
+    pub version: semver::Version,
+    installed: Result<Option<Root>>,
+}
+
+impl Package {
+    pub fn installed(&self) -> Result<Option<&Root>> {
+        self.installed
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(|e| anyhow::anyhow!("{e:#}"))
+    }
+}
+
 pub struct Project {
     pub info: ProjectInfo,
     // A stale lock must fail list_deps without hiding project(npm).
-    deps: Result<Vec<PackageId>>,
+    deps: Result<Vec<Package>>,
 }
 
 impl Project {
-    pub fn dependencies(&self) -> Result<&[PackageId]> {
+    pub fn dependencies(&self) -> Result<&[Package]> {
         self.deps.as_deref().map_err(|e| anyhow::anyhow!("{e:#}"))
     }
 
@@ -56,6 +73,7 @@ fn find_workspace(
 ) -> Result<Option<(PathBuf, Packages)>> {
     let Some(start) = start else { return Ok(None) };
     let mut nearest: Option<(PathBuf, Packages)> = None;
+    let start = dunce::canonicalize(start)?;
     for dir in start.ancestors() {
         let file = dir.join("package.json");
         inputs.push(file.clone());
@@ -163,7 +181,7 @@ fn members(
     Ok(members)
 }
 
-fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result<Vec<PackageId>> {
+fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result<Vec<Package>> {
     let shrinkwrap = root.join("npm-shrinkwrap.json");
     let lockfile = root.join("package-lock.json");
     inputs.extend([shrinkwrap.clone(), lockfile.clone()]);
@@ -183,7 +201,7 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
     } else {
         None
     };
-    let mut deps = BTreeSet::new();
+    let mut deps = BTreeMap::new();
     for (dir, manifest) in &packages {
         let relative = dir.strip_prefix(root)?;
         let location = relative
@@ -203,9 +221,9 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
                     .join(name)
                     .to_str()?
                     .replace('\\', "/");
-                locked.get(key)
+                locked.get(&key).map(|entry| (key, entry))
             });
-            let Some(entry) = entry else {
+            let Some((key, entry)) = entry else {
                 if !manifest["optionalDependencies"][name].is_null()
                     || manifest["peerDependenciesMeta"][name]["optional"] == true
                 {
@@ -213,7 +231,8 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
                 }
                 bail!("missing {name} in {}", file.display());
             };
-            let entry = if entry["link"] == true {
+            let linked = entry["link"] == true;
+            let entry = if linked {
                 let target = entry["resolved"]
                     .as_str()
                     .context("missing npm link target")?;
@@ -229,15 +248,37 @@ fn resolve(root: &Path, packages: Packages, inputs: &mut Vec<PathBuf>) -> Result
                 .with_context(|| format!("missing version of {name}"))?;
             let published = entry["name"].as_str().unwrap_or(name);
             validate_name(published)?;
-            semver::Version::parse(version)
+            let parsed = semver::Version::parse(version)
                 .with_context(|| format!("invalid version for {published}"))?;
-            deps.insert((published.to_owned(), version.to_owned()));
+            // The first offer for a name is the one the user reviews.
+            // Resolve an unversioned load to that same release.
+            let key_order = (published.to_owned(), Reverse(parsed.clone()));
+            let dep = deps.entry(key_order).or_insert_with(|| Package {
+                id: PackageId::new("npm", published, version),
+                version: parsed,
+                installed: Ok(None),
+            });
+            if !linked && !matches!(dep.installed, Ok(Some(_))) {
+                dep.installed = installed(&root.join(key), &dep.id, inputs);
+            }
         }
     }
-    Ok(deps
-        .into_iter()
-        .map(|(name, version)| PackageId::new("npm", name, version))
-        .collect())
+    Ok(deps.into_values().collect())
+}
+
+fn installed(path: &Path, id: &PackageId, inputs: &mut Vec<PathBuf>) -> Result<Option<Root>> {
+    let manifest = path.join("package.json");
+    inputs.push(manifest.clone());
+    if !manifest.try_exists()? || dunce::canonicalize(&manifest)? != manifest {
+        return Ok(None);
+    }
+    // A lock can be newer than node_modules. Never attribute an old
+    // installation (or the previous target of an alias) to the locked id.
+    let package = read(&manifest)?;
+    if package["name"] != id.name || package["version"] != id.version {
+        return Ok(None);
+    }
+    Ok(Some(Root::new(path.to_owned(), None, inputs)))
 }
 
 // These names become node_modules paths. Require exactly one package name,

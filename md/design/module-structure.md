@@ -24,7 +24,9 @@ What deliberately stays in Symposium is *validation*: defaults, inline-installat
 workspace package. It looks up each name in the lockfile's `packages` map
 from the member up to the root, so a nested version takes precedence over
 a hoisted copy. It reports the manifests, lockfile candidates and directories
-used for workspace expansion as hook inputs. See [npm projects](../npm-projects.md).
+used for workspace expansion as hook inputs. Installed packages also
+contribute their metadata, plugin manifests and skill trees. npm and Python
+share the package plugin reader in `src/bin/common/plugin.rs`. See [npm projects](../npm-projects.md).
 
 ### Python project discovery
 
