@@ -81,11 +81,10 @@ Two things a `use` entry can enable:
   code, not letting its author inject agent context, so a dependency is not a
   trust root — its embedded plugin stays off until you say otherwise. `use` is
   the by-name way to say so (`[plugins] auto-enable` is the ahead-of-time way).
-- **A dormant registry plugin.** A plugin whose manifest names no dependency
-  has nothing to gate it on, so it loads dormant. A `use` entry naming it is
-  what wakes it.
+- **A dormant registry plugin.** A plugin without an [activation gate](./plugin-definition.md#top-level-fields)
+  stays dormant until a `use` entry names it.
 
-Anything a configured registry already offers under a `depends-on` gate is
+Anything a configured registry already offers under a `depends-on` or `project(...)` gate is
 enabled by configuration, since pointing config at a registry is the act of
 trusting its curation. `use`-ing it is a no-op and reports as such, unless
 `--global` asks to install it for you: then the entry is recorded.

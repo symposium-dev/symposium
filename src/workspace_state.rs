@@ -42,14 +42,19 @@ impl PendingReloads {
     }
 }
 
-/// What a sync found: the workspace and its dependencies, with each input's
-/// modification time then (`None` for a file that did not exist).
+/// The last workspace and its dependencies, plus the inputs to recheck on a hook.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LastSync {
     pub root: PathBuf,
     pub members: Vec<PathBuf>,
     pub deps: Vec<PackageId>,
     pub inputs: BTreeMap<PathBuf, Option<u64>>,
+    /// Every workspace has at least one PM that found its root. An empty
+    /// set marks an older snapshot without losing the rest of the state.
+    #[serde(default, rename = "project-pms")]
+    pub project_pms: BTreeSet<String>,
+    #[serde(default, rename = "config-hash")]
+    config_hash: Option<String>,
 }
 
 impl WorkspaceState {
@@ -75,9 +80,11 @@ impl WorkspaceState {
     /// as it was then. A file that appeared or disappeared counts as changed.
     /// A workspace with no inputs is never fresh, since nothing would tell
     /// that its dependencies had changed.
-    pub fn fresh(&self) -> Option<(WorkspaceInfo, Vec<PackageId>)> {
+    pub fn fresh(&self, sym: &Symposium) -> Option<(WorkspaceInfo, Vec<PackageId>)> {
         let last = self.last_sync.as_ref()?;
-        let unchanged = !last.inputs.is_empty()
+        let unchanged = !last.project_pms.is_empty()
+            && !last.inputs.is_empty()
+            && last.config_hash == Some(config_hash(sym)?)
             && last
                 .inputs
                 .iter()
@@ -87,6 +94,7 @@ impl WorkspaceState {
                 root: last.root.clone(),
                 members: last.members.clone(),
                 inputs: last.inputs.keys().cloned().collect(),
+                project_pms: last.project_pms.clone(),
             };
             (info, last.deps.clone())
         })
@@ -115,11 +123,13 @@ impl WorkspaceState {
     }
 
     /// Record a sync over `info` and `deps`.
-    pub fn record_sync(&mut self, info: &WorkspaceInfo, deps: &[PackageId]) {
+    pub fn record_sync(&mut self, sym: &Symposium, info: &WorkspaceInfo, deps: &[PackageId]) {
         self.last_sync = Some(LastSync {
+            config_hash: config_hash(sym),
             root: info.root.clone(),
             members: info.members.clone(),
             deps: deps.to_vec(),
+            project_pms: info.project_pms.clone(),
             inputs: info
                 .inputs
                 .iter()
@@ -127,6 +137,14 @@ impl WorkspaceState {
                 .collect(),
         });
     }
+}
+
+/// Hash the configuration this invocation actually used. Reading config.toml
+/// after sync could pair the old PM results with a concurrent edit.
+fn config_hash(sym: &Symposium) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let settings = serde_json::to_vec(&sym.config).ok()?;
+    Some(format!("{:x}", Sha256::digest(settings)))
 }
 
 fn state_file_path(sym: &Symposium, workspace_root: &Path) -> PathBuf {
@@ -167,6 +185,7 @@ mod tests {
             root: dir.to_path_buf(),
             members: vec![dir.join("member")],
             inputs: vec![dir.join("lock")],
+            project_pms: BTreeSet::from(["cargo".into(), "pypi".into()]),
         }
     }
 
@@ -179,66 +198,111 @@ mod tests {
         fs::write(workspace.join("lock"), "").unwrap();
 
         let mut state = WorkspaceState::default();
-        state.record_sync(&workspace_with_input(&workspace), &[]);
+        state.record_sync(&sym, &workspace_with_input(&workspace), &[]);
         state.save(&sym, &workspace);
 
         let loaded = WorkspaceState::load(&sym, &workspace);
         assert_eq!(loaded.last_sync, state.last_sync);
         assert_eq!(
-            loaded.fresh(),
+            loaded.fresh(&sym),
             Some((workspace_with_input(&workspace), vec![]))
         );
     }
 
     #[test]
+    fn old_snapshots_are_stale_but_keep_consent_notice_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        let mut state = WorkspaceState::default();
+        state.record_sync(&sym, &workspace_with_input(tmp.path()), &[]);
+        let pending = PackageId::new("cargo", "example", "1.0.0");
+        state.surface(std::slice::from_ref(&pending));
+        let mut old = serde_json::to_value(&state).unwrap();
+        old["last-sync"]
+            .as_object_mut()
+            .unwrap()
+            .remove("project-pms");
+        let loaded = serde_json::from_value::<WorkspaceState>(old).unwrap();
+        assert!(loaded.fresh(&sym).is_none());
+        assert!(loaded.surfaced.contains(&pending));
+    }
+
+    #[test]
+    fn a_config_edit_during_sync_invalidates_the_next_hook() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(&path, "[[package-manager]]\nname='npm'\ncommand='node'").unwrap();
+        let original = Symposium::from_dir(tmp.path());
+        // The current hook already constructed its PMs from the old config.
+        fs::write(&path, "[[package-manager]]\nname='npm'\ncommand='deno'").unwrap();
+        let mut state = WorkspaceState::default();
+        state.record_sync(&original, &workspace_with_input(tmp.path()), &[]);
+
+        let next = Symposium::from_dir(tmp.path());
+        assert!(state.fresh(&next).is_none());
+        state.record_sync(&next, &workspace_with_input(tmp.path()), &[]);
+        fs::write(
+            &path,
+            "# Same settings\n[[package-manager]]\nname='npm'\ncommand='deno'",
+        )
+        .unwrap();
+        assert!(state.fresh(&Symposium::from_dir(tmp.path())).is_some());
+    }
+
+    #[test]
     fn never_synced_is_stale() {
-        assert_eq!(WorkspaceState::default().fresh(), None);
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
+        assert_eq!(WorkspaceState::default().fresh(&sym), None);
     }
 
     /// With no inputs, nothing would show that the dependencies changed.
     #[test]
     fn a_workspace_without_inputs_is_never_fresh() {
         let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
         let mut state = WorkspaceState::default();
         let workspace = WorkspaceInfo {
             inputs: vec![],
             ..workspace_with_input(tmp.path())
         };
-        state.record_sync(&workspace, &[]);
-        assert_eq!(state.fresh(), None);
+        state.record_sync(&sym, &workspace, &[]);
+        assert_eq!(state.fresh(&sym), None);
     }
 
     #[test]
     fn fresh_until_an_input_changes() {
         let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
         fs::write(tmp.path().join("lock"), "").unwrap();
 
         let mut state = WorkspaceState::default();
-        state.record_sync(&workspace_with_input(tmp.path()), &[]);
-        assert!(state.fresh().is_some());
+        state.record_sync(&sym, &workspace_with_input(tmp.path()), &[]);
+        assert!(state.fresh(&sym).is_some());
 
         let last = state.last_sync.as_mut().unwrap();
         last.inputs.insert(tmp.path().join("lock"), Some(0));
-        assert_eq!(state.fresh(), None);
+        assert_eq!(state.fresh(&sym), None);
     }
 
     #[test]
     fn an_input_that_appears_or_disappears_is_a_change() {
         let tmp = tempfile::tempdir().unwrap();
+        let sym = Symposium::from_dir(tmp.path());
         let lock = tmp.path().join("lock");
 
         let mut state = WorkspaceState::default();
-        state.record_sync(&workspace_with_input(tmp.path()), &[]);
-        assert!(state.fresh().is_some());
+        state.record_sync(&sym, &workspace_with_input(tmp.path()), &[]);
+        assert!(state.fresh(&sym).is_some());
         fs::write(&lock, "").unwrap();
-        assert_eq!(state.fresh(), None);
+        assert_eq!(state.fresh(&sym), None);
 
-        state.record_sync(&workspace_with_input(tmp.path()), &[]);
+        state.record_sync(&sym, &workspace_with_input(tmp.path()), &[]);
         assert_eq!(
             state.last_sync.as_ref().unwrap().inputs[&lock],
             file_mtime(&lock)
         );
         fs::remove_file(&lock).unwrap();
-        assert_eq!(state.fresh(), None);
+        assert_eq!(state.fresh(&sym), None);
     }
 }

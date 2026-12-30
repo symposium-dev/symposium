@@ -13,8 +13,8 @@ use clap::Command;
 use crate::{
     cli::{Binary, Cli, Commands, builtin_audience},
     config::Symposium,
-    plugins::{Audience, Plugin, load_registry_with_workspace},
-    pm::PackageId,
+    plugins::{Audience, DispatchTarget, Plugin, PluginManifest, Subcommand, plugins_for_dispatch},
+    predicate::PredicateContext,
     subcommand_dispatch::applicable_subcommands,
 };
 
@@ -92,31 +92,11 @@ pub fn subcommand_help(binary: Binary, args: &[String]) -> Option<String> {
 
 pub async fn render_help(binary: Binary, sym: &Symposium, cwd: &Path) -> String {
     let ws = sym.workspace(cwd);
-    let workspace = ws.info().await.cloned();
-    let registry = load_registry_with_workspace(sym, workspace.as_ref()).await;
-    let dep_ids = ws.dep_ids().await.to_vec();
-    let pms = ws.pms();
-    let used = match &workspace {
-        Some(ws) => crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await,
-        None => Vec::new(),
-    };
-
-    // Resolve the active plugin set so crate-sourced subcommands appear in help.
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
-    let active = crate::plugins::active_plugins(
-        sym,
-        &registry,
-        pms,
-        workspace.as_ref().map(|ws| ws.root.as_path()),
-        &mut ctx,
-        symposium_install::UpdateLevel::None,
-    )
-    .await;
-
-    render(binary, &active, &dep_ids, &used)
+    let (active, mut ctx) = plugins_for_dispatch(sym, &ws, DispatchTarget::Subcommands).await;
+    render(binary, &active, &mut ctx)
 }
 
-fn render(binary: Binary, plugins: &[Plugin], deps: &[PackageId], used: &[PackageId]) -> String {
+fn render(binary: Binary, plugins: &[Plugin], ctx: &mut PredicateContext<'_>) -> String {
     let mut cmd = binary.command();
     let full = cmd.render_help().to_string();
 
@@ -129,8 +109,9 @@ fn render(binary: Binary, plugins: &[Plugin], deps: &[PackageId], used: &[Packag
     let header = &full[..commands_idx];
     let options = &full[options_idx..];
 
-    let humans = collect_section(&cmd, plugins, deps, used, Audience::Humans);
-    let agents = collect_section(&cmd, plugins, deps, used, Audience::Agents);
+    let subcommands = applicable_subcommands(plugins, ctx);
+    let humans = collect_section(&cmd, &subcommands, Audience::Humans);
+    let agents = collect_section(&cmd, &subcommands, Audience::Agents);
 
     let col_width = humans
         .iter()
@@ -164,9 +145,7 @@ fn render(binary: Binary, plugins: &[Plugin], deps: &[PackageId], used: &[Packag
 /// Collect entries for one audience section: clap's builtins first (sorted), then plugin-vended subs whose predicates apply (sorted).
 fn collect_section(
     cmd: &Command,
-    plugins: &[Plugin],
-    deps: &[PackageId],
-    used: &[PackageId],
+    subcommands: &[(&PluginManifest, &str, &Subcommand)],
     target: Audience,
 ) -> Vec<(String, String)> {
     let mut builtins = cmd
@@ -182,8 +161,8 @@ fn collect_section(
 
     builtins.sort();
 
-    let mut plugin_subs = applicable_subcommands(plugins, deps, used)
-        .into_iter()
+    let mut plugin_subs = subcommands
+        .iter()
         .filter(|(_, _, subcommand)| subcommand.audience == target)
         .map(|(_, name, subcommand)| (name.to_string(), subcommand.description.clone()))
         .collect::<Vec<_>>();
@@ -202,8 +181,8 @@ mod tests {
     use expect_test::expect;
 
     use crate::{
-        plugins::{PluginManifest, PluginRegistry, Subcommand},
-        pm::ANY_VERSION,
+        plugins::PluginRegistry,
+        pm::{ANY_VERSION, PackageId},
         predicate::PredicateSet,
     };
 
@@ -309,7 +288,7 @@ mod tests {
               -h, --help             Print help
               -V, --version          Print version
         "#]]
-             .assert_eq(&redact(render(Binary::Symposium, &reg.plugins, &ws, &[])));
+             .assert_eq(&redact(render(Binary::Symposium, &reg.plugins, &mut PredicateContext::new(&ws))));
     }
 
     #[test]
@@ -322,7 +301,11 @@ mod tests {
         let reg = registry(vec![plugin_with("example-plugin", "*", subs)]);
         let ws = vec![workspace_crate("example-crate", "1.0.0")];
 
-        let out = render(Binary::Symposium, &reg.plugins, &ws, &[]);
+        let out = render(
+            Binary::Symposium,
+            &reg.plugins,
+            &mut PredicateContext::new(&ws),
+        );
         let humans = extract_section(&out, "Commands for humans:");
         assert!(
             humans.contains("example-tool"),
@@ -347,7 +330,11 @@ mod tests {
         let reg = registry(vec![plugin_with("example-plugin", "*", subs)]);
         let ws = vec![workspace_crate("example-crate", "1.0.0")];
 
-        let out = render(Binary::Symposium, &reg.plugins, &ws, &[]);
+        let out = render(
+            Binary::Symposium,
+            &reg.plugins,
+            &mut PredicateContext::new(&ws),
+        );
         let agents = extract_section(&out, "Commands for agents:");
         assert!(
             agents.contains("example-tool"),
@@ -376,7 +363,11 @@ mod tests {
         let reg = registry(vec![plugin_with("example-plugin", "*", subs)]);
         let ws = vec![workspace_crate("other-crate-sources", "1.0.0")];
 
-        let out = render(Binary::Symposium, &reg.plugins, &ws, &[]);
+        let out = render(
+            Binary::Symposium,
+            &reg.plugins,
+            &mut PredicateContext::new(&ws),
+        );
         assert!(
             !out.contains("example-tool"),
             "example-tool should be filtered when workspace lacks example-crate:\n{out}"
@@ -398,7 +389,11 @@ mod tests {
         let reg = registry(vec![plugin_with("example-plugin", "*", subs)]);
         let ws = vec![workspace_crate("example-crate", "1.0.0")];
 
-        let out = render(Binary::Symposium, &reg.plugins, &ws, &[]);
+        let out = render(
+            Binary::Symposium,
+            &reg.plugins,
+            &mut PredicateContext::new(&ws),
+        );
         let agents = extract_section(&out, "Commands for agents:");
         let bar_pos = agents.find("bar-tool").expect("bar-tool present");
         let foo_pos = agents.find("foo-tool").expect("foo-tool present");

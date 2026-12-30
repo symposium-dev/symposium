@@ -75,7 +75,7 @@ Prefer deriving `Serialize` and `Deserialize` on data types.
 | `name` | string | yes | Skill identifier, also the name of the directory the skill is installed into. Follow the agentskills.io naming rules (lowercase letters, digits, and hyphens), and prefix it with your crate's name (for example `widgetlib-basics`). |
 | `description` | string | yes | What the skill covers and when to use it. Must not be empty; at most 1024 bytes. Agents decide whether to load a skill from its description alone, so name the crate and the tasks the skill helps with (for example "Use when building or theming widgets with the widgetlib crate"). |
 | `depends-on` | string | no | Comma-separated dependency atoms this skill is about (e.g., `depends-on: serde, tokio>=1.0`). Narrows the enclosing `[[skills]]` group scope; it cannot widen it. |
-| `predicates` | string | no | Comma-separated predicates (`depends-on`, `shell`, `path_exists`, `env`, `workspace-member`, `not`, `any`, `all`); all must hold for the skill to activate. ANDed with plugin- and group-level predicates. See [Predicates](./predicates.md). |
+| `predicates` | string | no | Comma-separated [predicates](./predicates.md). All must hold along with the plugin and group predicates. |
 
 Other fields, such as `license`, `allowed-tools`, or the agentskills.io `metadata` map, are accepted with any YAML value and installed unchanged. These rules apply to the fields above:
 

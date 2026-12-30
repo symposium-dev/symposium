@@ -24,11 +24,11 @@ const BLOCK_REASON: &str = "blocked by the decisions plugin";
 /// Run `step` through `agent`'s wire format, as the agent would invoke the hook.
 async fn respond(ctx: &TestContext, agent: HookAgent, step: HookStep) -> HookResponse {
     let event = step.event();
-    let cwd = ctx.tempdir.display().to_string();
+    let cwd = ctx.workspace_root.as_ref().unwrap_or(&ctx.tempdir);
     let handler = agent_event(agent, event).expect("agent handles the event");
     let payload: Value = serde_json::from_str(
         &handler
-            .translate_input(&step.to_input_event(&cwd))
+            .translate_input(&step.to_input_event(&cwd.to_string_lossy()))
             .to_string()
             .unwrap(),
     )
@@ -97,6 +97,49 @@ async fn plugin_deny_reaches_every_agent() {
                 let response = respond(&ctx, agent, tool_call("DenyProbe")).await;
                 assert_denied(agent, &response, DENY_REASON);
             }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Only the saved snapshot knows about the Python side of this workspace.
+/// A hook that re-queries the PMs or infers projects from dependencies will
+/// miss the denial.
+#[tokio::test]
+async fn project_gates_use_the_cached_workspace_without_dependencies() {
+    use symposium::workspace_state::WorkspaceState;
+
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugin-hook-decisions0", "workspace-empty0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_sync = true;
+            let manifest = ctx
+                .sym
+                .config_dir()
+                .join("plugins/decisions/Symposium.toml");
+            let gated = std::fs::read_to_string(&manifest)?.replace(
+                r#"depends-on = ["*"]"#,
+                r#"predicates = ["project(cargo)", "project(pypi)", "not(project(npm))"]"#,
+            );
+            std::fs::write(manifest, gated)?;
+
+            let agent = HookAgent::Claude;
+            let response = respond(&ctx, agent, tool_call("DenyProbe")).await;
+            assert!(!String::from_utf8_lossy(&response.stdout).contains(DENY_REASON));
+
+            // Simulate a second PM having found the same root at sync.
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let mut state = WorkspaceState::load(&ctx.sym, root);
+            let last = state.last_sync.as_mut().expect("first hook synced");
+            assert!(last.deps.is_empty());
+            assert!(last.project_pms.contains("cargo"));
+            last.project_pms.insert("pypi".into());
+            state.save(&ctx.sym, root);
+            let response = respond(&ctx, agent, tool_call("DenyProbe")).await;
+            assert_denied(agent, &response, DENY_REASON);
             Ok(())
         },
     )

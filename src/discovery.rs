@@ -111,6 +111,9 @@ impl DiscoveredPlugin {
 /// Every dependency-matched offer, grouped by what the config decided.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Discovery {
+    /// Canonical package identities that passed activation while resolving
+    /// chains. Status can reuse this decision without rerunning predicates.
+    pub(crate) loaded: HashSet<PackageId>,
     /// Already enabled: named by a `use` entry, or offered by a registry.
     pub active: Vec<DiscoveredPlugin>,
     /// Enabled by `[plugins] auto-enable`.
@@ -160,9 +163,12 @@ pub async fn discover(
     .into_iter()
     .map(|(_, id)| id)
     .collect();
-    let chained = chained_dependencies(sym, ws, registry, &workspace_root).await;
+    let (loaded, chained) = active_and_chained(sym, ws, registry, &workspace_root).await;
 
-    let mut discovery = Discovery::default();
+    let mut discovery = Discovery {
+        loaded,
+        ..Default::default()
+    };
     // Untrusted instances are ecosystem transports: their `active_plugins`
     // are embedded in dependencies and run only with consent. Classify
     // each against the `[plugins]` config.
@@ -205,12 +211,12 @@ pub async fn discover(
     discovery
 }
 
-async fn chained_dependencies(
+async fn active_and_chained(
     sym: &Symposium,
     ws: &Workspace,
     registry: &PluginRegistry,
     workspace_root: &Path,
-) -> HashMap<PackageId, String> {
+) -> (HashSet<PackageId>, HashMap<PackageId, String>) {
     let pms = ws.pms();
     let woken = used_plugins(sym, pms, &registry.plugins, workspace_root).await;
     let custom =
@@ -218,6 +224,7 @@ async fn chained_dependencies(
     let cache =
         crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), workspace_root);
     let mut ctx = PredicateContext::with_custom_predicates(ws.dep_ids().await, custom)
+        .with_workspace(ws.info().await)
         .with_used(&woken)
         .with_cwd(ws.start())
         .with_disk_cache(&cache);
@@ -248,7 +255,7 @@ async fn chained_dependencies(
             }
         }
     }
-    chained
+    (loaded, chained)
 }
 
 /// The packages whose plugins the user has enabled, to load at sync time.
@@ -941,6 +948,31 @@ mod tests {
             let names: Vec<&str> = found.candidates.iter().map(|c| c.name()).collect();
             assert_eq!(names, vec!["widget-lib"], "{unchained}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_project_gate_only_suppresses_consent_for_an_active_chain() {
+        let entry = indoc! {r#"
+            name = "widget-recs"
+            predicates = ["project(cargo)"]
+
+            [[plugins]]
+            source.cargo = "widget-lib"
+        "#};
+        let found = discover_with_registry_entry("", entry, None).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(
+            chained(&found),
+            vec![("widget-lib", &Enablement::Chained("widget-recs".into()))]
+        );
+
+        let found = discover_with_registry_entry(
+            "",
+            &entry.replace("project(cargo)", "project(pypi)"),
+            None,
+        )
+        .await;
+        assert_eq!(found.candidates[0].name(), "widget-lib");
     }
 
     #[tokio::test]

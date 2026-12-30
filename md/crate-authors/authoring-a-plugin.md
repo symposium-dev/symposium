@@ -129,7 +129,7 @@ source.path = "."
 
 The manifest's `depends-on` says which crate the skills apply to, so the skills themselves don't need one.
 
-A skill can also be an entry on its own: a directory in the recommendations repo holding just a `SKILL.md`, with no `Symposium.toml`. Such a skill names the crates it applies to with `depends-on` in its frontmatter (or a `depends-on(...)` predicate in `predicates`). Without one it loads dormant, and only users who run `symposium use <skill-name>` get it:
+A skill can also be an entry on its own: a directory in the recommendations repo holding just a `SKILL.md`, with no `Symposium.toml`. Such a skill names the crates it applies to with `depends-on` in its frontmatter (or a `depends-on(...)` predicate in `predicates`). For guidance that applies to all Cargo projects, use `predicates: project(cargo)`. A skill with no [activation gate](../reference/plugin-definition.md#top-level-fields) stays dormant until a user runs `symposium use <skill-name>`.
 
 ```markdown
 ---

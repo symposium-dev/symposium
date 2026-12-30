@@ -23,7 +23,7 @@ pub use symposium_sdk::predicate::syntax::{
     DependsOnList, Predicate, PredicateSet, parse_dep_atom, validate_custom_predicate_name,
 };
 
-use crate::pm::PackageId;
+use crate::pm::{PackageId, WorkspaceInfo};
 use crate::predicate_cache::{
     CacheEntry, CacheTtl, Fingerprints, PredicateCache, WatchSet, cache_key, now_ms,
 };
@@ -51,6 +51,9 @@ impl PredicateEval for Predicate {
             Predicate::PathExists(arg) => path_exists(arg, ctx.cwd.as_deref()),
             Predicate::Env(name, expected) => env_matches(name, expected.as_deref()),
             Predicate::WorkspaceMember => ctx.workspace_member,
+            Predicate::Project(pm) => ctx
+                .workspace
+                .is_some_and(|workspace| workspace.project_pms.contains(pm)),
             Predicate::Not(inner) => !inner.evaluate(ctx),
             Predicate::Any(children) => children.iter().any(|p| p.evaluate(ctx)),
             Predicate::All(children) => children.iter().all(|p| p.evaluate(ctx)),
@@ -68,13 +71,14 @@ impl PredicateEval for PredicateSet {
 
 /// The evaluation environment a predicate is checked against.
 ///
-/// The workspace dependency list is passed explicitly; the OS environment
+/// The caller supplies the workspace and dependencies. The OS environment
 /// (`shell`, `path_exists`, `env`) is read ambiently at evaluation time. Custom
 /// (plugin-defined) predicates are resolved entries whose results are cached
 /// for the lifetime of the context unless they emit `WatchTime(0)`.
 #[derive(Debug)]
 pub struct PredicateContext<'a> {
     pub deps: &'a [PackageId],
+    workspace: Option<&'a WorkspaceInfo>,
     /// Whether the plugin currently being evaluated is defined by a member
     /// of the active workspace. This is *provenance*, not a workspace fact:
     /// the loader stamps it per plugin (via `Plugin::applies`) before
@@ -102,6 +106,7 @@ impl<'a> PredicateContext<'a> {
     pub fn new(deps: &'a [PackageId]) -> Self {
         Self {
             deps,
+            workspace: None,
             workspace_member: false,
             conditions_met: false,
             used: std::collections::HashSet::new(),
@@ -111,6 +116,12 @@ impl<'a> PredicateContext<'a> {
             disk_cache: None,
             disk_cache_original: None,
         }
+    }
+
+    /// A PM can identify the project even when no dependencies were resolved.
+    pub fn with_workspace(mut self, workspace: Option<&'a WorkspaceInfo>) -> Self {
+        self.workspace = workspace;
+        self
     }
 
     pub fn with_custom_predicates(

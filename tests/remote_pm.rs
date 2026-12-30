@@ -414,6 +414,18 @@ async fn the_cargo_pm_reports_no_deps_outside_a_workspace() {
     // Absence is an ordinary answer, not an error: symposium runs outside
     // Cargo workspaces and must not treat that as a failure.
     assert_eq!(pm.list_deps().await.unwrap(), vec![]);
+
+    // A different PM may have found a project here. Its cached workspace
+    // must be refreshed if the first Cargo manifest appears.
+    let project = pm.project_info().await.unwrap();
+    assert!(project.root.is_none());
+    let start = std::fs::canonicalize(&empty).unwrap();
+    assert!(project.inputs.contains(&start.join("Cargo.toml")));
+    assert!(
+        project
+            .inputs
+            .contains(&start.parent().unwrap().join("Cargo.toml"))
+    );
 }
 
 // --- `[[package-manager]]` config -------------------------------------------
@@ -542,9 +554,8 @@ done
     assert!(!bound.dep_ids().await.iter().any(|d| d.pm == "demo"));
 }
 
-/// A package manager that appends a line to `log` each time it starts, finds
-/// a project at `ws`, and names `input` as the one file its answers depend on.
-fn logging_pm(dir: &Path, log: &Path, ws: &Path, input: &Path) -> std::path::PathBuf {
+/// A PM that logs each start and finds a project at `ws`.
+fn logging_pm(dir: &Path, log: &Path, ws: &Path, inputs: &[&Path]) -> std::path::PathBuf {
     script(
         dir,
         "pm-logging.sh",
@@ -557,7 +568,7 @@ while IFS= read -r line; do
     *'"initialize"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocol_version":1,"name":"npm"}}}}\n' "$id" ;;
     *'"project_info"'*)
-      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"project":{{"root":"{ws}","inputs":["{input}"]}}}}}}\n' "$id" ;;
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"project":{{"root":"{ws}","inputs":{inputs}}}}}}}\n' "$id" ;;
     *'"list_deps"'*)
       printf '{{"jsonrpc":"2.0","id":%s,"result":{{"deps":[]}}}}\n' "$id" ;;
     *)
@@ -567,22 +578,19 @@ done
 "#,
             log = log.display(),
             ws = ws.display(),
-            input = input.display(),
+            inputs = serde_json::to_string(inputs).unwrap(),
         ),
     )
 }
 
-/// Deciding whether to sync reads the modification times recorded at the last
-/// sync, so an event where nothing changed starts no package manager. Once an
-/// input changes, the next event syncs, and asks it again.
 #[tokio::test]
-async fn an_event_where_nothing_changed_spawns_no_package_manager() {
+async fn a_hook_can_skip_the_pm_only_when_it_reports_project_inputs() {
     let tmp = tempfile::tempdir().unwrap();
     let ws_root = tmp.path().join("ws");
     std::fs::create_dir_all(&ws_root).unwrap();
     let log = tmp.path().join("spawns.log");
     let input = ws_root.join("package-lock.json");
-    let pm = logging_pm(tmp.path(), &log, &ws_root, &input);
+    let pm = logging_pm(tmp.path(), &log, &ws_root, &[]);
 
     let config_dir = tmp.path().join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
@@ -622,6 +630,11 @@ async fn an_event_where_nothing_changed_spawns_no_package_manager() {
     let sym = symposium::config::Symposium::from_dir(&config_dir);
 
     assert!(spawned(&sym).await, "the first event syncs, asking the PM");
+    // Cargo watches for a missing Cargo.toml, which says nothing about npm.
+    assert!(spawned(&sym).await, "npm reported no inputs");
+
+    logging_pm(tmp.path(), &log, &ws_root, &[&input]);
+    assert!(spawned(&sym).await, "npm now reports its lockfile");
     assert!(!spawned(&sym).await, "nothing changed, so nothing is asked");
     std::fs::write(&input, "{}").unwrap();
     assert!(spawned(&sym).await, "an input appeared, so the event syncs");

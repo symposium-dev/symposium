@@ -333,7 +333,7 @@ async fn later_invocations_of_a_turn_reach_no_plugin_hook() {
             json!({
                 "invocationNum": invocation_num,
                 "conversationId": "c",
-                "workspacePaths": [],
+                "workspacePaths": [ctx.tempdir],
             })
         };
 
@@ -377,6 +377,7 @@ async fn codex_stop_reaches_plugin_stop_hooks() {
                 HookEvent::Stop,
                 &json!({
                     "hook_event_name": "Stop",
+                    "cwd": ctx.tempdir,
                     "session_id": "s",
                     "turn_id": "t",
                     "stop_hook_active": false,

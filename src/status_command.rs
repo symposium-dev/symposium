@@ -93,19 +93,26 @@ pub async fn workspace_status(
     sym: &Symposium,
     workspace: &Arc<Workspace>,
 ) -> Result<Vec<StatusEntry>> {
-    let ws = workspace.require_info().await?.clone();
+    let ws = workspace.require_info().await?;
 
     let mut entries = Vec::new();
 
     // Manifest plugins: workspace members and registry offerings. Both are
     // trust roots, so the only questions are the `use` gate for dormant
     // plugins and whether the predicates hold.
-    let registry = crate::plugins::load_registry_with_workspace(sym, Some(&ws)).await;
-    let dep_ids = workspace.dep_ids().await.to_vec();
+    let registry = crate::plugins::load_registry_with_workspace(sym, Some(ws)).await;
+    let dep_ids = workspace.dep_ids().await;
     let pms = workspace.pms();
     let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await;
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
+    let mut ctx = crate::predicate::PredicateContext::new(dep_ids)
+        .with_workspace(Some(ws))
+        .with_cwd(workspace.start())
+        .with_used(&used);
+    let mut shown = std::collections::HashSet::new();
     for parsed in &registry.plugins {
+        if let Ok(id) = pms.identity(&parsed.canonical).await {
+            shown.insert(id);
+        }
         let root = if parsed.workspace_member {
             "workspace member".to_string()
         } else if parsed.manifest.requires_use && ctx.is_used(&parsed.canonical) {
@@ -143,7 +150,12 @@ pub async fn workspace_status(
         .chain(&discovery.declined)
         .chain(&discovery.revoked)
     {
-        entries.push(entry_for(found));
+        let identity = pms.identity(&found.id).await.ok();
+        let active = identity
+            .as_ref()
+            .is_some_and(|id| discovery.loaded.contains(id));
+        shown.extend(identity);
+        entries.push(entry_for(found, active));
     }
 
     // Crates enabled by `use` that are *not* dependency-embedded offers — e.g.
@@ -151,23 +163,8 @@ pub async fn workspace_status(
     // Discovery only sees dependencies, so these are invisible above; surface
     // them from the config the same way sync loads them
     // ([`enabled_dependencies`](crate::discovery::enabled_dependencies)).
-    let mut shown = std::collections::HashSet::new();
-    for id in registry.plugins.iter().map(|p| &p.canonical).chain(
-        discovery
-            .active
-            .iter()
-            .chain(&discovery.auto_enabled)
-            .chain(&discovery.candidates)
-            .chain(&discovery.declined)
-            .chain(&discovery.revoked)
-            .map(|d| &d.id),
-    ) {
-        if let Ok(id) = pms.identity(id).await {
-            shown.insert(id);
-        }
-    }
     let mut dependency_ids = std::collections::HashSet::new();
-    for id in &dep_ids {
+    for id in dep_ids {
         if let Ok(id) = pms.identity(id).await {
             dependency_ids.insert(id);
         }
@@ -176,7 +173,7 @@ pub async fn workspace_status(
         sym,
         pms,
         &registry.plugins,
-        &dep_ids,
+        dep_ids,
         &ws.root,
         UpdateLevel::None,
     )
@@ -296,10 +293,15 @@ pub async fn workspace_status(
 
 /// Render one discovered dependency plugin as a status line, with the verdict
 /// discovery looked up (none for a revoked offer, declined or not).
-fn entry_for(found: &DiscoveredPlugin) -> StatusEntry {
+fn entry_for(found: &DiscoveredPlugin, active: bool) -> StatusEntry {
+    let activation = if active {
+        StatusState::Active
+    } else {
+        StatusState::Dormant
+    };
     let (state, root) = match &found.enablement {
-        Enablement::Used => (StatusState::Active, "`[plugins] use`".to_string()),
-        Enablement::AutoEnabled => (StatusState::Active, "`[plugins] auto-enable`".to_string()),
+        Enablement::Used => (activation, "`[plugins] use`".to_string()),
+        Enablement::AutoEnabled => (activation, "`[plugins] auto-enable`".to_string()),
         Enablement::Chained(by) => (StatusState::Active, format!("chained by `{by}`")),
         Enablement::Declined => (
             StatusState::Declined,

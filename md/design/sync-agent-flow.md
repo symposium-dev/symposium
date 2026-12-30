@@ -78,6 +78,27 @@ Each skill directory symposium installs receives a `.gitignore` containing just 
 
 When `auto-sync = true` is set in the user config, the hook handler runs `sync` automatically during agent sessions. This keeps skills in sync as dependencies change.
 
-On most hook events, auto-sync is gated on per-workspace state: each package manager names the files its answers depend on (`ProjectInfo::inputs`; for cargo, `Cargo.lock` and `battery-pack.toml`, plus the `Cargo.toml` of every directory from the starting directory up to the root, so a manifest appearing nearer the start re-roots the workspace instead of being hidden behind the cached root), a sync records their mtimes and the workspace found, keyed on the directory the package managers started from, and a later event syncs only once one of those files has changed, appeared, or disappeared. Checking that reads only mtimes, so an unchanged workspace starts no package manager and runs no `cargo metadata`; the recorded workspace is reused instead. A changed `Cargo.toml` also makes the cargo package manager run `cargo metadata` again rather than answer from its cache, since a dependency added by hand changes no lockfile. Nothing is recorded outside a project, so the next event asks again. A sync is recorded even when a package manager failed: its cleanup was skipped, skills and MCP entries alike, and it is asked again at the next `SessionStart` or input change. `SessionStart` is the exception: it runs once per session, ignores that gate, and passes `UpdateLevel::Check` down through skill resolution so `source.git` skill groups are re-fetched when their upstream moved. This is what makes upstream skill updates land even when the workspace's own dependencies haven't changed. `sync` takes the `UpdateLevel` as a parameter; the binary's global `--update` flag threads through the same path for manual `symposium sync`.
+For each starting directory, a sync records the workspace, its dependencies,
+a digest of the loaded settings and the modification times of the files each
+package manager reports in `ProjectInfo::inputs`. Most events reuse that
+snapshot without asking the package managers. A change to the settings or
+a file that changes, appears or disappears triggers a new sync. A config
+edit during sync takes effect on the next invocation.
+
+Cargo reports `Cargo.lock`, `battery-pack.toml` and each possible `Cargo.toml`
+from the starting directory through the workspace root. A nearer manifest
+can move the root. Editing a manifest can also change dependencies before
+the lockfile changes, so Cargo rechecks its metadata. Outside a Cargo
+project, Cargo watches for a first manifest in the starting directory or
+any ancestor. Each PM that found a project must report an input of its own
+for the hook to reuse the snapshot.
+
+Outside a project the next event asks again. If one PM fails while another
+finds a project, sync skips cleanup for the failed PM and records the result.
+The failed PM is retried on the next input change or `SessionStart`.
+
+`SessionStart` always syncs with `UpdateLevel::Check` so updates to
+`source.git` skill groups arrive even when dependencies are unchanged.
+Manual `symposium sync` uses the global `--update` flag.
 
 Crates reached through `[[plugins]]` chained references or `[plugins]` enablement are resolved with `UpdateLevel::Check` whatever `--update` says, so `sync` downloads one that cargo has not cached yet. The other paths that build the active plugin set (`--help`, subcommand dispatch, hook dispatch) only read the cargo cache.

@@ -15,7 +15,7 @@ use crate::installation::{
     AcquiredInstallation, AcquiredRunnable, acquire_installation, refresh_installation_if_present,
     resolve_runnable,
 };
-use crate::plugins::{HookFormat, Installation};
+use crate::plugins::{DispatchTarget, HookFormat, Installation, plugins_for_dispatch};
 use crate::pm::{PackageId, Workspace};
 use crate::workspace_state::PendingReloads;
 use crate::{
@@ -545,13 +545,10 @@ fn write_hook_trace(agent: HookAgent, event: HookEvent, input: &str, response: &
 
 /// Run sync if we're in a workspace and auto-sync is enabled. Non-fatal.
 ///
-/// On most events this uses the state recorded at the last sync from this
-/// session's directory to skip sync when none of the files the package
-/// managers named as their inputs (a lockfile, say) has changed since. Deciding
-/// that reads only those files' modification times, and the workspace and
-/// dependencies recorded with them are reused, so no package manager is asked
-/// where the workspace is or what it depends on. If sync runs, `deps` gets populated, and later hook stages reuse
-/// the result.
+/// Reuse the workspace and dependencies from the last sync in this directory
+/// while the PM inputs and Symposium configuration are unchanged. Checking
+/// those inputs requires no PM calls. Later hook stages reuse either the
+/// snapshot or the result of a new sync.
 ///
 /// A sync is recorded even when a package manager failed. Its cleanup was
 /// skipped, so nothing it installed was removed, and it is asked again at the
@@ -574,12 +571,12 @@ async fn run_auto_sync(
         tracing::debug!("auto-sync disabled, skipping");
         return (false, None);
     }
-    let Some(start) = deps.start().map(Path::to_path_buf) else {
+    let Some(start) = deps.start() else {
         return (false, None);
     };
 
-    let mut state = crate::workspace_state::WorkspaceState::load(sym, &start);
-    if !session_start && let Some((workspace, dep_ids)) = state.fresh() {
+    let mut state = crate::workspace_state::WorkspaceState::load(sym, start);
+    if !session_start && let Some((workspace, dep_ids)) = state.fresh(sym) {
         tracing::debug!("auto-sync skipped: no package manager input changed since last sync");
         deps.reuse(workspace, dep_ids);
         return (false, None);
@@ -588,10 +585,10 @@ async fn run_auto_sync(
         .last_sync
         .as_ref()
         .is_some_and(|last| !last.inputs.is_empty());
-    if deps.info().await.is_none() {
+    let Some(workspace) = deps.info().await else {
         tracing::debug!("auto-sync skipped: not in a workspace");
         return (false, None);
-    }
+    };
 
     let update = if session_start {
         symposium_install::UpdateLevel::Check
@@ -608,10 +605,8 @@ async fn run_auto_sync(
         }
     };
 
-    if let Some(workspace) = deps.info().await {
-        state.record_sync(workspace, deps.dep_ids().await);
-        state.save(sym, &start);
-    }
+    state.record_sync(sym, workspace, deps.dep_ids().await);
+    state.save(sym, start);
     (!session_start && inputs_changed, Some(synced))
 }
 
@@ -725,20 +720,6 @@ fn not_loaded_notice(kind: &str, names: &BTreeSet<String>, load_now: &str) -> Op
     })
 }
 
-/// Whether the hook pipeline must resolve the workspace crate graph before
-/// building the active plugin set. True when some plugin's hook gating names a
-/// concrete crate, or when there is any crate-plugin expansion to perform — a
-/// chained `[[plugins]]` edge, or an enablement entry that could pull a crate
-/// plugin in — since expansion evaluates edge and plugin predicates against the
-/// crate graph too. Registry plugins reached without any of these dispatch on a
-/// crate-free context (the fast path for `PreToolUse`).
-fn hook_dispatch_needs_deps(sym: &Symposium, registry_plugins: &[Plugin]) -> bool {
-    registry_plugins
-        .iter()
-        .any(|p| p.manifest.hooks_need_dep_resolution() || !p.manifest.chained.is_empty())
-        || sym.config.plugins.has_enablement_entries()
-}
-
 /// Refresh the source cache for every hook the workspace could fire this
 /// session. Run once on `SessionStart` (where the per-session cost is
 /// acceptable) so later events dispatch fresh binaries from cache — dispatch
@@ -750,35 +731,7 @@ fn hook_dispatch_needs_deps(sym: &Symposium, registry_plugins: &[Plugin]) -> boo
 /// lazily when the hook first fires) — `SessionStart` updates installed tools
 /// but never installs eagerly. Best-effort: failures are logged and skipped.
 async fn prewarm_hook_sources(sym: &Symposium, deps: &Arc<Workspace>) {
-    let workspace = deps.info().await.cloned();
-    let registry = crate::plugins::load_registry_with_workspace(sym, workspace.as_ref()).await;
-
-    // Resolving the workspace runs cargo, so only do it when some hook's
-    // gating references a concrete crate, or there is crate-plugin expansion to
-    // perform (mirrors dispatch).
-    let dep_ids = if hook_dispatch_needs_deps(sym, &registry.plugins) {
-        deps.dep_ids().await.to_vec()
-    } else {
-        Vec::new()
-    };
-    let pms = deps.pms();
-    let used = match &workspace {
-        Some(ws) => crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await,
-        None => Vec::new(),
-    };
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids)
-        .with_used(&used)
-        .with_cwd(deps.start());
-    let plugins = crate::plugins::active_plugins(
-        sym,
-        &registry,
-        pms,
-        workspace.as_ref().map(|ws| ws.root.as_path()),
-        &mut ctx,
-        symposium_install::UpdateLevel::None,
-    )
-    .await;
-
+    let (plugins, mut ctx) = plugins_for_dispatch(sym, deps, DispatchTarget::Hooks).await;
     for parsed in &plugins {
         if !parsed.applies(&mut ctx) {
             continue;
@@ -882,28 +835,8 @@ async fn handle_session_start(
 /// Suggest `symposium --help` when the active workspace exposes crate-aware plugin subcommands.
 /// Reuses the help renderer's `applicable_subcommands`, so the hint fires only when there is actually something to discover; `None` otherwise.
 async fn discovery_hint(sym: &Symposium, deps: &Arc<Workspace>) -> Option<String> {
-    let workspace = deps.info().await.cloned();
-    let registry = crate::plugins::load_registry_with_workspace(sym, workspace.as_ref()).await;
-    let dep_ids = deps.dep_ids().await.to_vec();
-
-    let pms = deps.pms();
-    let used = match &workspace {
-        Some(ws) => crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await,
-        None => Vec::new(),
-    };
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids)
-        .with_used(&used)
-        .with_cwd(deps.start());
-    let active = crate::plugins::active_plugins(
-        sym,
-        &registry,
-        pms,
-        workspace.as_ref().map(|ws| ws.root.as_path()),
-        &mut ctx,
-        symposium_install::UpdateLevel::None,
-    )
-    .await;
-    let any_subcommand = !applicable_subcommands(&active, &dep_ids, &used).is_empty();
+    let (active, mut ctx) = plugins_for_dispatch(sym, deps, DispatchTarget::Subcommands).await;
+    let any_subcommand = !applicable_subcommands(&active, &mut ctx).is_empty();
 
     any_subcommand.then(|| {
         format!(
@@ -1057,39 +990,8 @@ pub async fn dispatch_plugin_hooks(
     hooks_budget: Duration,
 ) -> Result<serde_json::Value, Vec<u8>> {
     let dispatch_deadline = Instant::now() + hooks_budget;
-    let workspace = deps.info().await.cloned();
-    let registry = crate::plugins::load_registry_with_workspace(sym, workspace.as_ref()).await;
-
-    // Resolving the workspace means running cargo, so only do it when some
-    // plugin's hook gating references a concrete crate (a `depends-on(*)`
-    // wildcard or env/shell/path predicate never needs the crate graph), or
-    // when there is crate-plugin expansion to perform — that too evaluates
-    // predicates against the crate graph.
-    let dep_ids = if hook_dispatch_needs_deps(sym, &registry.plugins) {
-        deps.dep_ids().await.to_vec()
-    } else {
-        Vec::new()
-    };
-    let pms = deps.pms();
-    let used = match &workspace {
-        Some(ws) => crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await,
-        None => Vec::new(),
-    };
     let dir = deps.start().filter(|dir| dir.is_dir());
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids)
-        .with_used(&used)
-        .with_cwd(dir);
-    // Dispatch over the active set — registry plugins plus crate-sourced ones —
-    // so a crate plugin's hooks fire exactly like a registry plugin's.
-    let plugins = crate::plugins::active_plugins(
-        sym,
-        &registry,
-        pms,
-        workspace.as_ref().map(|ws| ws.root.as_path()),
-        &mut ctx,
-        symposium_install::UpdateLevel::None,
-    )
-    .await;
+    let (plugins, mut ctx) = plugins_for_dispatch(sym, deps, DispatchTarget::Hooks).await;
     let hooks = dispatched_hooks_for_payload(&plugins, sym_input, host_agent, &mut ctx);
 
     let mut output = prior_output;

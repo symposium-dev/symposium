@@ -327,14 +327,19 @@ impl PackageManager for CargoPm {
     /// The cargo workspace containing the directory: its root, its members,
     /// and the files that change when its dependencies do.
     async fn project_info(&self) -> Result<ProjectInfo> {
-        let Some(ws) = self.workspace.try_load().map_err(anyhow::Error::msg)? else {
-            return Ok(ProjectInfo::default());
+        let workspace = self.workspace.try_load().map_err(anyhow::Error::msg)?;
+        let mut inputs =
+            root_candidate_manifests(self.workspace.cwd(), workspace.map(|ws| ws.root.as_path()));
+        let Some(ws) = workspace else {
+            return Ok(ProjectInfo {
+                inputs,
+                ..Default::default()
+            });
         };
-        let mut inputs = vec![
+        inputs.extend([
             ws.root.join("Cargo.lock"),
             ws.root.join("battery-pack.toml"),
-        ];
-        inputs.extend(root_candidate_manifests(self.workspace.cwd(), &ws.root));
+        ]);
         Ok(ProjectInfo {
             root: Some(ws.root.clone()),
             local_packages: ws
@@ -347,34 +352,22 @@ impl PackageManager for CargoPm {
     }
 }
 
-/// The manifests that decide where this workspace is rooted: one per directory
-/// from the starting directory up to the root.
-///
-/// A manifest appearing nearer the starting directory than the root puts a new
-/// workspace there, and one gaining a `[workspace]` table makes its own
-/// directory the root. Neither shows up in a lockfile, so each path is reported
-/// whether or not it exists: an input recorded absent and later found present
-/// is a change, which is what makes a caller that cached the old root ask
-/// again.
-fn root_candidate_manifests(cwd: &Path, root: &Path) -> Vec<PathBuf> {
-    let canonical = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let root = canonical(root);
-    let mut dir = canonical(cwd);
-    let mut manifests = Vec::new();
-    loop {
-        manifests.push(dir.join("Cargo.toml"));
-        if dir == root {
-            break;
-        }
-        // Stop rather than walk past the root, so a starting directory the root
-        // does not contain (an unresolvable symlink, say) yields one candidate
-        // instead of every manifest up to the filesystem root.
-        match dir.parent() {
-            Some(parent) if parent.starts_with(&root) => dir = parent.to_path_buf(),
-            _ => break,
-        }
+/// Cargo looks for manifests from the starting directory up to the workspace
+/// root. When it found none, another PM may still have found a workspace.
+/// Watch all candidate paths so adding a manifest invalidates that snapshot.
+fn root_candidate_manifests(cwd: &Path, root: Option<&Path>) -> Vec<PathBuf> {
+    if cwd.as_os_str().is_empty() {
+        return Vec::new(); // Detached resolver.
     }
-    manifests
+    let canonical = |dir: &Path| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let start = canonical(cwd);
+    let root = root.map(canonical);
+    start
+        .ancestors()
+        // Always include the start, even if a symlink puts it outside the root.
+        .take_while(|dir| *dir == start || root.as_ref().is_none_or(|root| dir.starts_with(root)))
+        .map(|dir| dir.join("Cargo.toml"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -397,7 +390,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         let root = canonical(tmp.path());
         assert_eq!(
-            root_candidate_manifests(&nested, tmp.path()),
+            root_candidate_manifests(&nested, Some(tmp.path())),
             vec![
                 root.join("a").join("b").join("Cargo.toml"),
                 root.join("a").join("Cargo.toml"),
@@ -410,7 +403,7 @@ mod tests {
     fn the_root_itself_is_one_candidate() {
         let tmp = tempfile::tempdir().unwrap();
         assert_eq!(
-            root_candidate_manifests(tmp.path(), tmp.path()),
+            root_candidate_manifests(tmp.path(), Some(tmp.path())),
             vec![canonical(tmp.path()).join("Cargo.toml")]
         );
     }
@@ -425,7 +418,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         assert_eq!(
-            root_candidate_manifests(&outside, &root),
+            root_candidate_manifests(&outside, Some(&root)),
             vec![canonical(&outside).join("Cargo.toml")]
         );
     }

@@ -2,48 +2,36 @@
 //!
 //! The top-level CLI declares `allow_external_subcommands = true`, any
 //! unknown subcommand is routed here. This module looks up the name across configured plugins
-//! (filtered by workspace crates at the plugin and subcommand levels), resolves its `Installation` to a `Runnable`, and
+//! (filtered by plugin and subcommand predicates), resolves its `Installation` to a `Runnable`, and
 //! spawns it with inherited stdio, propagating the child's exit code.
 //!
 
-use crate::predicate::PredicateEval;
+use crate::predicate::{PredicateContext, PredicateEval};
 use std::{ffi::OsString, path::Path, process::ExitStatus};
 
 use crate::{
     config::Symposium,
     installation::{acquire_installation, resolve_runnable},
-    plugins::{self, Plugin, PluginManifest, Subcommand},
-    pm::PackageId,
+    plugins::{DispatchTarget, Plugin, PluginManifest, Subcommand, plugins_for_dispatch},
 };
 use anyhow::{Context, Result, bail};
 use symposium_install::{Runnable, UpdateLevel};
 use tokio::process::Command;
 
-/// Collect every plugin subcommand whose plugin-level and subcommand-level predicates
-/// apply to `deps`. `used` holds the canonical ids of the plugins the
-/// applicable `[plugins] use` entries enable
-/// ([`used_plugins`](crate::discovery::used_plugins)), which is what wakes a
-/// dormant plugin. Shared between
-/// dispatch (name lookup) and help rendering (audience grouping).
-///
-/// `plugins` is the resolved active set from
-/// [`plugins::active_plugins`](crate::plugins::active_plugins) — registry plugins
-/// plus crate-sourced ones — so a crate plugin's subcommands are dispatchable
-/// exactly like a registry plugin's.
+/// Apply the plugin and subcommand predicates in the context used for
+/// resolution. Dispatch, help, and the session-start hint all use this list.
 pub fn applicable_subcommands<'a>(
     plugins: &'a [Plugin],
-    deps: &[PackageId],
-    used: &[PackageId],
+    ctx: &mut PredicateContext<'_>,
 ) -> Vec<(&'a PluginManifest, &'a str, &'a Subcommand)> {
-    let mut ctx = crate::predicate::PredicateContext::new(deps).with_used(used);
     let mut results = Vec::new();
     for parsed in plugins {
         let plugin = &parsed.manifest;
-        if !parsed.applies(&mut ctx) {
+        if !parsed.applies(ctx) {
             continue;
         }
         for (name, subcommand) in &plugin.subcommands {
-            if subcommand.predicates.evaluate(&mut ctx) {
+            if subcommand.predicates.evaluate(ctx) {
                 results.push((plugin, name.as_str(), subcommand));
             }
         }
@@ -52,7 +40,7 @@ pub fn applicable_subcommands<'a>(
 }
 
 /// Look up a subcommand by name across the active plugin set, filtered by
-/// workspace crates at the plugin and subcommand levels.
+/// the workspace at the plugin and subcommand levels.
 ///
 /// - `Ok(None)` - no plugin claims the name, or every claim was filtered out.
 /// - `Ok(Some(..))` - exactly one plugin claims the name and applies.
@@ -60,10 +48,9 @@ pub fn applicable_subcommands<'a>(
 pub fn find_subcommand<'a>(
     plugins: &'a [Plugin],
     name: &str,
-    deps: &[PackageId],
-    used: &[PackageId],
+    ctx: &mut PredicateContext<'_>,
 ) -> Result<Option<(&'a PluginManifest, &'a Subcommand)>> {
-    let matches: Vec<_> = applicable_subcommands(plugins, deps, used)
+    let matches: Vec<_> = applicable_subcommands(plugins, ctx)
         .into_iter()
         .filter(|(_, n, _)| *n == name)
         .map(|(plugin, _, subcmd)| (plugin, subcmd))
@@ -105,29 +92,8 @@ pub async fn dispatch_external(
     let forwarded = argv.collect::<Vec<_>>();
 
     let ws = sym.workspace(cwd);
-    let workspace = ws.info().await.cloned();
-    let registry = plugins::load_registry_with_workspace(sym, workspace.as_ref()).await;
-
-    let dep_ids = ws.dep_ids().await.to_vec();
-    let pms = ws.pms();
-    let used = match &workspace {
-        Some(ws) => crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await,
-        None => Vec::new(),
-    };
-
-    // Resolve the active plugin set so crate-sourced subcommands are dispatchable.
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
-    let active = crate::plugins::active_plugins(
-        sym,
-        &registry,
-        pms,
-        workspace.as_ref().map(|ws| ws.root.as_path()),
-        &mut ctx,
-        UpdateLevel::None,
-    )
-    .await;
-
-    let (plugin, subcommand) = find_subcommand(&active, name, &dep_ids, &used)?
+    let (active, mut ctx) = plugins_for_dispatch(sym, &ws, DispatchTarget::Subcommands).await;
+    let (plugin, subcommand) = find_subcommand(&active, name, &mut ctx)?
         .with_context(|| format!("no plugin defines subcommand `{name}`"))?;
 
     let installation = plugin
@@ -187,7 +153,7 @@ fn exit_byte_from(status: ExitStatus) -> u8 {
 mod tests {
     use super::*;
     use crate::plugins::PluginRegistry;
-    use crate::pm::ANY_VERSION;
+    use crate::pm::{ANY_VERSION, PackageId};
     use crate::{plugins::Audience, predicate::PredicateSet};
     use std::collections::BTreeMap;
 
@@ -252,7 +218,7 @@ mod tests {
 
         let ws = [ws_crate("skill-tree", "1.0.0")];
 
-        let (plugin, sub) = find_subcommand(&reg.plugins, "greet", &ws, &[])
+        let (plugin, sub) = find_subcommand(&reg.plugins, "greet", &mut PredicateContext::new(&ws))
             .unwrap()
             .unwrap();
         assert_eq!(plugin.name, "example-plugin");
@@ -267,7 +233,7 @@ mod tests {
         let ws = [ws_crate("skill-tree", "1.0.0")];
 
         assert!(
-            find_subcommand(&reg.plugins, "nope", &ws, &[])
+            find_subcommand(&reg.plugins, "nope", &mut PredicateContext::new(&ws))
                 .unwrap()
                 .is_none()
         );
@@ -281,7 +247,7 @@ mod tests {
         let ws = [ws_crate("skill-tree", "1.0.0")];
 
         assert!(
-            find_subcommand(&reg.plugins, "greet", &ws, &[])
+            find_subcommand(&reg.plugins, "greet", &mut PredicateContext::new(&ws))
                 .unwrap()
                 .is_none()
         );
@@ -301,7 +267,7 @@ mod tests {
         ]);
         let ws = [ws_crate("skill-tree", "1.0.0")];
 
-        let err = find_subcommand(&reg.plugins, "greet", &ws, &[])
+        let err = find_subcommand(&reg.plugins, "greet", &mut PredicateContext::new(&ws))
             .unwrap_err()
             .to_string();
 
