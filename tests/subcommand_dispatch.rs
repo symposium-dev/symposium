@@ -62,7 +62,7 @@ async fn help_shows_plugin_subcommand() {
                 greet        Print rustc version
 
                 Options:
-                      --update <UPDATE>  Control plugin source update behavior (none, check, fetch) [default: none] [possible values: none, check, fetch]
+                      --update <UPDATE>  Control plugin updates (defaults to check when enabling a plugin, none otherwise) [possible values: none, check, fetch]
                   -q, --quiet            Suppress status output
                   -v, --verbose          Print detailed information about decisions made
                       --json             Output structured JSON report

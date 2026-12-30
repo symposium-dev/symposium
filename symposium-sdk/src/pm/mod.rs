@@ -29,6 +29,14 @@ pub mod server;
 /// The `pm` component of cargo package ids.
 pub const CARGO_PM: &str = "cargo";
 
+/// Names accepted in `[[package-manager]]` entries and `source.package`.
+pub fn is_valid_pm_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
 /// Version placeholder for "no requirement": the package manager resolves it
 /// (for cargo: a workspace pin, or the newest published version).
 pub const ANY_VERSION: &str = "*";
@@ -245,7 +253,8 @@ pub trait PackageManager: Send + Sync {
         Ok(PluginListing::complete(Vec::new()))
     }
 
-    /// The plugin(s) a specific id maps to: zero, one, or many. Under
+    /// The plugins a specific id maps to. If a chained reference supplies
+    /// a version requirement, only load a package satisfying it. Under
     /// [`UpdateLevel::None`] only what is already on disk is served.
     async fn load_plugin(
         &self,

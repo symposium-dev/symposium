@@ -167,8 +167,16 @@ pub async fn discover(
     // are embedded in dependencies and run only with consent. Classify
     // each against the `[plugins]` config.
     for inst in pms.instances().filter(|i| !i.trusted) {
-        for plugin in inst.active_plugins(dep_ids).await {
+        // Consent is by package name. Show the version a chain activated,
+        // or the PM's first offer, so one decision cannot prompt twice.
+        let mut offers = inst.active_plugins(dep_ids).await;
+        offers.sort_by_key(|plugin| !chained.contains_key(&plugin.canonical));
+        let mut seen = HashSet::new();
+        for plugin in offers {
             let name = plugin.canonical.name.clone();
+            if !seen.insert(name.clone()) {
+                continue;
+            }
             let description = Some(match plugin.format() {
                 Some(_) => format!(
                     "the Agent Plugins package `{}` ({})",
@@ -221,7 +229,7 @@ async fn chained_dependencies(
         .with_used(&woken)
         .with_cwd(ws.start())
         .with_disk_cache(&cache);
-    let active = crate::plugins::active_plugins(
+    crate::plugins::resolve_active_plugins(
         sym,
         registry,
         pms,
@@ -229,26 +237,8 @@ async fn chained_dependencies(
         &mut ctx,
         UpdateLevel::None,
     )
-    .await;
-    let mut loaded = HashSet::new();
-    for plugin in &active {
-        if let Ok(identity) = pms.identity(&plugin.canonical).await {
-            loaded.insert(identity);
-        }
-    }
-    let mut chained = HashMap::new();
-    for plugin in &active {
-        for id in crate::plugins::chained_references(plugin, &mut ctx) {
-            if let Ok(identity) = pms.identity(&id).await
-                && loaded.contains(&identity)
-            {
-                chained
-                    .entry(identity)
-                    .or_insert_with(|| plugin.manifest.name.clone());
-            }
-        }
-    }
-    chained
+    .await
+    .chained
 }
 
 /// The packages whose plugins the user has enabled, to load at sync time.
@@ -283,8 +273,8 @@ pub async fn enabled_dependencies(
             continue;
         };
         let is_used = used.iter().any(|(_, used)| *used == identity);
-        known.insert(identity);
-        if !plugins.is_disabled(pms, id).await
+        if known.insert(identity)
+            && !plugins.is_disabled(pms, id).await
             && (plugins.is_auto_enabled(pms, id).await || is_used)
         {
             enabled.push(PackageId::any_version(&id.pm, &id.name));
@@ -559,7 +549,7 @@ async fn decide(
     let plugins = &sym.config.plugins;
     // `disable` is tested first because it is the last word: every other
     // entry says a plugin *may* run, and this is the only one that says it
-    // may not. Activation agrees (see `record_active`), so classifying a
+    // may not. Activation agrees (see `resolve_active_plugins`), so classifying a
     // disabled plugin as `Used` here would report it active while it stays
     // off.
     let Ok(identity) = pms.identity(id).await else {
@@ -573,7 +563,7 @@ async fn decide(
         Enablement::Used
     } else if plugins.is_auto_enabled(pms, id).await {
         Enablement::AutoEnabled
-    } else if let Some(by) = chained.get(&identity) {
+    } else if let Some(by) = chained.get(id) {
         Enablement::Chained(by.clone())
     } else {
         Enablement::Candidate
@@ -943,6 +933,48 @@ mod tests {
         }
     }
 
+    /// Consent covers a name across versions. Once a chain activates one of
+    /// them, status should show that version and the prompt should stay quiet.
+    #[tokio::test]
+    async fn multiple_versions_have_one_consent_decision() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sym = sym_with(tmp.path(), "[[registry]]\nname = \"reg\"\npath = \"reg\"\n");
+        let crates = [1, 2]
+            .into_iter()
+            .map(|major| {
+                let dir = tmp.path().join(format!("widget-{major}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("Symposium.toml"), "").unwrap();
+                WorkspaceCrate::new(
+                    "widget".into(),
+                    semver::Version::new(major, 0, 0),
+                    Some(dir),
+                )
+            })
+            .collect();
+        let ws = Workspace::fixture(tmp.path(), crates);
+        let found = discover(&sym, &ws, &PluginRegistry::default()).await;
+        assert_eq!(found.candidates.len(), 1);
+
+        let dir = tmp.path().join("config/reg/recs");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Symposium.toml"),
+            indoc! {r#"
+            name = "recs"
+            depends-on = ["widget"]
+            [[plugins]]
+            source.cargo = "widget>=2"
+        "#},
+        )
+        .unwrap();
+        let registry = crate::plugins::load_registry(&sym).await;
+        let found = discover(&sym, &ws, &registry).await;
+        assert!(found.candidates.is_empty());
+        assert_eq!(found.active.len(), 1);
+        assert_eq!(found.active[0].id.version, "2.0.0");
+    }
+
     #[tokio::test]
     async fn a_chain_gated_on_a_custom_predicate_is_followed_as_sync_follows_it() {
         let gated_on = |predicate: &str| {
@@ -980,6 +1012,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_dependency_chained_through_another_crate_is_active_through_it() {
+        // Only the indirect reference accepts the workspace version. The
+        // rejected direct reference must not take credit for loading it.
         let found = discover_with_registry_entry(
             "",
             indoc! {r#"
@@ -988,6 +1022,9 @@ mod tests {
 
                 [[plugins]]
                 source.cargo = "serde"
+
+                [[plugins]]
+                source.cargo = "widget-lib>=2"
             "#},
             Some(indoc! {r#"
                 [[plugins]]
@@ -1003,6 +1040,29 @@ mod tests {
             ]
         );
         assert!(found.candidates.is_empty());
+    }
+
+    /// Disabling an intermediate package must also stop the resolver from
+    /// following its references. The child needs its own consent again.
+    #[tokio::test]
+    async fn a_disabled_package_cannot_enable_another_dependency() {
+        let found = discover_with_registry_entry(
+            r#"[plugins]
+                disable = ["serde"]"#,
+            indoc! {r#"
+                name = "widget-recs"
+                depends-on = ["widget-lib"]
+                [[plugins]]
+                source.cargo = "serde"
+            "#},
+            Some(indoc! {r#"
+                [[plugins]]
+                source.cargo = "widget-lib"
+            "#}),
+        )
+        .await;
+        assert!(found.active.is_empty());
+        assert_eq!(found.candidates[0].name(), "widget-lib");
     }
 
     /// A `use` entry recorded for another workspace does not enable anything
@@ -1045,7 +1105,7 @@ mod tests {
     /// Hook dispatch, `--help` and subcommand dispatch build the active set at
     /// `UpdateLevel::None`, so a `use` entry for a crate that is neither a
     /// dependency nor cached is skipped without a crates.io search or a cargo
-    /// process; `sync` resolves it at `Check`.
+    /// process. `sync --update check` can resolve it online.
     #[tokio::test]
     async fn resolving_use_entries_without_update_stays_offline() {
         let tmp = tempfile::tempdir().unwrap();

@@ -7,13 +7,14 @@ use std::{path::Path, sync::Arc, time::Duration};
 use anyhow::Result;
 use serde_json::Value;
 use symposium::UpdateLevel;
-use symposium::config::Symposium;
+use symposium::config::{PackageManagerConfig, Symposium};
 use symposium::pm::{
     PackageId, PluginKind, PmInstance, PmRegistry, RemotePm, RemotePmCommand, Workspace,
 };
+use symposium_sdk::pm::protocol::LoadPluginParams;
 use symposium_testlib::{TestMode, with_fixture};
 
-fn workspace(root: &Path, content: &Path, mode: &str, name: &str) -> Result<Arc<Workspace>> {
+fn pm_command(root: &Path, content: &Path, mode: &str, name: &str) -> Result<RemotePmCommand> {
     let script = root.join(format!("{name}-{mode}.sh"));
     std::fs::write(
         &script,
@@ -37,10 +38,11 @@ while IFS= read -r line; do
     *'"load_plugin"'*|*'"active_plugins"'*)
       case "$line" in
         *'"load_plugin"'*)
-          case "$mode" in
-            exit) exit 1 ;;
-            timeout) while IFS= read -r ignored; do :; done; exit 0 ;;
-            error)
+          printf '%s\n' "$line" > "$root/load-plugin.json"
+          case "$mode:$line" in
+            exit:*) exit 1 ;;
+            timeout:*) while IFS= read -r ignored; do :; done; exit 0 ;;
+            error:*|uncached:*'"update":"none"'*)
               printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32001,"message":"package not found"}}\n' "$id"
               continue ;;
           esac ;;
@@ -52,16 +54,17 @@ while IFS= read -r line; do
 done
 "#,
     )?;
-    let remote = RemotePm::new(
-        name,
-        RemotePmCommand::new("/bin/sh")
-            .arg(script.display().to_string())
-            .arg(root.display().to_string())
-            .arg(content.display().to_string())
-            .arg(mode)
-            .arg(name)
-            .timeout(Duration::from_secs(1)),
-    );
+    Ok(RemotePmCommand::new("/bin/sh")
+        .arg(script.display().to_string())
+        .arg(root.display().to_string())
+        .arg(content.display().to_string())
+        .arg(mode)
+        .arg(name)
+        .timeout(Duration::from_secs(1)))
+}
+
+fn workspace(root: &Path, content: &Path, mode: &str, name: &str) -> Result<Arc<Workspace>> {
+    let remote = RemotePm::new(name, pm_command(root, content, mode, name)?);
     Ok(Arc::new(Workspace::new(
         Some(root.to_path_buf()),
         PmRegistry::new(vec![PmInstance::new(
@@ -83,10 +86,127 @@ fn content(root: &Path) -> Result<std::path::PathBuf> {
     Ok(content)
 }
 
+fn last_load(root: &Path) -> Result<LoadPluginParams> {
+    let mut request: Value =
+        serde_json::from_slice(&std::fs::read(root.join("load-plugin.json"))?)?;
+    Ok(serde_json::from_value(request["params"].take())?)
+}
+
 fn mcp_config(root: &Path) -> Result<Value> {
     Ok(serde_json::from_str(&std::fs::read_to_string(
         root.join(".mcp.json"),
     )?)?)
+}
+
+/// Loading an enabled plugin must respect the sync caller's update policy.
+/// In particular, a mid-session sync must not ask a PM to download a package.
+#[tokio::test]
+async fn sync_forwards_the_update_level_to_the_package_manager() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.sym.config.plugins.auto_enable = vec!["*".into()];
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let ws = workspace(root, &content(root)?, "ok", "demo")?;
+            for update in [UpdateLevel::None, UpdateLevel::Fetch] {
+                symposium::sync::sync(&ctx.sym, &ws, update).await?;
+                assert_eq!(last_load(root)?.update, update);
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A chained reference vouches for the package without an enablement entry.
+/// The named PM gets its own version syntax unchanged, even during offline sync.
+#[tokio::test]
+async fn chained_package_reaches_the_named_pm_with_its_requirement() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let ws = workspace(root, &content(root)?, "ok", "demo")?;
+            std::fs::write(
+                ctx.sym
+                    .config_dir()
+                    .join("plugins/gateless-plugin/Symposium.toml"),
+                r#"
+                    name = "recs"
+                    depends-on = ["widget_lib"]
+                    [[plugins]]
+                    source.package = { pm = "demo", name = "widget_lib", version = "~=1.0" }
+                "#,
+            )?;
+
+            symposium::sync::sync(&ctx.sym, &ws, UpdateLevel::None).await?;
+            let load = last_load(root)?;
+            assert_eq!(load.id, PackageId::new("demo", "widget_lib", "~=1.0"));
+            assert_eq!(load.update, UpdateLevel::None);
+            let skill = root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md");
+            assert!(skill.is_file());
+            assert!(mcp_config(root)?["mcpServers"]["widget-server"].is_object());
+
+            // A chain grants consent only while the user hasn't declined the
+            // package. Both skills and servers must go away on the next sync.
+            ctx.sym.config.plugins.disable = vec!["widget_lib".into()];
+            symposium::sync::sync(&ctx.sym, &ws, UpdateLevel::None).await?;
+            assert!(!skill.exists());
+            assert!(
+                mcp_config(root)?["mcpServers"]
+                    .get("widget-server")
+                    .is_none()
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Enabling a plugin that delegates to an uncached package should install
+/// the companion immediately unless the user explicitly requested local sources.
+#[tokio::test]
+async fn use_can_download_a_chained_package() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let root = ctx.workspace_root.clone().unwrap();
+            let command = pm_command(&root, &content(&root)?, "uncached", "demo")?;
+            ctx.sym.config.package_managers.push(PackageManagerConfig {
+                name: "demo".into(),
+                command: command.program.display().to_string(),
+                args: command.args,
+            });
+            std::fs::write(
+                ctx.sym
+                    .config_dir()
+                    .join("plugins/gateless-plugin/Symposium.toml"),
+                r#"
+                    name = "recs"
+                    [[plugins]]
+                    source.package = { pm = "demo", name = "widget_lib" }
+                "#,
+            )?;
+            let skill = root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md");
+            ctx.symposium(&["use", "recs", "--update", "none"]).await?;
+            assert_eq!(last_load(&root)?.update, UpdateLevel::None);
+            assert!(!skill.exists());
+
+            ctx.symposium(&["use", "recs"]).await?;
+            assert_eq!(last_load(&root)?.update, UpdateLevel::Check);
+            assert!(skill.is_file());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
 }
 
 async fn check_load_error_cleanup(mode: &str, preserve: bool) {

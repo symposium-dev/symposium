@@ -50,8 +50,12 @@ It applies in every worktree of that directory's repository too, without
 running `use` again, for as long as the directory exists, and the next `use` of
 the plugin in that workspace rewrites it in the repository form.
 
-Then it runs a sync, so the plugin's skills install right away rather than
-waiting for the next one. A `--global` entry installs the plugin once for you
+Then it runs a sync to install the plugin's skills. Enabling a plugin defaults
+to `--update check` so the package manager can download the plugin and its
+[chained packages](./plugin-definition.md#chained-plugins). Pass `--update none`
+to limit package loading to local sources.
+
+A `--global` entry installs the plugin once for you
 on the agents that support it, and per project on the others; see
 [`symposium sync`](./symposium-sync.md#plugins-enabled-for-every-workspace).
 

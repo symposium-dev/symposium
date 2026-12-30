@@ -35,9 +35,9 @@ use crate::use_command;
     disable_help_subcommand = true
 )]
 pub struct Cli {
-    /// Control plugin source update behavior (none, check, fetch)
-    #[arg(long, global = true, default_value = "none")]
-    pub update: symposium_install::UpdateLevel,
+    /// Control plugin updates (defaults to check when enabling a plugin, none otherwise)
+    #[arg(long, global = true)]
+    pub update: Option<symposium_install::UpdateLevel>,
 
     /// Suppress status output
     #[arg(short = 'q', long, global = true)]
@@ -271,8 +271,15 @@ pub async fn run(
     cmd: Commands,
     cwd: &Path,
     out: &Output,
-    update: symposium_install::UpdateLevel,
+    update: Option<symposium_install::UpdateLevel>,
 ) -> Result<()> {
+    // Enabling a plugin should also install its uncached companions. An
+    // explicit --update none still limits the whole chain to local packages.
+    let update = update.unwrap_or(match cmd {
+        Commands::Use { remove: false, .. } => symposium_install::UpdateLevel::Check,
+        _ => symposium_install::UpdateLevel::None,
+    });
+
     // Periodic update check (skipped for self-update, which always checks,
     // and for `plugin digest`, whose stdout is its result). In the binary,
     // re-exec happens if auto-update = "on" succeeds. Here in the library we

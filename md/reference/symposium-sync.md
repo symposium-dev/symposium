@@ -10,6 +10,10 @@ symposium sync
 
 With the global `-v` flag, sync additionally shows each plugin, skill group, and skill that was evaluated and why each was included or skipped. With `--json`, stdout receives a JSON array of structured event objects (see [global options](./symposium.md#global-options)).
 
+By default, sync loads [chained plugins](./plugin-definition.md#chained-plugins)
+and enabled packages from local sources. Use `symposium sync --update check`
+to let the package manager download a missing package.
+
 ## Behavior
 
 Must be run from within a workspace: a project some package manager finds from the current directory, such as a Cargo workspace. While the [configuration file](./configuration.md) cannot be read, sync stops with an error and changes nothing. Performs the following steps:

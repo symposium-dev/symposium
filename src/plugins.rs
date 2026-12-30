@@ -1,4 +1,5 @@
 use crate::predicate::PredicateEval;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -193,61 +194,71 @@ fn validate_skill_group(raw: RawSkillGroup) -> Result<SkillGroup> {
 
 /// Validate a raw `[[plugins]]` chained reference.
 fn validate_chained_plugin(raw: RawChainedPlugin) -> Result<ChainedPlugin> {
-    {
-        if raw.source.git.is_some() || raw.source.path.is_some() {
-            bail!(
-                "[[plugins]] currently supports only `source.cargo`; \
-                 git and path chained plugins are not yet implemented"
-            );
+    let source = raw.source;
+    if source.git.is_some() || source.path.is_some() {
+        bail!("[[plugins]] supports only `source.cargo` or `source.package`");
+    }
+    let (pm, name, version) = match (source.package, source.cargo) {
+        (Some(package), None) => (package.pm, package.name, package.version),
+        (None, Some(cargo)) => {
+            let (name, version) = chained_cargo(cargo)?;
+            (crate::pm::CARGO_PM.to_owned(), name, version)
         }
-        let Some(cargo) = raw.source.cargo else {
-            bail!(
-                "[[plugins]] entry needs `source.cargo = \"<crate><version req>\"` \
-                 or `source.cargo = {{ name = \"...\", version = \"...\" }}`"
-            );
-        };
-        let (name, version) = match cargo {
-            RawChainedCargo::Atom(atom) => match crate::predicate::parse_dep_atom(&atom)? {
-                crate::predicate::Predicate::DependsOn(name, req) => {
-                    (name, req.map(|r| r.to_string()))
-                }
-                _ => bail!("[[plugins]] source.cargo needs a crate name, not `*`"),
-            },
-            RawChainedCargo::Table(t) => {
-                if t.name.is_empty() {
-                    bail!("[[plugins]] source.cargo `name` is empty");
-                }
-                let version = t.version.filter(|v| !v.is_empty() && v.as_str() != "*");
-                if let Some(req) = &version {
-                    semver::VersionReq::parse(req).with_context(|| {
-                        format!(
-                            "[[plugins]] source.cargo version {req:?} is not a valid version requirement"
-                        )
-                    })?;
-                }
-                (t.name, version)
+        _ => bail!("[[plugins]] needs exactly one of `source.package` or `source.cargo`"),
+    };
+    if !symposium_sdk::pm::is_valid_pm_name(&pm) {
+        bail!("[[plugins]] invalid package manager name {pm:?}");
+    }
+    if name.trim().is_empty() {
+        bail!("[[plugins]] package name is empty");
+    }
+    let version = version.filter(|v| !v.is_empty() && v != ANY_VERSION);
+    if pm == crate::pm::CARGO_PM {
+        if !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            bail!("[[plugins]] invalid crate name {name:?}");
+        }
+        if let Some(req) = &version {
+            semver::VersionReq::parse(req).with_context(|| {
+                format!("[[plugins]] invalid Cargo version requirement {req:?}")
+            })?;
+        }
+    }
+    Ok(ChainedPlugin {
+        predicates: crate::predicate::PredicateSet::merged(raw.depends_on, raw.predicates),
+        pm,
+        name,
+        version,
+    })
+}
+
+/// Lower the Cargo shorthand to the same name and requirement as a package table.
+fn chained_cargo(cargo: RawChainedCargo) -> Result<(String, Option<String>)> {
+    match cargo {
+        RawChainedCargo::Atom(atom) => match crate::predicate::parse_dep_atom(&atom)? {
+            crate::predicate::Predicate::DependsOn(name, req) => {
+                Ok((name, req.map(|r| r.to_string())))
             }
-            RawChainedCargo::Other(v) => {
-                if let toml::Value::Table(t) = &v
-                    && let Some((name, toml::Value::String(req))) = t.iter().next()
-                {
-                    bail!(
-                        "[[plugins]] source.cargo no longer takes the dependency-table form \
-                         `{{ {name} = \"{req}\" }}`; write it as \
-                         `source.cargo = {{ name = \"{name}\", version = \"{req}\" }}`"
-                    );
-                }
+            _ => bail!("[[plugins]] source.cargo needs a crate name, not `*`"),
+        },
+        RawChainedCargo::Table(t) => Ok((t.name, t.version)),
+        RawChainedCargo::Other(v) => {
+            if let toml::Value::Table(t) = &v
+                && let Some((name, toml::Value::String(req))) = t.iter().next()
+            {
                 bail!(
-                    "[[plugins]] source.cargo takes a dependency atom (`\"widget>=1\"`) \
-                     or a `{{ name = \"...\", version = \"...\" }}` table"
-                )
+                    "[[plugins]] source.cargo no longer takes the dependency-table form \
+                     `{{ {name} = \"{req}\" }}`; write it as \
+                     `source.cargo = {{ name = \"{name}\", version = \"{req}\" }}`"
+                );
             }
-        };
-        Ok(ChainedPlugin {
-            predicates: crate::predicate::PredicateSet::merged(raw.depends_on, raw.predicates),
-            name,
-            version,
-        })
+            bail!(
+                "[[plugins]] source.cargo takes a dependency atom (`\"widget>=1\"`) \
+                 or a `{{ name = \"...\", version = \"...\" }}` table"
+            )
+        }
     }
 }
 
@@ -388,7 +399,7 @@ pub struct PluginManifest {
     pub custom_predicates: Vec<CustomPredicate>,
     /// Chained plugin references (`[[plugins]]`): whenever this plugin is
     /// active and any per-edge predicates hold, the referenced plugin loads
-    /// too. Expanded during skill resolution by `skills::expand_chained_plugins`.
+    /// too. Expanded by [`resolve_active_plugins`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub chained: Vec<ChainedPlugin>,
     /// A registry plugin whose manifest references no dependency anywhere
@@ -406,18 +417,17 @@ pub struct PluginManifest {
 }
 
 /// A validated `[[plugins]]` chained reference: whenever the owning plugin is
-/// active and `predicates` hold, the referenced plugin is loaded too. Only
-/// `source.cargo` (a crate carrying plugin content) is representable today.
+/// active and `predicates` hold, the referenced plugin is loaded too.
 #[derive(Debug, Clone, Serialize)]
 pub struct ChainedPlugin {
     /// Predicates gating this edge, on top of the owning plugin's own gate.
     #[serde(skip_serializing_if = "crate::predicate::PredicateSet::is_empty")]
     pub predicates: crate::predicate::PredicateSet,
-    /// Crate carrying the chained plugin content (`source.cargo`).
+    /// Package manager responsible for resolving the reference.
+    pub pm: String,
+    /// Published name of the package carrying the plugin.
     pub name: String,
-    /// Version requirement, if given. Recorded but not yet enforced — the crate
-    /// always resolves against the workspace (pin / path override), whether or
-    /// not this is set.
+    /// Version requirement the package manager must enforce, if given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
 }
@@ -1326,8 +1336,12 @@ pub async fn active_plugins(
 
 /// What [`resolve_active_plugins`] found: the active set, and the packages
 /// withheld from it because the audits list revoked them.
+#[derive(Default)]
 pub struct ActivePlugins {
     pub active: Vec<Plugin>,
+    /// The parent that activated each chained package, keyed by the exact
+    /// version the PM returned. Discovery uses this to explain the activation.
+    pub(crate) chained: HashMap<PackageId, String>,
     /// Never active. Sync reads them to retire what they installed before the
     /// revocation landed.
     pub revoked: Vec<Plugin>,
@@ -1342,20 +1356,20 @@ pub async fn resolve_active_plugins(
     ctx: &mut crate::predicate::PredicateContext<'_>,
     update: UpdateLevel,
 ) -> ActivePlugins {
-    let mut active = Vec::new();
-    let mut revoked = Vec::new();
-    // Crate identities already loaded through the set, keyed on `(pm, name)` so
+    let mut resolved = ActivePlugins::default();
+    // Package identities already loaded through the set, keyed on `(pm, name)` so
     // a crate reached through two chains — or a chain and dependency enablement —
     // loads once (its hooks don't double-fire, its subcommands aren't a false
     // conflict), while a registry plugin and a crate of the same name stay
     // distinct.
     let mut visited = std::collections::HashSet::new();
-    // Package ids still to resolve through the set.
-    let mut worklist: Vec<crate::pm::PackageId> = Vec::new();
+    // An enabled package has no parent. A chained one carries the plugin
+    // that requested it until we know whether the reference succeeded.
+    let mut worklist = Vec::new();
 
     // Seed with the trust-root plugins (registry + workspace), gated.
     for parsed in &registry.plugins {
-        record_active(parsed.clone(), ctx, &mut active, &mut worklist);
+        record_active(parsed.clone(), None, ctx, &mut resolved, &mut worklist);
     }
 
     // Enabled packages: consented dependencies and what `use` entries name,
@@ -1370,7 +1384,9 @@ pub async fn resolve_active_plugins(
                 root,
                 update,
             )
-            .await,
+            .await
+            .into_iter()
+            .map(|id| (id, None)),
         );
     }
 
@@ -1379,21 +1395,27 @@ pub async fn resolve_active_plugins(
     // through here, whether a chained reference, `auto-enable` or `use` named
     // it, so this is the one place a revocation is enforced.
     let audits = crate::audits::AuditIndex::configured(sym);
-    while let Some(id) = worklist.pop() {
-        for plugin in pms.load_plugin(&id, update).await {
+    while let Some((id, parent)) = worklist.pop() {
+        // Registry ids are paths within a trust root. A package reference
+        // must never supply a path for a registry to load.
+        let Some(pm) = pms.owner(&id).filter(|pm| pm.kind == PluginKind::Package) else {
+            tracing::debug!(%id, "no package manager owns this package");
+            continue;
+        };
+        for plugin in pm.load_plugin(&id, update).await {
             if let Ok(identity) = pms.identity(&plugin.canonical).await
                 && visited.insert(identity)
             {
                 if withheld(pms, &audits, &plugin).await {
-                    revoked.push(plugin);
-                } else {
-                    record_active(plugin, ctx, &mut active, &mut worklist);
+                    resolved.revoked.push(plugin);
+                } else if !sym.config.plugins.is_disabled(pms, &plugin.canonical).await {
+                    record_active(plugin, parent.as_deref(), ctx, &mut resolved, &mut worklist);
                 }
             }
         }
     }
 
-    ActivePlugins { active, revoked }
+    resolved
 }
 
 /// Whether the audits list revokes `plugin`, a package the package managers
@@ -1424,14 +1446,15 @@ async fn withheld(
     true
 }
 
-/// Gate `plugin` and, if it passes, record it into `active` and enqueue its
+/// Gate `plugin` and, if it passes, record its activation and enqueue its
 /// `[[plugins]]` chained references (evaluated against this plugin's provenance)
 /// onto `worklist`.
 fn record_active(
     plugin: Plugin,
+    parent: Option<&str>,
     ctx: &mut crate::predicate::PredicateContext<'_>,
-    active: &mut Vec<Plugin>,
-    worklist: &mut Vec<crate::pm::PackageId>,
+    resolved: &mut ActivePlugins,
+    worklist: &mut Vec<(PackageId, Option<String>)>,
 ) {
     if !plugin.applies(ctx) {
         tracing::debug!(
@@ -1451,22 +1474,22 @@ fn record_active(
         },
     );
     warn_undispatched_crate_features(&plugin);
-    worklist.extend(chained_references(&plugin, ctx));
-    active.push(plugin);
-}
-
-pub(crate) fn chained_references(
-    plugin: &Plugin,
-    ctx: &mut crate::predicate::PredicateContext<'_>,
-) -> Vec<crate::pm::PackageId> {
-    ctx.set_workspace_member(plugin.workspace_member);
-    plugin
-        .manifest
-        .chained
-        .iter()
-        .filter(|edge| edge.predicates.evaluate(ctx))
-        .map(|edge| crate::pm::CargoPm::id_for(&edge.name, None))
-        .collect()
+    if let Some(parent) = parent {
+        resolved
+            .chained
+            .insert(plugin.canonical.clone(), parent.to_owned());
+    }
+    for edge in &plugin.manifest.chained {
+        if edge.predicates.evaluate(ctx) {
+            let id = PackageId::new(
+                &edge.pm,
+                &edge.name,
+                edge.version.as_deref().unwrap_or(ANY_VERSION),
+            );
+            worklist.push((id, Some(plugin.manifest.name.clone())));
+        }
+    }
+    resolved.active.push(plugin);
 }
 
 /// Warn when a crate-embedded plugin declares custom predicates. Its skills,
@@ -2396,6 +2419,66 @@ mod tests {
         assert_eq!(plugin.chained[1].name, "gadget");
         assert_eq!(plugin.chained[1].version.as_deref(), Some("2"));
         assert!(!plugin.chained[1].predicates.is_empty());
+    }
+
+    /// A reference identifies one source. Only Cargo requires semver.
+    #[test]
+    fn chained_package_validates_the_source_and_package_coordinates() {
+        for source in [
+            r#"source.package = { pm = "demo", name = "x" }
+               source.cargo = "x""#,
+            r#"source.package = { pm = "demo", name = "x" }
+               source.path = "local""#,
+            r#"source.package = { pm = "../demo", name = "x" }"#,
+            r#"source.package = { pm = "demo", name = " " }"#,
+            r#"source.package = { pm = "cargo", name = "invalid crate" }"#,
+            r#"source.package = { pm = "cargo", name = "x", version = "~=1.0" }"#,
+        ] {
+            let manifest = format!("name = 'recs'\n[[plugins]]\n{source}");
+            assert!(from_str(&manifest).is_err(), "{source}");
+        }
+    }
+
+    /// Registry entry ids are paths. A manifest must not be able to load a
+    /// plugin outside the registry by naming it as a package.
+    #[tokio::test]
+    async fn chained_packages_cannot_target_a_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sym = Symposium::from_dir(dir.path());
+        sym.config.defaults.symposium_recommendations = false;
+        sym.config.defaults.user_plugins = true;
+        let owner = dir.path().join("plugins/owner");
+        fs::create_dir_all(&owner).unwrap();
+        fs::write(
+            owner.join("Symposium.toml"),
+            indoc! {r#"
+                name = "owner"
+                depends-on = ["*"]
+                [[plugins]]
+                source.package = { pm = "user-plugins", name = "../outside" }
+            "#},
+        )
+        .unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(
+            outside.join("Symposium.toml"),
+            "name = 'outside'\ndepends-on = ['*']",
+        )
+        .unwrap();
+
+        let registry = load_registry(&sym).await;
+        let plugins = active_plugins(
+            &sym,
+            &registry,
+            &sym.detached_managers(),
+            None,
+            &mut ctx(&[]),
+            UpdateLevel::None,
+        )
+        .await;
+        assert_eq!(plugins.len(), 1);
+        assert_eq!(plugins[0].manifest.name, "owner");
     }
 
     #[test]

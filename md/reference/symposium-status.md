@@ -17,12 +17,16 @@ at all; [*activation predicates*](./predicates.md) ask when it applies.
 `status` reports both, one line per plugin, each naming its **enablement
 root** — so it answers "why is this here?" with "enabled via `serde`".
 
+Consent applies to a package by name. When more than one version offers
+a plugin, Symposium shows the version a chain activated or, otherwise,
+the first offer from the package manager.
+
 Each line is in one of five states:
 
 | State | Meaning |
 |-------|---------|
-| `active` | Enabled and its predicates hold here. The root names the trust root: workspace membership, a configured registry, `[plugins] auto-enable`, or a `[plugins] use` entry. A dependency that another active plugin loads through its `[[plugins]]` chain is active through that plugin (``chained by `dial9` ``), and is never a candidate. |
-| `dormant` | Loaded but contributing nothing: a registry plugin awaiting [`symposium use`](./symposium-use.md), one whose predicates don't currently hold, a dependency named by `use` that offers no plugin, or a `use` entry naming no registry plugin, dependency or cached crate (a [`symposium sync`](./symposium-sync.md) downloads a crate that is not cached yet). |
+| `active` | Enabled and its predicates hold here. The root names the trust root: workspace membership, a configured registry, `[plugins] auto-enable`, or a `[plugins] use` entry. A dependency that another active plugin loads through its `[[plugins]]` chain is active through that plugin (``chained by `dial9` ``). The line names the plugin that loaded the reported version. A reference with an unsatisfied version requirement does not count. |
+| `dormant` | Loaded but contributing nothing: a registry plugin awaiting [`symposium use`](./symposium-use.md), one whose predicates don't currently hold, a dependency named by `use` that offers no plugin, or a `use` entry naming no registry plugin, dependency or cached crate ([`symposium sync --update check`](./symposium-sync.md) can download a missing crate). |
 | `candidate` | Discovered in a dependency and awaiting consent. These are exactly what an interactive [`symposium sync`](./symposium-sync.md) asks about. |
 | `declined` | Recorded in `[plugins] disable` — the record of pruned plugins and declined discoveries. |
 | `revoked` | The [audits list](./audits.md) revokes this release or payload of a crate, for the reason shown. It is not loaded and not offered for consent, whatever `use` or `auto-enable` say. `disable` outranks it: a crate that is both shows as `declined`. |
