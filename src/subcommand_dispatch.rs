@@ -220,7 +220,7 @@ mod tests {
                 chained: vec![],
                 requires_use: false,
             },
-            workspace_member: false,
+            origin: crate::plugins::PluginOrigin::Registry,
             agent_plugin_root: None,
             root: std::path::PathBuf::new(),
         }

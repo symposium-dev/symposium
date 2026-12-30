@@ -102,7 +102,7 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
     let mut crate_plugin = validated(PluginKind::Package, "cargo", "crate_a", "");
     crate_plugin.manifest.name = "a-tools".into();
     let mut member = registry("house-style", "");
-    member.workspace_member = true;
+    member.origin = crate::plugins::PluginOrigin::Workspace;
     let workspace_use = UseEntry::Workspace {
         name: "dormant-guide".into(),
         workspace: "/ws".into(),

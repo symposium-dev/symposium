@@ -285,18 +285,32 @@ fn load_plugin_dir(dir: &Path) -> Result<Plugin> {
 }
 
 fn report_gate(plugin: &Plugin) {
+    use crate::predicate::Predicate;
+
+    // Only describe alternatives when the gate really is a disjunction
+    // of dependencies. A negated dependency, for example, is not required.
     let name = &plugin.manifest.name;
-    let mut deps = BTreeSet::new();
-    plugin.manifest.predicates.collect_dep_names(&mut deps);
-    let deps: Vec<String> = deps.iter().map(|dep| format!("`{dep}`")).collect();
-    if deps.is_empty() {
-        info(format!(
-            "`{name}` activates only where its predicates hold, as it does for its users"
-        ));
-    } else {
+    let predicates = plugin.manifest.predicates.predicates.as_slice();
+    let atoms = match predicates {
+        [Predicate::Any(atoms)] => atoms.as_slice(),
+        [_] => predicates,
+        _ => &[],
+    };
+    let deps: Option<Vec<_>> = atoms
+        .iter()
+        .map(|p| match p {
+            Predicate::DependsOn(dep) => Some(format!("`{dep}`")),
+            _ => None,
+        })
+        .collect();
+    if let Some(deps) = deps.filter(|d| !d.is_empty()) {
         info(format!(
             "`{name}` activates only in workspaces that depend on {}, as it does for its users",
             deps.join(" or ")
+        ));
+    } else {
+        info(format!(
+            "`{name}` activates only where its predicates hold, as it does for its users"
         ));
     }
 }

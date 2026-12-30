@@ -111,7 +111,9 @@ Fetching happens in parallel across PMs and packages.
 
 For each cached plugin, evaluate its predicates against the workspace:
 - `workspace-member()` → is this plugin defined by a member of the workspace?
-- `depends-on(axum>=0.7)` → did some PM's `list-deps` include a matching axum?
+- `depends-on(axum>=0.7)` → did the package's PM report a matching axum?
+  For a registry or workspace plugin, any PM can supply the dependency.
+- `depends-on(npm:react)` → did the `npm` PM report react?
 - etc.
 
 Plugins that pass are *active*. Plugins that don't pass are installed but dormant.

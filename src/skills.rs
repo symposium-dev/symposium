@@ -161,7 +161,7 @@ pub(crate) async fn collect_skills(
 ) -> Vec<SkillWithGroupContext> {
     let mut results = Vec::new();
     for (plugin_index, parsed) in active.iter().enumerate() {
-        ctx.set_workspace_member(parsed.workspace_member);
+        ctx.set_plugin(parsed);
         for group in &parsed.manifest.skills {
             let skills = load_skills_for_group(sym, parsed, group, ctx, update).await;
             for (skill, origin_hash) in skills {
@@ -1252,7 +1252,7 @@ mod tests {
             plugins: vec![Plugin {
                 canonical: PackageId::new("test", &plugin.name, ANY_VERSION),
                 manifest: plugin,
-                workspace_member: false,
+                origin: crate::plugins::PluginOrigin::Registry,
                 agent_plugin_root: None,
                 root: PathBuf::new(),
             }],
@@ -1316,7 +1316,7 @@ mod tests {
             plugins: vec![Plugin {
                 canonical: PackageId::new("test", &plugin.name, ANY_VERSION),
                 manifest: plugin,
-                workspace_member: false,
+                origin: crate::plugins::PluginOrigin::Registry,
                 agent_plugin_root: None,
                 root: PathBuf::new(),
             }],
@@ -1398,7 +1398,7 @@ mod tests {
             plugins: vec![Plugin {
                 canonical: PackageId::new("test", &plugin.name, ANY_VERSION),
                 manifest: plugin,
-                workspace_member: false,
+                origin: crate::plugins::PluginOrigin::Registry,
                 agent_plugin_root: None,
                 root: PathBuf::new(),
             }],
@@ -1462,7 +1462,7 @@ mod tests {
             description: None,
             predicates: PredicateSet {
                 predicates: vec![
-                    Predicate::DependsOn("serde".into(), None),
+                    Predicate::DependsOn(crate::predicate::Dependency::named("serde")),
                     Predicate::Shell("false".into()),
                 ],
             },
@@ -1485,7 +1485,7 @@ mod tests {
             plugins: vec![Plugin {
                 canonical: PackageId::new("test", &plugin.name, ANY_VERSION),
                 manifest: plugin,
-                workspace_member: false,
+                origin: crate::plugins::PluginOrigin::Registry,
                 agent_plugin_root: None,
                 root: PathBuf::new(),
             }],
@@ -1545,7 +1545,7 @@ mod tests {
             description: None,
             predicates: PredicateSet {
                 predicates: vec![
-                    Predicate::DependsOn("serde".into(), None),
+                    Predicate::DependsOn(crate::predicate::Dependency::named("serde")),
                     Predicate::Shell("true".into()),
                 ],
             },
@@ -1553,7 +1553,7 @@ mod tests {
             skills: vec![SkillGroup {
                 predicates: PredicateSet {
                     predicates: vec![
-                        Predicate::DependsOn("serde".into(), None),
+                        Predicate::DependsOn(crate::predicate::Dependency::named("serde")),
                         Predicate::Shell("true".into()),
                     ],
                 },
@@ -1573,7 +1573,7 @@ mod tests {
             plugins: vec![Plugin {
                 canonical: PackageId::new("test", &plugin.name, ANY_VERSION),
                 manifest: plugin,
-                workspace_member: false,
+                origin: crate::plugins::PluginOrigin::Registry,
                 agent_plugin_root: None,
                 root: PathBuf::new(),
             }],
@@ -1624,7 +1624,7 @@ mod tests {
         assert_eq!(
             skill.predicates.predicates,
             vec![
-                Predicate::DependsOn("serde".into(), None),
+                Predicate::DependsOn(crate::predicate::Dependency::named("serde")),
                 Predicate::Shell("command -v rg".into()),
                 Predicate::PathExists("Cargo.toml".into()),
             ]
@@ -1706,7 +1706,7 @@ mod tests {
             plugins: vec![Plugin {
                 canonical: crate::pm::PackageId::any_version("recs", "my-skill"),
                 manifest: plugin,
-                workspace_member: false,
+                origin: crate::plugins::PluginOrigin::Registry,
                 agent_plugin_root: None,
                 root: PathBuf::new(),
             }],
