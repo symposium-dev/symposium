@@ -72,11 +72,11 @@ impl<'a> Reached<'a> {
         }
     }
 
-    pub(super) fn session(self, task: &Task) -> Result<Option<SessionRecord>, ResultError> {
+    pub(super) fn session(self) -> Result<Option<SessionRecord>, ResultError> {
         match self {
             Self::Uncontained { execution }
             | Self::Session { execution, .. }
-            | Self::Graded { execution, .. } => SessionRecord::new(task, execution).map(Some),
+            | Self::Graded { execution, .. } => Ok(Some(SessionRecord::new(execution))),
             Self::Setup { .. } => Ok(None),
         }
     }

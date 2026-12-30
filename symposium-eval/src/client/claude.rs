@@ -272,8 +272,9 @@ mod tests {
 
         use super::*;
         use crate::client::claude::fixtures::{self, MODEL_ERROR, SESSION, SKILL_LOADED};
-        use crate::client::{ClientError, Ended, Execution, Load, ProvenanceError, execute};
+        use crate::client::{ClientError, Ended, Execution, ProvenanceError, execute};
         use crate::grade::process::Local;
+        use crate::observe::skill::{AttemptResult, Completeness};
         use crate::run::test_support::executable;
         use crate::task::SkillName;
 
@@ -315,12 +316,14 @@ sed "s/{SESSION}/{session}/g" '{}'
             let host = Host::new();
             let trial = trial(&host.batch(), 1, Configuration::Symposium);
             stage(&trial, transcript, speaks, then);
-            let skill = InstalledSkill {
-                name: SkillName::new("fixture-greeting").unwrap(),
-                skill_md: trial
+            let skill = InstalledSkill::before_launch(
+                SkillName::new("fixture-greeting").unwrap(),
+                "fixture-greeting".to_owned(),
+                &trial.project(),
+                trial
                     .project()
                     .join(".claude/skills/fixture-greeting/SKILL.md"),
-            };
+            );
             execute(
                 &Claude::enforced(model(), version::MINIMUM),
                 &Local,
@@ -336,6 +339,21 @@ sed "s/{SESSION}/{session}/g" '{}'
             fixtures::before(transcript, "result")
         }
 
+        fn assert_greeting_loaded(execution: &Execution) {
+            let greeting = SkillName::new("fixture-greeting").unwrap();
+            let attempts = execution
+                .skill_loads
+                .attempts()
+                .iter()
+                .filter(|attempt| attempt.skill == greeting)
+                .collect::<Vec<_>>();
+            assert_eq!(attempts.len(), 1, "{execution:?}");
+            assert!(
+                matches!(attempts[0].result, AttemptResult::Succeeded { .. }),
+                "{execution:?}"
+            );
+        }
+
         #[test]
         fn a_replayed_session_completes_and_loads_its_skill() {
             let execution = run(
@@ -346,7 +364,7 @@ sed "s/{SESSION}/{session}/g" '{}'
             );
 
             assert!(matches!(execution.ended, Ended::Completed), "{execution:?}");
-            assert_eq!(execution.loads, [Load::Loaded]);
+            assert_greeting_loaded(&execution);
         }
 
         #[test]
@@ -366,7 +384,11 @@ sed "s/{SESSION}/{session}/g" '{}'
                 ),
                 "{execution:?}"
             );
-            assert_eq!(execution.loads, [Load::Unknown]);
+            assert!(execution.skill_loads.attempts().is_empty());
+            assert!(matches!(
+                execution.skill_loads.completeness(),
+                Completeness::Incomplete { .. }
+            ));
         }
 
         #[test]
@@ -387,7 +409,7 @@ sed "s/{SESSION}/{session}/g" '{}'
                 ),
                 "{execution:?}"
             );
-            assert_eq!(execution.loads, [Load::Loaded]);
+            assert_greeting_loaded(&execution);
         }
 
         #[test]
@@ -420,7 +442,7 @@ sed "s/{SESSION}/{session}/g" '{}'
                 matches!(execution.ended, Ended::Failed(ClientError::NoCompletion)),
                 "{execution:?}"
             );
-            assert_eq!(execution.loads, [Load::Loaded]);
+            assert_greeting_loaded(&execution);
         }
     }
 }

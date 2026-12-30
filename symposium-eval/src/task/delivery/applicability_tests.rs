@@ -189,7 +189,7 @@ mod real {
 
         fn assert_path_matches(&self, compiled: &Compiled, task: &Task) {
             let predicted = decide::installed_skills(&compiled.trial, Client::ClaudeCode, task);
-            assert_eq!(predicted[0].skill_md, compiled.delivered);
+            assert_eq!(predicted[0].skill_md(), compiled.delivered);
         }
 
         fn assert_prediction_or_rejection(&self, compiled: &Compiled) {

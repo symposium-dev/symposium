@@ -56,8 +56,22 @@ expression: result
       "cache_read_tokens": 3,
       "cache_write_tokens": 4
     },
-    "observed_loads": {
-      "rust-formatting": "loaded"
+    "skill_loads": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "attempts": [
+        {
+          "skill": "rust-formatting",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": {
+            "call_line": 4,
+            "result_line": 5
+          }
+        }
+      ]
     }
   },
   "code": {
@@ -81,7 +95,14 @@ expression: result
         },
         "used": {
           "verdict": "pass",
-          "observed_load": "loaded"
+          "finding": "loaded",
+          "sources": [
+            {
+              "kind": "attempt",
+              "call_line": 4,
+              "result_line": 5
+            }
+          ]
         }
       }
     },

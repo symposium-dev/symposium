@@ -179,11 +179,18 @@ fn skills_dir(trial: &Trial, client: Client) -> PathBuf {
 pub(crate) fn installed_skills(trial: &Trial, client: Client, task: &Task) -> Vec<InstalledSkill> {
     task.expected_skills()
         .names()
-        .map(|name| InstalledSkill {
-            name: name.clone(),
-            skill_md: delivery_directory(trial, client, task, name)
+        .map(|name| {
+            let bundle = if client == Client::ClaudeCode {
+                task.skill_bundle_name(name)
+            } else {
+                None
+            };
+            let load_name =
+                bundle.map_or_else(|| name.to_string(), |bundle| format!("{bundle}:{name}"));
+            let skill_md = delivery_directory(trial, client, task, name)
                 .join(name.as_str())
-                .join("SKILL.md"),
+                .join("SKILL.md");
+            InstalledSkill::before_launch(name.clone(), load_name, &trial.project(), skill_md)
         })
         .collect()
 }
@@ -647,13 +654,9 @@ mod tests {
         ]
         .iter()
         .fold(trial.project(), |path, part| path.join(part));
-        assert_eq!(
-            skills,
-            [InstalledSkill {
-                name: SkillName::new("rust-formatting").unwrap(),
-                skill_md,
-            }]
-        );
+        assert_eq!(skills[0].name, SkillName::new("rust-formatting").unwrap());
+        assert_eq!(skills[0].load_name(), "format-on-stop:rust-formatting");
+        assert_eq!(skills[0].skill_md(), skill_md);
     }
 
     #[test]
@@ -668,11 +671,12 @@ mod tests {
         let skills = installed_skills(&trial, Client::Codex, inputs.task());
 
         assert_eq!(
-            skills[0].skill_md,
+            skills[0].skill_md(),
             trial
                 .project()
                 .join(".agents/skills/rust-formatting/SKILL.md")
         );
+        assert_eq!(skills[0].load_name(), "rust-formatting");
     }
 
     #[test]

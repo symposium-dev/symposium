@@ -1,13 +1,13 @@
 //! Tool calls in a Claude Code transcript, each paired with its result by tool use ID.
 //!
-//! Each message is decoded once, into [`Calls`]: every call with its result, and whether
-//! anything could hide one. What a call is evidence of is decided afterwards, by a
-//! [`Matcher`] over that record. Without full evidence, a target not seen succeeding is
-//! unknown; a success, once seen, stands.
+//! Each message is decoded once, into [`Calls`]: every call with its result, source
+//! lines, and whether anything could hide one. Evidence extractors interpret that
+//! record afterwards.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -27,44 +27,38 @@ pub(super) enum Scope {
     Unscoped,
 }
 
-/// Says which of its targets, if any, a tool call is evidence of.
-pub(super) trait Matcher {
-    /// How many targets there are; [`Target::Of`] indexes them.
-    fn targets(&self) -> usize;
-
-    /// What `call` is evidence of.
-    fn target(&self, call: &ToolCall) -> Target;
-}
-
-pub(super) enum Target {
-    Of(usize),
-    /// A call to a relevant tool without the input that says what it is for.
-    Unreadable,
-    None,
-}
-
-/// What the transcript showed for one target.
+/// The attributable result of one tool call. A settled result always carries the
+/// transcript line that settled it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Outcome {
-    Succeeded,
-    /// Only calls that returned an error, which is also how a denial arrives.
-    Failed,
-    NotObserved,
-    Unknown,
+pub(super) enum CallResult {
+    Succeeded { line: NonZeroUsize },
+    Failed { line: NonZeroUsize },
+    Missing,
+}
+
+impl CallResult {
+    pub(super) fn outcome(self) -> ToolResult {
+        match self {
+            Self::Succeeded { .. } => ToolResult::Succeeded,
+            Self::Failed { .. } => ToolResult::Failed,
+            Self::Missing => ToolResult::Missing,
+        }
+    }
 }
 
 /// One tool call as the transcript shows it.
 #[derive(Debug)]
 pub(super) struct ToolCall {
     pub(super) name: String,
-    /// Left to the matchers to decode, so another tool's input, in whatever shape,
+    /// Left to the extractors to decode, so another tool's input, in whatever shape,
     /// cannot make the stream unreadable.
     pub(super) input: Box<RawValue>,
     /// Where the session was running when it made the call, which a relative path in
     /// `input` is resolved against.
     pub(super) cwd: Rc<Path>,
     pub(super) scope: Scope,
-    pub(super) result: ToolResult,
+    pub(super) result: CallResult,
+    pub(super) call_line: NonZeroUsize,
 }
 
 /// A message, borrowed from its line. Its content is plain text or a list of blocks;
@@ -169,7 +163,7 @@ impl Id {
     /// Makes the ID ambiguous, taking back any result its call was given.
     fn lose(&mut self, calls: &mut [ToolCall]) {
         if let Self::Open(earlier) | Self::Answered(earlier) = *self {
-            calls[earlier].result = ToolResult::Missing;
+            calls[earlier].result = CallResult::Missing;
         }
         *self = Self::Ambiguous;
     }
@@ -188,7 +182,7 @@ pub(super) struct Calls {
     /// Whether some record that could hide a call was unreadable, not this session's,
     /// or too much to keep.
     damaged: bool,
-    finished: bool,
+    finished_at: Option<NonZeroUsize>,
 }
 
 impl Calls {
@@ -205,12 +199,18 @@ impl Calls {
             kept: 0,
             limit,
             damaged: false,
-            finished: false,
+            finished_at: None,
         }
     }
 
     /// Reads a message's `payload`. One that cannot be decoded could hide a call.
+    #[cfg(test)]
     pub(super) fn message(&mut self, payload: &RawValue, scope: Scope) {
+        self.message_at(payload, scope, NonZeroUsize::MIN);
+    }
+
+    /// Reads a message's `payload` from `line`.
+    pub(super) fn message_at(&mut self, payload: &RawValue, scope: Scope, line: NonZeroUsize) {
         let blocks = match blocks(payload) {
             Ok(Some(blocks)) => blocks,
             Ok(None) => return,
@@ -232,7 +232,7 @@ impl Calls {
         for block in blocks {
             match block {
                 Block::ToolUse { id, name, input } if keep => {
-                    self.call(id, name, input.to_owned(), scope);
+                    self.call(id, name, input.to_owned(), scope, line);
                 }
                 // Not kept, but its ID still counts, so a result cannot reach another
                 // call that reused it.
@@ -243,7 +243,7 @@ impl Calls {
                 Block::ToolResult {
                     tool_use_id,
                     is_error,
-                } => self.result(&tool_use_id, is_error),
+                } => self.result(&tool_use_id, is_error, line),
                 Block::ToolUse { .. } | Block::Other => {}
             }
         }
@@ -255,8 +255,14 @@ impl Calls {
     }
 
     /// This session's `result` arrived.
+    #[cfg(test)]
     pub(super) fn finish(&mut self) {
-        self.finished = true;
+        self.finish_at(NonZeroUsize::MIN);
+    }
+
+    /// This session's `result` arrived at `line`.
+    pub(super) fn finish_at(&mut self, line: NonZeroUsize) {
+        self.finished_at = Some(line);
     }
 
     /// Something in the transcript could hide a call.
@@ -264,14 +270,22 @@ impl Calls {
         self.damaged = true;
     }
 
-    fn call(&mut self, id: String, name: String, input: Box<RawValue>, scope: Scope) {
+    fn call(
+        &mut self,
+        id: String,
+        name: String,
+        input: Box<RawValue>,
+        scope: Scope,
+        line: NonZeroUsize,
+    ) {
         let index = self.calls.len();
         self.calls.push(ToolCall {
             name,
             input,
             cwd: Rc::clone(&self.cwd),
             scope,
-            result: ToolResult::Missing,
+            result: CallResult::Missing,
+            call_line: line,
         });
         if scope != Scope::Session {
             return;
@@ -284,16 +298,16 @@ impl Calls {
         }
     }
 
-    fn result(&mut self, id: &str, is_error: bool) {
+    fn result(&mut self, id: &str, is_error: bool, line: NonZeroUsize) {
         let Some(slot) = self.ids.get_mut(id) else {
             return;
         };
         match *slot {
             Id::Open(index) => {
                 self.calls[index].result = if is_error {
-                    ToolResult::Failed
+                    CallResult::Failed { line }
                 } else {
-                    ToolResult::Succeeded
+                    CallResult::Succeeded { line }
                 };
                 *slot = Id::Answered(index);
             }
@@ -309,71 +323,27 @@ impl Calls {
 
     /// Whether nothing could have hidden a call: no damage, and the session ended.
     pub(super) fn complete(&self) -> bool {
-        self.finished && !self.damaged
+        self.finished_at.is_some() && !self.damaged
     }
 
-    /// What the calls show for each of `matcher`'s targets.
-    pub(super) fn outcomes(&self, matcher: &impl Matcher) -> Vec<Outcome> {
-        let mut succeeded = vec![false; matcher.targets()];
-        let mut failed = vec![false; matcher.targets()];
-        let mut unresolved = vec![false; matcher.targets()];
-        let mut damaged = self.damaged;
-        for call in &self.calls {
-            match (matcher.target(call), call.scope) {
-                (Target::Of(index), Scope::Session) => {
-                    let seen = match call.result {
-                        ToolResult::Succeeded => &mut succeeded,
-                        ToolResult::Failed => &mut failed,
-                        ToolResult::Missing => &mut unresolved,
-                    };
-                    seen[index] = true;
-                }
-                // A call no session vouches for could hide an outcome.
-                (Target::Of(_), Scope::Unscoped) | (Target::Unreadable, _) => damaged = true,
-                (Target::None, _) => {}
-            }
-        }
-        let incomplete = damaged || !self.finished;
-        (0..matcher.targets())
-            .map(|index| {
-                if succeeded[index] {
-                    Outcome::Succeeded
-                } else if incomplete || unresolved[index] {
-                    Outcome::Unknown
-                } else if failed[index] {
-                    Outcome::Failed
-                } else {
-                    Outcome::NotObserved
-                }
-            })
-            .collect()
+    pub(super) fn damaged(&self) -> bool {
+        self.damaged
+    }
+
+    /// The line that completed this session, if one did.
+    pub(super) fn ending_line(&self) -> Option<NonZeroUsize> {
+        self.finished_at
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
     use serde_json::value::to_raw_value;
     use serde_json::{Value, json};
 
     use super::*;
-
-    /// Targets a call by its tool's name: `A` and `B`; `Bad` lacks its input.
-    struct ByName;
-
-    impl Matcher for ByName {
-        fn targets(&self) -> usize {
-            2
-        }
-
-        fn target(&self, call: &ToolCall) -> Target {
-            match call.name.as_str() {
-                "A" => Target::Of(0),
-                "B" => Target::Of(1),
-                "Bad" => Target::Unreadable,
-                _ => Target::None,
-            }
-        }
-    }
 
     fn call(name: &str, id: &str) -> Value {
         json!({ "type": "tool_use", "id": id, "name": name, "input": {} })
@@ -388,14 +358,21 @@ mod tests {
         calls.message(&payload, scope);
     }
 
-    /// The outcomes of `blocks`, sent as one message each, then finished.
-    fn outcomes(blocks: &[Value]) -> Vec<Outcome> {
+    /// `blocks`, sent as one message each, then finished.
+    fn recorded(blocks: &[Value]) -> Calls {
         let mut calls = Calls::new(Path::new("/project"));
         for block in blocks {
             message(&mut calls, std::slice::from_ref(block), Scope::Session);
         }
         calls.finish();
-        calls.outcomes(&ByName)
+        calls
+    }
+
+    fn results<'a>(calls: &'a Calls, name: &'a str) -> impl Iterator<Item = ToolResult> + 'a {
+        calls
+            .iter()
+            .filter(move |call| call.name == name && call.scope == Scope::Session)
+            .map(|call| call.result.outcome())
     }
 
     #[test]
@@ -407,27 +384,44 @@ mod tests {
             result("2", true),
         ];
 
-        assert_eq!(outcomes(&blocks), [Outcome::Succeeded, Outcome::Failed]);
-        assert_eq!(outcomes(&[]), [Outcome::NotObserved, Outcome::NotObserved]);
+        let calls = recorded(&blocks);
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Succeeded]
+        );
+        assert_eq!(
+            results(&calls, "B").collect::<Vec<_>>(),
+            [ToolResult::Failed]
+        );
+        assert!(recorded(&[]).iter().next().is_none());
     }
 
     #[test]
-    fn a_call_without_its_result_is_unknown() {
-        assert_eq!(outcomes(&[call("A", "1")])[0], Outcome::Unknown);
+    fn a_call_without_its_result_is_unresolved() {
+        let calls = recorded(&[call("A", "1")]);
+
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Missing]
+        );
     }
 
     #[test]
     fn an_explicit_null_error_flag_does_not_claim_success() {
+        use crate::client::InstalledSkill;
         use crate::client::claude::fixtures::{SKILL_FAILED, recorded_session, replaced};
         use crate::client::claude::{transcript::read_text, version};
-        use crate::client::{InstalledSkill, Load};
+        use crate::observe::skill::{AttemptResult, Completeness};
         use crate::task::SkillName;
 
-        let skill = InstalledSkill {
-            name: SkillName::new("fixture-missing").unwrap(),
-            skill_md: "/trial/project/.claude/skills/fixture-missing/SKILL.md".into(),
-        };
-        let load = |text| {
+        let project = Path::new("/trial/project");
+        let skill = InstalledSkill::before_launch(
+            SkillName::new("fixture-missing").unwrap(),
+            "fixture-missing".to_owned(),
+            project,
+            project.join(".claude/skills/fixture-missing/SKILL.md"),
+        );
+        let loads = |text| {
             read_text(
                 text,
                 Path::new("/trial/project"),
@@ -435,12 +429,28 @@ mod tests {
                 version::MINIMUM,
                 std::slice::from_ref(&skill),
             )
-            .loads[0]
+            .skill_loads
         };
-        assert_eq!(load(SKILL_FAILED), Load::Attempted);
+        let failed = loads(SKILL_FAILED);
+        assert!(matches!(
+            failed.attempts()[0].result,
+            AttemptResult::Failed { .. }
+        ));
+        assert!(matches!(
+            failed.completeness(),
+            Completeness::Complete { .. }
+        ));
         let malformed = replaced(SKILL_FAILED, r#""is_error":true"#, r#""is_error":null"#);
+        let malformed = loads(&malformed);
 
-        assert_eq!(load(&malformed), Load::Unknown);
+        assert!(matches!(
+            malformed.attempts()[0].result,
+            AttemptResult::Unresolved
+        ));
+        assert!(matches!(
+            malformed.completeness(),
+            Completeness::Incomplete { .. }
+        ));
     }
 
     #[test]
@@ -453,23 +463,36 @@ mod tests {
         );
 
         assert_eq!(
-            calls.outcomes(&ByName),
-            [Outcome::Succeeded, Outcome::Unknown]
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Succeeded]
         );
+        assert!(!calls.complete());
     }
 
     #[test]
     fn two_calls_with_one_id_get_no_result() {
         let blocks = [call("A", "1"), call("B", "1"), result("1", false)];
 
-        assert_eq!(outcomes(&blocks), [Outcome::Unknown, Outcome::Unknown]);
+        let calls = recorded(&blocks);
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Missing]
+        );
+        assert_eq!(
+            results(&calls, "B").collect::<Vec<_>>(),
+            [ToolResult::Missing]
+        );
     }
 
     #[test]
     fn a_call_answered_twice_gets_no_result() {
         let blocks = [call("A", "1"), result("1", false), result("1", true)];
 
-        assert_eq!(outcomes(&blocks)[0], Outcome::Unknown);
+        let calls = recorded(&blocks);
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Missing]
+        );
     }
 
     #[test]
@@ -479,11 +502,14 @@ mod tests {
         message(&mut calls, &[result("1", false)], Scope::Unscoped);
         calls.finish();
 
-        assert_eq!(calls.outcomes(&ByName)[0], Outcome::Succeeded);
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Succeeded]
+        );
     }
 
     #[test]
-    fn an_unscoped_or_unreadable_call_could_hide_an_outcome() {
+    fn an_unscoped_call_is_retained_without_session_attribution() {
         let mut unscoped = Calls::new(Path::new("/project"));
         message(
             &mut unscoped,
@@ -492,14 +518,9 @@ mod tests {
         );
         unscoped.finish();
 
-        assert_eq!(
-            unscoped.outcomes(&ByName),
-            [Outcome::Unknown, Outcome::Unknown]
-        );
-        assert_eq!(
-            outcomes(&[call("Bad", "1")]),
-            [Outcome::Unknown, Outcome::Unknown]
-        );
+        let call = unscoped.iter().next().unwrap();
+        assert_eq!(call.scope, Scope::Unscoped);
+        assert_eq!(call.result, CallResult::Missing);
     }
 
     #[test]
@@ -514,9 +535,10 @@ mod tests {
         calls.finish();
 
         assert_eq!(
-            calls.outcomes(&ByName),
-            [Outcome::Succeeded, Outcome::Unknown]
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Succeeded]
         );
+        assert!(!calls.complete());
     }
 
     #[test]
@@ -528,7 +550,11 @@ mod tests {
         message(&mut calls, &[result("1", false)], Scope::Session);
         calls.finish();
 
-        assert_eq!(calls.outcomes(&ByName)[0], Outcome::Unknown);
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Missing]
+        );
+        assert!(!calls.complete());
     }
 
     #[test]
@@ -548,7 +574,11 @@ mod tests {
 
         let blocks = [other, call("A", "1"), result("1", false)];
 
-        assert_eq!(outcomes(&blocks)[0], Outcome::Succeeded);
+        let calls = recorded(&blocks);
+        assert_eq!(
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Succeeded]
+        );
     }
 
     #[test]
@@ -558,17 +588,17 @@ mod tests {
         calls.message(&text, Scope::Session);
         calls.finish();
 
-        assert_eq!(
-            calls.outcomes(&ByName),
-            [Outcome::NotObserved, Outcome::NotObserved]
-        );
+        assert!(calls.iter().next().is_none());
+        assert!(calls.complete());
     }
 
     #[test]
     fn a_call_without_its_input_is_damage() {
         let call = json!({ "type": "tool_use", "id": "1", "name": "A" });
 
-        assert_eq!(outcomes(&[call]), [Outcome::Unknown, Outcome::Unknown]);
+        let calls = recorded(&[call]);
+        assert!(calls.iter().next().is_none());
+        assert!(!calls.complete());
     }
 
     #[test]
@@ -580,10 +610,8 @@ mod tests {
         );
         calls.finish();
 
-        assert_eq!(
-            calls.outcomes(&ByName),
-            [Outcome::Unknown, Outcome::Unknown]
-        );
+        assert!(calls.iter().next().is_none());
+        assert!(!calls.complete());
     }
 
     #[test]
@@ -601,8 +629,32 @@ mod tests {
 
         // The result still reaches the kept call; the call past the limit is lost.
         assert_eq!(
-            calls.outcomes(&ByName),
-            [Outcome::Succeeded, Outcome::Unknown]
+            results(&calls, "A").collect::<Vec<_>>(),
+            [ToolResult::Succeeded]
+        );
+        assert!(results(&calls, "B").next().is_none());
+        assert!(!calls.complete());
+    }
+
+    #[test]
+    fn a_call_keeps_the_lines_of_its_use_and_result() {
+        let mut calls = Calls::new(Path::new("/project"));
+        let use_payload = to_raw_value(&json!({ "content": [call("A", "1")] })).unwrap();
+        let result_payload = to_raw_value(&json!({ "content": [result("1", false)] })).unwrap();
+
+        calls.message_at(&use_payload, Scope::Session, NonZeroUsize::new(4).unwrap());
+        calls.message_at(
+            &result_payload,
+            Scope::Session,
+            NonZeroUsize::new(7).unwrap(),
+        );
+
+        assert_eq!(calls.calls[0].call_line.get(), 4);
+        assert_eq!(
+            calls.calls[0].result,
+            CallResult::Succeeded {
+                line: NonZeroUsize::new(7).unwrap()
+            }
         );
     }
 }

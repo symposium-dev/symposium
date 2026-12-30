@@ -62,6 +62,10 @@ And when two walks over one tree feed each other — a copy, and the comparison 
 
 Destinations need the opposite treatment. A link found in an agent's skills directory is the user's, so `sync` never follows it, and since one agent's skills directory can itself be a link to another's, install targets are compared by resolved path. Comparing literal paths there made the reap delete, through the link, the skills it had just installed. To ask whether a destination slot is taken, use `fs::symlink_metadata`: `Path::exists()` follows the link and reports a dangling one as absent, and installing into that slot then fails on every sync.
 
+## Historical paths are not the current filesystem
+
+A path retained in a transcript describes what an agent named at that earlier moment. Canonicalizing it after the session asks a different question: what that name reaches now. Agent-controlled code can create or replace a link between those moments, so a decoy read can be relabeled as a read of trusted evidence. Capture any necessary alias of a runner-owned root before launch, resolve reported relative paths lexically against their recorded working directory, and compare those names without consulting the post-session filesystem. Only current-state checks, such as inspecting an installed copy after containment is proven, should resolve current links.
+
 ## Bookkeeping beside content is not content
 
 A directory Symposium reads skills from can also hold a file Symposium keeps for itself: the git cache writes its metadata (`.symposium-cache-meta.json`, with the time of the last freshness check) inside each cache entry, and a `source.git` group whose URL names a skill directory is read from that entry in place. Such a file changes without the skill changing, so a walk that installs or compares content has to leave it out, as `sync`'s `walk_tree` does. Copying it would make every freshness check look like an update of each installed copy, and every agent would be told the plugin changed.

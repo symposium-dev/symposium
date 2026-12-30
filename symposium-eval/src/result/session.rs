@@ -1,20 +1,21 @@
 //! What a result records of the client's session.
 
-use std::collections::BTreeMap;
-
 use serde::Serialize;
 
-use super::{ResultError, sanitized};
-use crate::client::{Ended, Execution, Load, Usage};
-use crate::task::Task;
+use super::sanitized;
+use crate::client::{Ended, Execution, Usage};
+use crate::observe::skill::{
+    AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
+    TranscriptSpan,
+};
 
 #[derive(Debug, Serialize)]
 pub(super) struct SessionRecord {
     ended: EndedRecord,
     elapsed_secs: f64,
     usage: UsageRecord,
-    /// What the transcript showed of each skill the task names.
-    observed_loads: BTreeMap<String, LoadRecord>,
+    /// Attributable attempts retained from the transcript, before claims interpret them.
+    skill_loads: SkillLoadsRecord,
 }
 
 #[derive(Debug, Serialize)]
@@ -50,50 +51,74 @@ enum UsageRecord {
     Unknown,
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Serialize)]
+struct SkillLoadsRecord {
+    completeness: CompletenessRecord,
+    attempts: Vec<SkillLoadAttemptRecord>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum CompletenessRecord {
+    Complete { ending_line: usize },
+    Incomplete { gaps: Vec<EvidenceGapRecord> },
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct EvidenceGapRecord {
+    reason: EvidenceGapReasonRecord,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum LoadRecord {
-    Loaded,
-    Attempted,
-    NotObserved,
-    Unknown,
+enum EvidenceGapReasonRecord {
+    SourceUnavailable,
+    TranscriptDamaged,
+    SessionEndMissing,
+    UnattributedAttempt,
+    UnreadableAttempt,
+}
+
+#[derive(Debug, Serialize)]
+struct SkillLoadAttemptRecord {
+    skill: String,
+    method: LoadMethodRecord,
+    result: AttemptResultRecord,
+    source: TranscriptSpanRecord,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LoadMethodRecord {
+    SkillTool,
+    FileRead,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum AttemptResultRecord {
+    Succeeded,
+    Failed,
+    Unresolved,
+}
+
+#[derive(Debug, Serialize)]
+struct TranscriptSpanRecord {
+    call_line: usize,
+    result_line: Option<usize>,
 }
 
 impl SessionRecord {
-    /// The session of `execution`, which looked for each skill `task` names in that
-    /// order, as `installed_skills` gives them.
-    ///
-    /// # Errors
-    ///
-    /// When it shows a different number of loads than skills, so none can be matched
-    /// to its skill.
-    pub(super) fn new(task: &Task, execution: &Execution) -> Result<Self, ResultError> {
-        Ok(Self {
+    pub(super) fn new(execution: &Execution) -> Self {
+        Self {
             ended: EndedRecord::from(&execution.ended),
             elapsed_secs: execution.elapsed.as_secs_f64(),
             usage: UsageRecord::from(execution.summary.usage),
-            observed_loads: observed_loads(task, &execution.loads)?,
-        })
+            skill_loads: SkillLoadsRecord::from(&execution.skill_loads),
+        }
     }
-}
-
-/// Each skill `task` names with its load, from `loads` in the same order.
-fn observed_loads(
-    task: &Task,
-    loads: &[Load],
-) -> Result<BTreeMap<String, LoadRecord>, ResultError> {
-    let named: Vec<_> = task.expected_skills().names().collect();
-    if named.len() != loads.len() {
-        return Err(ResultError::Loads {
-            named: named.len(),
-            observed: loads.len(),
-        });
-    }
-    Ok(named
-        .into_iter()
-        .zip(loads)
-        .map(|(skill, load)| (skill.to_string(), LoadRecord::from(*load)))
-        .collect())
 }
 
 impl From<&Ended> for EndedRecord {
@@ -135,13 +160,86 @@ impl From<Usage> for UsageRecord {
     }
 }
 
-impl From<Load> for LoadRecord {
-    fn from(load: Load) -> Self {
-        match load {
-            Load::Loaded => Self::Loaded,
-            Load::Attempted => Self::Attempted,
-            Load::NotObserved => Self::NotObserved,
-            Load::Unknown => Self::Unknown,
+impl From<&SkillLoads> for SkillLoadsRecord {
+    fn from(loads: &SkillLoads) -> Self {
+        Self {
+            completeness: CompletenessRecord::from(loads.completeness()),
+            attempts: loads
+                .attempts()
+                .iter()
+                .map(SkillLoadAttemptRecord::from)
+                .collect(),
+        }
+    }
+}
+
+impl From<&Completeness> for CompletenessRecord {
+    fn from(completeness: &Completeness) -> Self {
+        match completeness {
+            Completeness::Complete { ending_line } => Self::Complete {
+                ending_line: ending_line.get(),
+            },
+            Completeness::Incomplete { .. } => Self::Incomplete {
+                gaps: completeness.gaps().map(EvidenceGapRecord::from).collect(),
+            },
+        }
+    }
+}
+
+impl From<&SkillLoadAttempt> for SkillLoadAttemptRecord {
+    fn from(attempt: &SkillLoadAttempt) -> Self {
+        Self {
+            skill: attempt.skill.to_string(),
+            method: LoadMethodRecord::from(attempt.method),
+            result: AttemptResultRecord::from(attempt.result),
+            source: TranscriptSpanRecord::from(attempt.source()),
+        }
+    }
+}
+
+impl From<LoadMethod> for LoadMethodRecord {
+    fn from(method: LoadMethod) -> Self {
+        match method {
+            LoadMethod::SkillTool => Self::SkillTool,
+            LoadMethod::FileRead => Self::FileRead,
+        }
+    }
+}
+
+impl From<AttemptResult> for AttemptResultRecord {
+    fn from(result: AttemptResult) -> Self {
+        match result {
+            AttemptResult::Succeeded { .. } => Self::Succeeded,
+            AttemptResult::Failed { .. } => Self::Failed,
+            AttemptResult::Unresolved => Self::Unresolved,
+        }
+    }
+}
+
+impl From<EvidenceGap> for EvidenceGapRecord {
+    fn from(gap: EvidenceGap) -> Self {
+        let (reason, line) = match gap {
+            EvidenceGap::SourceUnavailable => (EvidenceGapReasonRecord::SourceUnavailable, None),
+            EvidenceGap::TranscriptDamaged => (EvidenceGapReasonRecord::TranscriptDamaged, None),
+            EvidenceGap::SessionEndMissing => (EvidenceGapReasonRecord::SessionEndMissing, None),
+            EvidenceGap::UnattributedAttempt { call_line } => (
+                EvidenceGapReasonRecord::UnattributedAttempt,
+                Some(call_line.get()),
+            ),
+            EvidenceGap::UnreadableAttempt { call_line } => (
+                EvidenceGapReasonRecord::UnreadableAttempt,
+                Some(call_line.get()),
+            ),
+        };
+        Self { reason, line }
+    }
+}
+
+impl From<TranscriptSpan> for TranscriptSpanRecord {
+    fn from(span: TranscriptSpan) -> Self {
+        Self {
+            call_line: span.call_line.get(),
+            result_line: span.result_line.map(std::num::NonZeroUsize::get),
         }
     }
 }

@@ -9,6 +9,7 @@
 
 pub(crate) mod claude;
 mod error;
+mod path_identity;
 pub(crate) mod paths;
 
 use std::ffi::OsString;
@@ -22,6 +23,7 @@ pub(crate) use error::{
 
 use crate::grade::ProcessError;
 use crate::grade::process::{Backend, Finished, Invocation};
+use crate::observe::skill::SkillLoads;
 use crate::run::Trial;
 use crate::run::client::Client;
 use crate::task::SkillName;
@@ -62,8 +64,8 @@ pub(crate) struct Reading {
     /// needs is malformed, or it is not this session's, from the client checked before
     /// launch.
     pub(crate) completion: Result<Completion, Unusable>,
-    /// How each skill looked for reached the agent, in the same order.
-    pub(crate) loads: Vec<Load>,
+    /// Attributable skill-load attempts and whether their absence is meaningful.
+    pub(crate) skill_loads: SkillLoads,
     pub(crate) hooks: HookEvidence,
     pub(crate) activity: ToolActivity,
     pub(crate) summary: Summary,
@@ -246,20 +248,38 @@ pub(crate) enum ToolResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstalledSkill {
     pub(crate) name: SkillName,
-    pub(crate) skill_md: PathBuf,
+    /// The exact identifier the selected client uses when loading this skill.
+    load_name: String,
+    skill_md: path_identity::FileIdentity,
 }
 
-/// How a transcript shows one skill reaching the agent (RFD reference, "Skills used").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Load {
-    /// A load that delivered the skill's content.
-    Loaded,
-    /// A load that failed or was denied.
-    Attempted,
-    /// Neither, in a transcript the adapter fully read.
-    NotObserved,
-    /// The transcript cannot say.
-    Unknown,
+impl InstalledSkill {
+    /// Captures a client-visible skill identity before the agent can change `project`.
+    pub(crate) fn before_launch(
+        name: SkillName,
+        load_name: String,
+        project: &Path,
+        skill_md: PathBuf,
+    ) -> Self {
+        Self {
+            name,
+            load_name,
+            skill_md: path_identity::FileIdentity::before_launch(project, skill_md),
+        }
+    }
+
+    pub(crate) fn load_name(&self) -> &str {
+        &self.load_name
+    }
+
+    #[cfg(test)]
+    pub(crate) fn skill_md(&self) -> &Path {
+        self.skill_md.primary()
+    }
+
+    pub(crate) fn matches_skill_md(&self, reported: &Path) -> bool {
+        self.skill_md.matches(reported)
+    }
 }
 
 /// What a transcript the adapter fully read says about how its session ended.
@@ -339,7 +359,7 @@ pub(crate) struct Execution {
     pub(crate) ended: Ended,
     /// How long the backend ran the client, transcript reading left out.
     pub(crate) elapsed: Duration,
-    pub(crate) loads: Vec<Load>,
+    pub(crate) skill_loads: SkillLoads,
     pub(crate) hooks: HookEvidence,
     pub(crate) activity: ToolActivity,
     pub(crate) summary: Summary,
@@ -409,7 +429,7 @@ pub(crate) fn execute(
         stderr: stderr.clone(),
         ended,
         elapsed,
-        loads: vec![Load::Unknown; skills.len()],
+        skill_loads: SkillLoads::unread(),
         hooks: runner.unread_hooks(),
         activity: ToolActivity::unread(),
         summary: Summary::unread(runner.unread_usage()),
@@ -469,7 +489,7 @@ pub(crate) fn execute(
         stderr,
         ended,
         elapsed,
-        loads: reading.loads,
+        skill_loads: reading.skill_loads,
         hooks: reading.hooks,
         activity: reading.activity,
         summary: reading.summary,
@@ -493,8 +513,10 @@ fn ending(status: ExitStatus, completion: Completion, stderr: impl FnOnce() -> S
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::num::NonZeroUsize;
 
     use super::*;
+    use crate::observe::skill::{AttemptResult, Completeness, LoadMethod, SkillLoadAttempt};
     use crate::run::test_support::{Host, trial};
     use crate::run::{Configuration, Reach};
 
@@ -537,9 +559,31 @@ mod tests {
 
         fn read(&self, _: &Trial, transcript: &Path, skills: &[InstalledSkill]) -> Reading {
             let text = fs::read_to_string(transcript);
-            let load = match &text {
-                Ok(text) if text.contains("loaded") => Load::Loaded,
-                _ => Load::Unknown,
+            let skill_loads = match &text {
+                Ok(text) => {
+                    let attempts = if text.contains("loaded") {
+                        skills
+                            .iter()
+                            .map(|skill| SkillLoadAttempt {
+                                skill: skill.name.clone(),
+                                method: LoadMethod::SkillTool,
+                                call_line: NonZeroUsize::MIN,
+                                result: AttemptResult::Succeeded {
+                                    result_line: NonZeroUsize::MIN,
+                                },
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    SkillLoads::new(
+                        attempts,
+                        Completeness::Complete {
+                            ending_line: NonZeroUsize::MIN,
+                        },
+                    )
+                }
+                Err(_) => SkillLoads::unread(),
             };
             Reading {
                 introduction: match text.as_deref().map(str::trim) {
@@ -557,7 +601,7 @@ mod tests {
                         .into()
                     })
                     .and_then(|text| one_line(&text)),
-                loads: vec![load; skills.len()],
+                skill_loads,
                 hooks: HookEvidence::Unsupported,
                 activity: ToolActivity::unread(),
                 summary: Summary::unread(Usage::Unsupported),
@@ -677,10 +721,17 @@ mod tests {
     }
 
     fn greeting() -> InstalledSkill {
-        InstalledSkill {
-            name: SkillName::new("fixture-greeting").unwrap(),
-            skill_md: PathBuf::from("/trial/project/.claude/skills/fixture-greeting/SKILL.md"),
-        }
+        let project = Path::new("/trial/project");
+        InstalledSkill::before_launch(
+            SkillName::new("fixture-greeting").unwrap(),
+            "fixture-greeting".to_owned(),
+            project,
+            project.join(".claude/skills/fixture-greeting/SKILL.md"),
+        )
+    }
+
+    fn greeting_load(execution: &Execution) -> crate::expect::SkillLoadFinding {
+        crate::expect::finding(&execution.skill_loads, &greeting().name)
     }
 
     fn replay(transcript: &'static str, status: Option<i32>) -> Ended {
@@ -990,7 +1041,10 @@ mod tests {
             matches!(execution.ended, Ended::TimedOut { .. }),
             "{execution:?}"
         );
-        assert_eq!(execution.loads, [Load::Loaded]);
+        assert_eq!(
+            greeting_load(&execution),
+            crate::expect::SkillLoadFinding::Loaded
+        );
     }
 
     #[test]
@@ -1021,7 +1075,10 @@ mod tests {
             ),
             "{execution:?}"
         );
-        assert_eq!(execution.loads, [Load::Unknown]);
+        assert_eq!(
+            greeting_load(&execution),
+            crate::expect::SkillLoadFinding::Unknown
+        );
     }
 
     #[test]
@@ -1041,7 +1098,10 @@ mod tests {
             ),
             "{execution:?}"
         );
-        assert_eq!(execution.loads, [Load::Unknown]);
+        assert_eq!(
+            greeting_load(&execution),
+            crate::expect::SkillLoadFinding::Unknown
+        );
     }
 
     #[test]
@@ -1051,7 +1111,10 @@ mod tests {
             source: std::io::ErrorKind::NotFound.into(),
         }));
 
-        assert_eq!(execution.loads, [Load::Unknown]);
+        assert_eq!(
+            greeting_load(&execution),
+            crate::expect::SkillLoadFinding::Unknown
+        );
     }
 
     #[test]

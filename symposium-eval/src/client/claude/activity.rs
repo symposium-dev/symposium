@@ -58,11 +58,11 @@ pub(super) fn activity(calls: &Calls) -> ToolActivity {
         match kind {
             Kind::Mutation(path) => activity.mutations.push(FileMutation {
                 path,
-                result: call.result,
+                result: call.result.outcome(),
             }),
             Kind::Command(command) => activity.commands.push(ShellCommand {
                 text: CappedText::new(&command, MAX_COMMAND),
-                result: call.result,
+                result: call.result.outcome(),
             }),
             Kind::UnreadableCommand => activity.complete = false,
             Kind::Other => {}

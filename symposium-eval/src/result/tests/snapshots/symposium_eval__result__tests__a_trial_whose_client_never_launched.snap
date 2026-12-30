@@ -52,8 +52,16 @@ expression: "result_of(Configuration::Symposium, reached)"
     "usage": {
       "status": "unknown"
     },
-    "observed_loads": {
-      "rust-formatting": "unknown"
+    "skill_loads": {
+      "completeness": {
+        "status": "incomplete",
+        "gaps": [
+          {
+            "reason": "source_unavailable"
+          }
+        ]
+      },
+      "attempts": []
     }
   },
   "code": null,
