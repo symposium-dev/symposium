@@ -137,7 +137,7 @@ Every row has a per-kind schema version, fixed kind, random row id, UTC day, and
 
 | Kind                           | Purpose and emission                                                                                                 |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `session_start`                | A registered session-start hook completed; optional agent-scoped session id and D0-D30 return subject.               |
+| `session_start`                | A registered session-start hook completed successfully; optional agent-scoped session id and D0-D30 return subject.  |
 | `agent_configuration`          | Daily configured/not-configured observation for each supported agent.                                                |
 | `resolution_summary`           | One completed full-sync result with public/unnamed inputs, reason counts, resolved artifacts, changes, and duration. |
 | `package_resolution`           | One eligible public input coordinate with `public`, `unnamed_only`, or `none` extension match.                       |
@@ -259,7 +259,7 @@ This matrix defines which agent signals version 1 records. It is part of the pro
 | -------------- | ------------- | -------------- | ---------- | ------------ | ------ | -------------------------- |
 | Claude Code    | yes           | yes            | yes        | yes          | yes    | attempted/completed/failed |
 | Codex CLI      | yes           | yes            | yes        | yes          | no     | unsupported                |
-| GitHub Copilot | yes           | yes            | no         | no           | no     | unsupported                |
+| GitHub Copilot | yes           | yes            | no         | yes          | no     | unsupported                |
 | Antigravity    | yes           | yes            | yes        | no           | no     | unsupported                |
 | Kiro           | yes           | yes            | yes        | no           | no     | unsupported                |
 | OpenCode       | yes           | no             | n/a        | n/a          | no     | unsupported                |
@@ -317,7 +317,7 @@ Commands are measured once at top-level dispatch. Raw errors never enter telemet
 
 Low-volume rows append to `events-YYYY-MM-DD.jsonl`. Current daily hook, plugin-hook, and extension-invocation aggregates live in a bounded, atomically replaced `metrics-YYYY-MM-DD.jsonl` snapshot under the inspectable telemetry data directory.
 
-The sibling private `telemetry-state.toml` holds the identity key, cohort metadata, the latest opened UTC day, the optional last accepted day on which maintenance was attempted, an optional stopped day for the daily storage marker, and temporary keyed aggregate entries. The maintenance day cannot lead the latest-opened-day high-water mark. All three aggregate-store days equal that high-water day; every accepted operation advances them together, including an operation that writes only low-volume rows. A later day clears entries and resets public-row spend, while identifier-window rollover and `reset-identifiers` clear entries but preserve same-day spend. A matching stopped day suppresses only low-volume event appends; day rollover restores them, `clear` removes the value, and `reset-identifiers` preserves it. Each plugin-hook entry keeps its stable row `event_id`, session-count sets, and contribution count together. The identifier also appears in the metric row and is not secret; the session sets are never emitted. The telemetry lock remains in the data directory and guards data and private state mutations.
+The sibling private `telemetry-state.toml` holds the identity key, cohort metadata, the latest opened UTC day, the optional last accepted days on which maintenance and daily configuration were attempted, an optional stopped day for the daily storage marker, and temporary keyed aggregate entries. Neither attempt day can lead the latest-opened-day high-water mark, and both record attempts rather than successful publication. All three aggregate-store days equal that high-water day; every accepted operation advances them together, including an operation that writes only low-volume rows. A later day clears entries and resets public-row spend, while identifier-window rollover and `reset-identifiers` clear entries but preserve same-day spend. A matching stopped day suppresses only low-volume event appends; day rollover restores them, `clear` removes the value, and `reset-identifiers` preserves it. Each plugin-hook entry keeps its stable row `event_id`, session-count sets, and contribution count together. The identifier also appears in the metric row and is not secret; the session sets are never emitted. The telemetry lock remains in the data directory and guards data and private state mutations.
 
 #### Closed days
 
@@ -573,7 +573,7 @@ The first non-telemetry recording-capable invocation of each UTC day attempts on
 Verify:
 
 - The capability matrix, Copilot without a session id, and Claude-only `Stop`.
-- Configuration-list semantics, same-day configuration deduplication, and retry after a dropped configuration batch.
+- Configuration-list semantics, same-day configuration deduplication, and retry when the attempt marker did not persist.
 - Fixed command vocabulary and public eligibility, plus failures before or after command dispatch.
 
 - [ ] PR: session reach and command telemetry

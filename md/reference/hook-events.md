@@ -98,7 +98,8 @@ Your hook receives one of the following JSON objects on stdin, depending on whic
 {
   "SessionStart": {
     "session_id": "abc-123",
-    "cwd": "/home/user/project"
+    "cwd": "/home/user/project",
+    "start": "fresh"
   }
 }
 ```
@@ -107,6 +108,12 @@ Your hook receives one of the following JSON objects on stdin, depending on whic
 |-------|------|-------------|
 | `session_id` | string or null | Agent session identifier, if available. |
 | `cwd` | string or null | Working directory of the agent. |
+| `start` | `fresh`, `resumed`, or absent | Coarse lifecycle classification. An absent field means `unknown`. |
+
+Claude Code, Codex, and Copilot supply this distinction for ordinary startup
+and resume events. Copilot's `new` source is also fresh. Agent-specific
+continuation modes such as clear, compact, and fork, and agents without a
+compatible signal, are reported as unknown.
 
 ### `Stop`
 

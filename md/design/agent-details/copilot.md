@@ -96,7 +96,7 @@ Also reads hooks from `.claude/settings.json`, `.claude/settings.local.json`, an
 
 ### sessionStart
 
-- `source`: `"new"` | `"resume"`
+- `source`: `"startup"` | `"new"` | `"resume"`
 - `initialPrompt`: string
 
 ### sessionEnd

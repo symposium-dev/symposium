@@ -172,19 +172,19 @@ mod tests {
                 "name": "lifecycle-test",
             }))
             .unwrap();
-            let observation = HookInvocationMetricObservation {
-                agent: HookAgent::Claude,
-                hook: HookSurface::PreToolUse,
-                outcome: HookOutcome::Ok,
-                duration: Duration::from_millis(7),
-                vendor_session_id: None,
-                plugin_attempts: vec![PluginHookInvocationObservation {
+            let observation = HookInvocationMetricObservation::admit(
+                HookAgent::Claude,
+                HookSurface::PreToolUse,
+                HookOutcome::Ok,
+                Duration::from_millis(7),
+                None,
+                vec![PluginHookInvocationObservation {
                     attribution: PluginHookAttribution::Public(plugin),
                     terminal: Some(PluginHookAttempt::NotExecuted {
                         prepare_duration: Duration::from_millis(2),
                     }),
                 }],
-                extension: Some(ExtensionInvocationObservation {
+                Some(ExtensionInvocationObservation {
                     attribution: ExtensionInvocationAttribution::Public(
                         serde_json::from_value(serde_json::json!({
                             "target": {
@@ -198,7 +198,8 @@ mod tests {
                     ),
                     phase: ExtensionInvocationPhase::Attempted,
                 }),
-            };
+            )
+            .unwrap();
             let mut aggregates = AggregateState::new(recording.day());
             let _staged = aggregates
                 .stage_hook_invocation(

@@ -198,6 +198,7 @@ fn main() -> ExitCode {
 ```
 
 - Override only the events you need: `pre_tool_use`, `post_tool_use`, `user_prompt_submit`, `session_start`, `stop`.
+- `SessionStartInput.start` is `Fresh`, `Resumed`, or `Unknown`; Claude Code, Codex, and Copilot map compatible startup/resume signals, while agent-specific continuation modes and agents without a compatible signal use `Unknown`.
 - `PreToolUseOutput::context(text)` adds text to the agent's context, `PreToolUseOutput::deny(reason)` blocks the call, and `PreToolUseOutput::with_updated_input(value)` asks to replace the tool input: Copilot and Antigravity apply it, Claude Code has the user confirm the rewritten call (and blocks it in a headless run), and Codex and Kiro run the original call. The other events return `context(text)` or `default()`. Agents differ in what they do with the output: Antigravity shows `PreToolUse` output only when the call is denied and nothing from `PostToolUse`, and no agent treats context returned on `Stop` as plain context (see the hook events reference).
 - Unit-test the binary by piping canonical JSON into it:
 

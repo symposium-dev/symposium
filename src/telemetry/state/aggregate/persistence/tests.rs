@@ -40,25 +40,26 @@ fn populated_aggregates(
     recording: &crate::telemetry::state::BoundRecordingObservation<'_>,
 ) -> AggregateState {
     let mut aggregates = AggregateState::new(recording.day());
-    let observation = HookInvocationMetricObservation {
-        agent: HookAgent::Claude,
-        hook: HookSurface::PreToolUse,
-        outcome: HookOutcome::Ok,
-        duration: Duration::from_millis(7),
-        vendor_session_id: None,
-        plugin_attempts: vec![PluginHookInvocationObservation {
+    let observation = HookInvocationMetricObservation::admit(
+        HookAgent::Claude,
+        HookSurface::PreToolUse,
+        HookOutcome::Ok,
+        Duration::from_millis(7),
+        None,
+        vec![PluginHookInvocationObservation {
             attribution: PluginHookAttribution::Unnamed,
             terminal: Some(PluginHookAttempt::NotExecuted {
                 prepare_duration: Duration::from_millis(2),
             }),
         }],
-        extension: Some(ExtensionInvocationObservation {
+        Some(ExtensionInvocationObservation {
             attribution: ExtensionInvocationAttribution::Unnamed(
                 UnnamedExtensionReason::AttributionUnavailable,
             ),
             phase: ExtensionInvocationPhase::Attempted,
         }),
-    };
+    )
+    .unwrap();
 
     let _staged = aggregates
         .stage_hook_invocation(

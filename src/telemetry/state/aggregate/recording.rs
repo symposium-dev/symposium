@@ -29,13 +29,47 @@ use stages::InvocationStages;
 /// observations unrepresentable at this boundary.
 // Intentionally omit `Debug`: this value borrows a raw vendor session id.
 pub(in crate::telemetry) struct HookInvocationMetricObservation<'a> {
-    pub(in crate::telemetry) agent: HookAgent,
-    pub(in crate::telemetry) hook: HookSurface,
-    pub(in crate::telemetry) outcome: HookOutcome,
-    pub(in crate::telemetry) duration: Duration,
-    pub(in crate::telemetry) vendor_session_id: Option<&'a VendorSessionId>,
-    pub(in crate::telemetry) plugin_attempts: Vec<PluginHookInvocationObservation>,
-    pub(in crate::telemetry) extension: Option<ExtensionInvocationObservation>,
+    agent: HookAgent,
+    hook: HookSurface,
+    outcome: HookOutcome,
+    duration: Duration,
+    vendor_session_id: Option<&'a VendorSessionId>,
+    plugin_attempts: Vec<PluginHookInvocationObservation>,
+    extension: Option<ExtensionInvocationObservation>,
+}
+
+impl<'a> HookInvocationMetricObservation<'a> {
+    /// Admit one hook observation covered by the version 1 capability matrix.
+    ///
+    /// Unsupported agent/surface pairs produce no telemetry observation, and
+    /// agents without session identifiers cannot contribute one. This keeps
+    /// capability filtering at the typed producer boundary instead of relying
+    /// on every recorder caller to repeat it.
+    #[must_use]
+    pub(in crate::telemetry) fn admit(
+        agent: HookAgent,
+        hook: HookSurface,
+        outcome: HookOutcome,
+        duration: Duration,
+        vendor_session_id: Option<&'a VendorSessionId>,
+        plugin_attempts: Vec<PluginHookInvocationObservation>,
+        extension: Option<ExtensionInvocationObservation>,
+    ) -> Option<Self> {
+        let vendor_session_id = if agent.supplies_session_id() {
+            vendor_session_id
+        } else {
+            None
+        };
+        agent.supports_surface(hook).then_some(Self {
+            agent,
+            hook,
+            outcome,
+            duration,
+            vendor_session_id,
+            plugin_attempts,
+            extension,
+        })
+    }
 }
 
 /// One plugin whose preparation began during a top-level hook invocation.
