@@ -259,6 +259,7 @@ fn inspect_host(
     var: &impl Fn(&str) -> Option<OsString>,
 ) -> anyhow::Result<PreparedHost> {
     let api_key = credential::claude(var)?;
+    credential::preflight(api_key.name(), var)?;
     let path = var("PATH").context("PATH is not set")?;
     let srt = host::srt(&path)?;
     let machine = Machine::new(Vec::new(), &checkout.root, &host::sysroot()?)?;
@@ -405,6 +406,46 @@ fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_rejected_credential_stops_before_a_batch_starts() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut [0; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let temp = tempfile::TempDir::new().unwrap();
+        let eval_root = temp.path().join("eval");
+        let request = Request {
+            task: TaskName::new("formatting").unwrap(),
+            model: "a-model".to_owned(),
+            symposium_bin: None,
+            eval_root: Some(eval_root.clone()),
+        };
+        let error = prepare(&request, &Checkout::in_repository(), &|name| match name {
+            "PATH" => std::env::var_os(name),
+            "CLAUDE_CODE_OAUTH_TOKEN" => Some("sk-ant-oat01-invalid".into()),
+            "SYMPOSIUM_EVAL_TEST_API_URL" => Some(url.clone().into()),
+            _ => None,
+        })
+        .err()
+        .unwrap();
+
+        assert_eq!(
+            error.to_string(),
+            "CLAUDE_CODE_OAUTH_TOKEN is invalid or expired; set a valid credential"
+        );
+        assert!(!eval_root.exists());
+    }
 
     fn symposium_build() -> SymposiumBuild {
         SymposiumBuild {
