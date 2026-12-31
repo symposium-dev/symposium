@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use symposium::config::PluginRef;
 use symposium_testlib::{TestMode, with_fixture};
 
 /// A desired skill remains installed when refreshing its source fails.
@@ -1604,7 +1605,11 @@ async fn sync_skips_an_unknown_agent() {
         TestMode::SimulationOnly,
         &["auto-enable0"],
         async |mut ctx| {
-            ctx.sym.config.plugins.auto_enable.push("crate-a".into());
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push(PluginRef::new("cargo", "crate-a"));
             configure_unknown_agent(&mut ctx)?;
             ctx.symposium(&["sync"]).await?;
 
@@ -1987,7 +1992,11 @@ async fn auto_enable_admits_a_dependencys_embedded_skills() {
                 "an unconsented dependency plugin must not install anything"
             );
 
-            ctx.sym.config.plugins.auto_enable.push("crate-a".into());
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push(PluginRef::new("cargo", "crate-a"));
             ctx.sym.save_config()?;
             ctx.symposium(&["sync"]).await?;
 
@@ -2028,9 +2037,10 @@ async fn dormant_plugin_activates_only_once_used() {
                 .config
                 .plugins
                 .used
-                .push(symposium::config::UseEntry::global(
-                    "gateless-plugin".into(),
-                ));
+                .push(symposium::config::UseEntry::global(PluginRef::new(
+                    "user-plugins",
+                    "gateless-plugin",
+                )));
             ctx.sym.save_config()?;
             ctx.symposium(&["sync"]).await?;
 

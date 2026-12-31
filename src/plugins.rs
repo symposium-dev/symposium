@@ -1398,10 +1398,9 @@ pub async fn resolve_active_plugins(
     // each resolved by the package managers.
     if let Some(root) = workspace_root {
         let used = crate::discovery::used(sym, root, &names).await;
-        worklist.extend(
-            crate::discovery::enabled_dependencies(sym, pms, ctx.deps, &used, &spellings, update)
-                .await,
-        );
+        worklist.extend(crate::discovery::enabled_dependencies(
+            sym, pms, ctx.deps, &used, &spellings,
+        ));
     }
 
     // Fixed-point: resolve each id through the set, record any new plugin, and

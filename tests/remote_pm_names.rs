@@ -50,7 +50,7 @@ async fn configured_cargo_preserves_disable_name_equivalence() {
         .spellings(&sym.config.plugins)
         .await;
     assert!(
-        sym.config.plugins.is_auto_enabled(&id, &deps, &spellings),
+        sym.config.plugins.is_auto_enabled(&id, &spellings),
         "the wildcard enables the package unless disable takes precedence"
     );
     assert!(

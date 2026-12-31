@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use symposium::audits::digest::payload_digest;
 use symposium::audits::{Answer, AuditIndex, Verdict};
-use symposium::config::{RegistryConfig, Symposium, UseEntry};
+use symposium::config::{PluginRef, RegistryConfig, Symposium, UseEntry};
 use symposium::discovery::{DiscoveredPlugin, Discovery};
 use symposium::status_command::{StatusEntry, StatusState};
 use symposium_testlib::{HookStep, TestContext, TestMode, with_fixture};
@@ -118,10 +118,10 @@ type Grant = (&'static str, fn(&mut Symposium));
 fn grants() -> Vec<Grant> {
     vec![
         ("auto-enable", |sym| {
-            sym.config.plugins.auto_enable = vec!["crate-d".into()];
+            sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate-d")];
         }),
         ("use", |sym| {
-            sym.config.plugins.used = vec![UseEntry::global("crate-d".into())];
+            sym.config.plugins.used = vec![UseEntry::global(PluginRef::new("cargo", "crate-d"))];
         }),
         ("none", |_| {}),
     ]
@@ -222,7 +222,7 @@ async fn disable_outranks_a_revocation() {
     with_fixture(TestMode::SimulationOnly, &["audits0"], async |mut ctx| {
         ctx.symposium(&["init", "--add-agent", "claude"]).await?;
         let skills = skill_dirs(&ctx);
-        ctx.sym.config.plugins.auto_enable = vec!["crate-d".into()];
+        ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate-d")];
         ctx.sym.config.plugins.disable = vec!["crate_d".into()];
         write_audits(
             &mut ctx.sym,
@@ -251,7 +251,7 @@ async fn disable_outranks_a_revocation() {
 #[tokio::test]
 async fn status_says_an_active_payload_is_audited() {
     with_fixture(TestMode::SimulationOnly, &["audits0"], async |mut ctx| {
-        ctx.sym.config.plugins.auto_enable = vec!["crate-d".into()];
+        ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate-d")];
         let entry = status(&ctx).await;
         assert_eq!(entry.audit, None, "the list was never fetched: {entry:?}");
 
@@ -454,7 +454,7 @@ async fn a_revoked_crate_leaves_hook_stdout_alone() {
         ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
         ctx.symposium(&["init", "--add-agent", "claude"]).await?;
         let skills = skill_dirs(&ctx);
-        ctx.sym.config.plugins.auto_enable = vec!["crate-d".into()];
+        ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate-d")];
         let file = write_audits(
             &mut ctx.sym,
             "crate-d",
@@ -501,7 +501,8 @@ async fn a_revocation_removes_installed_skills_even_when_a_registry_is_unreadabl
         with_fixture(TestMode::SimulationOnly, &["audits0"], async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
             let skills = skill_dirs(&ctx);
-            ctx.sym.config.plugins.used = vec![UseEntry::global("crate-d".into())];
+            ctx.sym.config.plugins.used =
+                vec![UseEntry::global(PluginRef::new("cargo", "crate-d"))];
             ctx.symposium(&["sync"]).await?;
             assert_eq!(installed(&skills, "d-guidance").len(), 1);
 
@@ -584,7 +585,8 @@ async fn retiring_a_revoked_crate_runs_none_of_its_predicates() {
                     1,
                 ),
             )?;
-            ctx.sym.config.plugins.used = vec![UseEntry::global("crate-d".into())];
+            ctx.sym.config.plugins.used =
+                vec![UseEntry::global(PluginRef::new("cargo", "crate-d"))];
             ctx.symposium(&["sync"]).await?;
             assert_eq!(installed(&skills, "d-guidance").len(), 1);
             // The predicates do run while the crate is active: the markers
@@ -635,7 +637,8 @@ async fn a_revocation_unregisters_the_crates_mcp_servers_at_user_scope() {
                 "[[mcp_servers]]\nname = \"d-server\"\ncommand = \"/usr/bin/true\"\n\
                  args = []\nenv = []\n",
             )?;
-            ctx.sym.config.plugins.used = vec![UseEntry::global("crate-d".into())];
+            ctx.sym.config.plugins.used =
+                vec![UseEntry::global(PluginRef::new("cargo", "crate-d"))];
             ctx.symposium(&["sync"]).await?;
 
             let file = ctx.sym.home_dir().join(".claude.json");
@@ -742,7 +745,7 @@ async fn content_in_the_list_is_never_loaded_as_a_plugin() {
     with_fixture(TestMode::SimulationOnly, &["audits0"], async |mut ctx| {
         ctx.symposium(&["init", "--add-agent", "claude"]).await?;
         let skills = skill_dirs(&ctx);
-        ctx.sym.config.plugins.used = vec![UseEntry::global("crate-d".into())];
+        ctx.sym.config.plugins.used = vec![UseEntry::global(PluginRef::new("cargo", "crate-d"))];
         write_audits(
             &mut ctx.sym,
             "crate-d",

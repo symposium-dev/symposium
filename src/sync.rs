@@ -557,18 +557,11 @@ pub(crate) async fn sync_disabling(
         &crate::discovery::Names::new(&registry.plugins, &dep_ids, pms),
     )
     .await;
-    for (entry, reason) in &used.unresolved {
-        tracing::info!(
-            report = %crate::report::ReportEvent::Warning {
-                message: format!("`[plugins] use` entry `{entry}` {reason}"),
-            },
-        );
-    }
     let predicate_cache_path =
         crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), &project_root);
     let mut ctx =
         crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
-            .with_used(&used.plugins)
+            .with_used(&used)
             .with_cwd(ws.start())
             .with_disk_cache(&predicate_cache_path);
 

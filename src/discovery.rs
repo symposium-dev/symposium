@@ -133,25 +133,7 @@ impl Discovery {
     }
 }
 
-/// What a bare `[plugins] use` name means in one workspace.
-///
-/// A bare name names the one package manager it can mean, looking nearest
-/// first:
-///
-/// 1. a registry plugin of that name;
-/// 2. a dependency of that name;
-/// 3. an ecosystem transport, which can load a package that is no dependency.
-///
-/// The first of these with a match answers, so a recommendation and a crate
-/// on crates.io sharing a name is not an ambiguity. Matches from more than one
-/// package manager there are, and the entry enables nothing until it names its
-/// `pm`, rather than enabling a plugin the user may not have meant. A registry
-/// plugin answers whether or not it is dormant: a bare name that once woke it
-/// must not start loading a crate of that name when the plugin gains a gate.
-///
-/// Names compare under the
-/// [`canonical_name`](crate::pm::PackageManager::canonical_name) of the
-/// package manager each candidate belongs to.
+/// Look up CLI queries and configured aliases using each PM's naming rules.
 pub struct Names<'a> {
     registry: Vec<&'a PackageId>,
     deps: &'a [PackageId],
@@ -237,71 +219,24 @@ impl<'a> Names<'a> {
             .await;
     }
 
-    /// `entry` naming its package manager, spelled the way that package
-    /// manager reports the package when it is known here; `None` for a bare
-    /// name that no registry plugin or dependency has, which only an
-    /// ecosystem package manager can answer for ([`enabled_dependencies`]).
-    /// A bare name that could mean more than one is an error listing the
-    /// package managers it could mean. A wildcard is left bare: it names every
-    /// package manager's packages.
-    pub async fn qualify(&self, entry: &PluginRef) -> Result<Option<PluginRef>, String> {
-        if entry.name == "*" {
-            return Ok(Some(entry.clone()));
+    /// Preserve the spelling returned by the selected PM when available.
+    /// A lookup failure cannot redirect a grant to another PM.
+    pub async fn resolve(&self, entry: &PluginRef) -> PluginRef {
+        if entry.name != "*"
+            && let Ok(found) = self.nearest(&entry.name, entry.pm.as_deref()).await
+            && let [id] = found.as_slice()
+        {
+            return PluginRef::new(&id.pm, &id.name);
         }
-        let found = self.nearest(&entry.name, entry.pm.as_deref()).await;
-        if let Some(pm) = &entry.pm {
-            // A qualified grant already identifies its PM. If alias lookup
-            // fails, keep that explicit spelling and never try another PM.
-            return Ok(Some(
-                match found.as_deref().ok().and_then(|ids| ids.first()) {
-                    Some(id) => PluginRef::new(pm, &id.name),
-                    None => entry.clone(),
-                },
-            ));
-        }
-        unique_match(found?)
+        entry.clone()
     }
-}
-
-/// Bare grants require a single known answer, including when the only
-/// candidates are cached packages outside the dependency graph.
-fn unique_match(found: Vec<PackageId>) -> Result<Option<PluginRef>, String> {
-    match found.as_slice() {
-        [id] => Ok(Some(PluginRef::new(&id.pm, &id.name))),
-        [] => Ok(None),
-        _ => {
-            let pms = found
-                .iter()
-                .map(|id| format!("`{}`", id.pm))
-                .collect::<Vec<_>>()
-                .join(" or ");
-            Err(format!("could be from {pms}, add `pm` to say which"))
-        }
-    }
-}
-
-/// The `use` entries that apply in one workspace, resolved by [`Names`].
-#[derive(Debug, Default)]
-pub struct Used {
-    /// What they enable, each naming its package manager.
-    pub plugins: Vec<PluginRef>,
-    /// Bare names no registry plugin or dependency has, left for the ecosystem
-    /// package managers to say whether they have one
-    /// ([`enabled_dependencies`]).
-    pub unknown: Vec<PluginRef>,
-    /// An ambiguous or incomplete lookup cannot grant consent.
-    pub unresolved: Vec<(PluginRef, String)>,
 }
 
 /// Resolve the `use` entries that apply in `workspace_root`.
-pub async fn used(sym: &Symposium, workspace_root: &Path, names: &Names<'_>) -> Used {
-    let mut used = Used::default();
+pub async fn used(sym: &Symposium, workspace_root: &Path, names: &Names<'_>) -> Vec<PluginRef> {
+    let mut used = Vec::new();
     for entry in sym.config.plugins.used_in(workspace_root) {
-        match names.qualify(entry).await {
-            Ok(Some(plugin)) => used.plugins.push(plugin),
-            Ok(None) => used.unknown.push(entry.clone()),
-            Err(reason) => used.unresolved.push((entry.clone(), reason)),
-        }
+        used.push(names.resolve(entry).await);
     }
     used
 }
@@ -317,11 +252,7 @@ pub async fn used_plugins(
     pms: &PmRegistry,
 ) -> Vec<PluginRef> {
     match workspace_root {
-        Some(root) => {
-            used(sym, root, &Names::new(registry, deps, pms))
-                .await
-                .plugins
-        }
+        Some(root) => used(sym, root, &Names::new(registry, deps, pms)).await,
         None => Vec::new(),
     }
 }
@@ -374,7 +305,6 @@ pub async fn discover(
                 revocation,
                 &plugin.canonical,
                 used,
-                dep_ids,
                 spellings,
                 chained.get(&pms.identity(&plugin.canonical)),
             );
@@ -463,88 +393,39 @@ async fn chained_dependencies(
 /// `spellings` what the other entries name here ([`Names::spellings`]). An
 /// entry counts here only when it names one of the package managers in `pms`
 /// that is not a trust root. One naming a registry wakes a dormant registry plugin
-/// where it already is, so there is nothing to load. A bare name no registry
-/// plugin or dependency has is looked for in each ecosystem package manager
-/// ([`PmInstance::find`](crate::pm::PmInstance::find)) at `update`: under
-/// [`UpdateLevel::None`] only on disk, so a hook never searches; found by
-/// exactly one, it is that package; by several, it is ambiguous and enables
-/// nothing; by none, it is skipped.
-pub async fn enabled_dependencies(
+/// where it already is, so there is nothing to load.
+pub fn enabled_dependencies(
     sym: &Symposium,
     pms: &PmRegistry,
     dep_ids: &[PackageId],
-    used: &Used,
+    used: &[PluginRef],
     spellings: &Spellings,
-    update: UpdateLevel,
 ) -> Vec<PackageId> {
     let plugins = &sym.config.plugins;
-    let mut found = Vec::new();
-    for entry in &used.unknown {
-        match find_unknown(pms, entry, update).await {
-            Ok(Some(plugin)) => found.push(plugin),
-            Ok(None) => {}
-            Err(reason) => {
-                tracing::warn!(%entry, %reason, "unresolved `use` entry enables nothing")
-            }
-        }
-    }
-    let used: Vec<&PluginRef> = used.plugins.iter().chain(&found).collect();
     let mut ids: Vec<PackageId> = dep_ids
         .iter()
         .filter(|id| !plugins.is_disabled(id, spellings))
-        .filter(|id| {
-            plugins.is_auto_enabled(id, dep_ids, spellings) || used.iter().any(|u| u.matches(id))
-        })
+        .filter(|id| plugins.is_auto_enabled(id, spellings) || used.iter().any(|u| u.matches(id)))
         .map(|id| PackageId::any_version(&id.pm, &id.name))
         .collect();
 
-    for used in used {
+    for entry in used {
         // A wildcard names dependencies, which the first pass covered.
-        let Some(pm) = used.pm.as_deref().filter(|_| used.name != "*") else {
+        let Some(pm) = entry.pm.as_deref().filter(|_| entry.name != "*") else {
             continue;
         };
         if !pms.instances().any(|i| !i.trusted && i.name == pm) {
             continue;
         }
-        let id = PackageId::any_version(pm, &used.name);
+        let id = PackageId::any_version(pm, &entry.name);
         let known =
-            plugins.is_disabled(&id, spellings) || ids.iter().any(|known| used.matches(known));
+            plugins.is_disabled(&id, spellings) || ids.iter().any(|known| entry.matches(known));
         if !known {
             ids.push(id);
         }
     }
 
     ids
-}
-
-/// Search only the selected ecosystem PMs. A failed transport cannot
-/// establish that a competing name is absent.
-pub(crate) async fn available(
-    pms: &PmRegistry,
-    name: &str,
-    pm: Option<&str>,
-    update: UpdateLevel,
-) -> Result<Vec<PackageId>, String> {
-    let mut found = Vec::new();
-    for inst in pms
-        .instances()
-        .filter(|inst| !inst.trusted && pm.is_none_or(|pm| pm == inst.name))
-    {
-        if let Some(id) = inst.find(name, update).await {
-            found.push(id);
-        } else if inst.has_failed() {
-            return Err(format!("could not look up `{name}` with `{}`", inst.name));
-        }
-    }
-    Ok(found)
-}
-
-pub(crate) async fn find_unknown(
-    pms: &PmRegistry,
-    entry: &PluginRef,
-    update: UpdateLevel,
-) -> Result<Option<PluginRef>, String> {
-    unique_match(available(pms, &entry.name, entry.pm.as_deref(), update).await?)
 }
 
 /// Run [`discover`] for the workspace `deps` points at, against the plugins
@@ -556,7 +437,7 @@ pub async fn discover_for(sym: &Symposium, ws: &Arc<Workspace>) -> Discovery {
     };
     let registry = crate::plugins::load_registry_with_workspace(sym, Some(&workspace)).await;
     let names = Names::new(&registry.plugins, ws.dep_ids().await, ws.pms());
-    let used = used(sym, &workspace.root, &names).await.plugins;
+    let used = used(sym, &workspace.root, &names).await;
     let spellings = names.spellings(&sym.config.plugins).await;
     discover(sym, ws, &registry, &used, &spellings).await
 }
@@ -779,7 +660,6 @@ fn decide(
     revocation: Option<Revocation>,
     id: &PackageId,
     used: &[PluginRef],
-    deps: &[PackageId],
     spellings: &Spellings,
     chained_by: Option<&String>,
 ) -> Enablement {
@@ -795,7 +675,7 @@ fn decide(
         Enablement::Revoked(revocation)
     } else if used.iter().any(|entry| entry.matches(id)) {
         Enablement::Used
-    } else if plugins.is_auto_enabled(id, deps, spellings) {
+    } else if plugins.is_auto_enabled(id, spellings) {
         Enablement::AutoEnabled
     } else if let Some(by) = chained_by {
         Enablement::Chained(by.clone())
@@ -872,7 +752,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                auto-enable = ["widget_lib"]
+                auto-enable = [{ pm = "cargo", name = "widget_lib" }]
             "#},
         );
 
@@ -918,8 +798,8 @@ mod tests {
         });
         for config in [
             "",
-            "[plugins]\nuse = [\"widget-lib\"]",
-            "[plugins]\nauto-enable = [\"widget-lib\"]",
+            "[plugins]\nuse = [{ pm = \"cargo\", name = \"widget-lib\" }]",
+            "[plugins]\nauto-enable = [{ pm = \"cargo\", name = \"widget-lib\" }]",
         ] {
             let found = discover_for(&sym_with_audits(tmp.path(), config, revoke), &ws).await;
             assert!(found.candidates.is_empty(), "{config}");
@@ -932,7 +812,7 @@ mod tests {
 
         let sym = sym_with_audits(
             tmp.path(),
-            "[plugins]\nuse = [\"widget-lib\"]\ndisable = [\"widget-lib\"]",
+            "[plugins]\nuse = [{ pm = \"cargo\", name = \"widget-lib\" }]\ndisable = [\"widget-lib\"]",
             revoke,
         );
         let found = discover_for(&sym, &ws).await;
@@ -1039,7 +919,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                use = ["widget-lib"]
+                use = [{ pm = "cargo", name = "widget-lib" }]
             "#},
         );
         let found = discover_for(&sym, &ws).await;
@@ -1067,7 +947,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                use = ["widget-lib"]
+                use = [{ pm = "reg", name = "widget-lib" }]
 
                 [[registry]]
                 name = "reg"
@@ -1079,7 +959,7 @@ mod tests {
         std::fs::write(entry.join("Symposium.toml"), "name = \"widget-lib\"\n").unwrap();
         let registry = crate::plugins::load_registry(&sym).await;
         let names = Names::new(&registry.plugins, ws.dep_ids().await, ws.pms());
-        let used = used(&sym, tmp.path(), &names).await.plugins;
+        let used = used(&sym, tmp.path(), &names).await;
         let spellings = names.spellings(&sym.config.plugins).await;
 
         let found = discover(&sym, &ws, &registry, &used, &spellings).await;
@@ -1236,7 +1116,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                use = [{ name = "widget-lib", workspace = "/elsewhere" }]
+                use = [{ pm = "cargo", name = "widget-lib", workspace = "/elsewhere" }]
             "#},
         );
 
@@ -1266,7 +1146,7 @@ mod tests {
         let names = Names::new(&[], deps, pms);
         let used = used(sym, root, &names).await;
         let spellings = names.spellings(&sym.config.plugins).await;
-        enabled_dependencies(sym, pms, deps, &used, &spellings, UpdateLevel::None).await
+        enabled_dependencies(sym, pms, deps, &used, &spellings)
     }
 
     /// [`enabled_with`] against [`cached_crates`].
@@ -1285,7 +1165,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                use = ["published-crate"]
+                use = [{ pm = "cargo", name = "published-crate" }]
             "#},
         );
         let registry = crate::plugins::load_registry(&sym).await;
@@ -1308,7 +1188,7 @@ mod tests {
         assert_eq!(network.load(std::sync::atomic::Ordering::SeqCst), 0);
 
         active_at(UpdateLevel::Check).await;
-        assert_eq!(network.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(network.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -1318,8 +1198,8 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                auto-enable = ["serde"]
-                use = ["tokio"]
+                auto-enable = [{ pm = "cargo", name = "serde" }]
+                use = [{ pm = "cargo", name = "tokio" }]
                 disable = ["clap"]
             "#},
         );
@@ -1336,14 +1216,16 @@ mod tests {
             cargo(&["serde", "tokio"])
         );
 
-        // A bare name two package managers' dependencies share consents to
-        // neither.
+        // The Cargo approval never covers npm's package of the same name.
         let deps = [
             deps.as_slice(),
             &[PackageId::new("npm", "serde", ANY_VERSION)],
         ]
         .concat();
-        assert_eq!(enabled(&sym, &deps, tmp.path()).await, cargo(&["tokio"]));
+        assert_eq!(
+            enabled(&sym, &deps, tmp.path()).await,
+            cargo(&["serde", "tokio"])
+        );
     }
 
     fn registry_plugin(pm: &str, name: &str, dormant: bool) -> crate::plugins::Plugin {
@@ -1380,7 +1262,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                auto-enable = ["widget_lib"]
+                auto-enable = [{ pm = "cargo", name = "widget_lib" }]
                 disable = ["noisy_crate", "my_plugin", "chained_crate"]
             "#},
         );
@@ -1394,7 +1276,7 @@ mod tests {
         let plugins = &sym.config.plugins;
         let mut spellings = names.spellings(plugins).await;
 
-        assert!(plugins.is_auto_enabled(&deps[0], &deps, &spellings));
+        assert!(plugins.is_auto_enabled(&deps[0], &spellings));
         assert!(plugins.is_disabled(&deps[1], &spellings));
         assert!(!plugins.is_disabled(&registry[0].canonical, &spellings));
 
@@ -1404,7 +1286,7 @@ mod tests {
         assert!(plugins.is_disabled(&chained, &spellings));
         // Without asking, only the spelling written matches.
         let exact = crate::config::Spellings::default();
-        assert!(!plugins.is_auto_enabled(&deps[0], &deps, &exact));
+        assert!(!plugins.is_auto_enabled(&deps[0], &exact));
         assert!(!plugins.is_disabled(&deps[1], &exact));
     }
 
@@ -1414,9 +1296,7 @@ mod tests {
     #[tokio::test]
     async fn a_bare_name_resolves_nearest_first() {
         let tmp = tempfile::tempdir().unwrap();
-        let npm = "\n[[package-manager]]\nname = \"npm\"\ncommand = \"/nonexistent/pm\"\n";
         let cargo_only = sym_with(tmp.path(), "");
-        let with_npm = sym_with(tmp.path(), npm);
         let registry = [
             registry_plugin("recs", "rtk", true),
             registry_plugin("recs", "serde", false),
@@ -1430,52 +1310,22 @@ mod tests {
             PackageId::new(CARGO_PM, "shared", "1.0.0"),
             PackageId::new("npm", "shared", "1.0.0"),
         ];
-        let qualify = async |sym: &Symposium, name: &str| {
-            let pms = sym.detached_managers();
-            Names::new(&registry, &deps, &pms)
-                .qualify(&PluginRef::bare(name))
-                .await
-        };
-
-        // A recommendation outranks the crate of its name, dormant or not, so
-        // a bare name that woke one never starts loading the crate instead.
-        assert_eq!(
-            qualify(&cargo_only, "rtk").await,
-            Ok(Some(PluginRef::new("recs", "rtk")))
-        );
-        assert_eq!(
-            qualify(&cargo_only, "serde").await,
-            Ok(Some(PluginRef::new("recs", "serde")))
-        );
-        assert_eq!(
-            qualify(&cargo_only, "tokio").await,
-            Ok(Some(PluginRef::new(CARGO_PM, "tokio")))
-        );
-        // A name no registry plugin or dependency has is left for the
-        // ecosystem package managers to say whether they have it.
-        assert_eq!(qualify(&cargo_only, "anyhow").await, Ok(None));
-        // Two matches in the nearest tier are ambiguous.
-        assert_eq!(
-            qualify(&cargo_only, "twice").await,
-            Err("could be from `more-recs` or `recs`, add `pm` to say which".into())
-        );
-        assert_eq!(
-            qualify(&cargo_only, "shared").await,
-            Err("could be from `cargo` or `npm`, add `pm` to say which".into())
-        );
-        // An unavailable manager cannot rule out a match. Falling back
-        // to another ecosystem here would change what the user enabled.
-        assert!(qualify(&with_npm, "anyhow").await.is_err());
-        // A qualified entry and a wildcard are left as they are.
         let pms = cargo_only.detached_managers();
         let names = Names::new(&registry, &deps, &pms);
+        for name in ["rtk", "serde"] {
+            let found = names.nearest(name, None).await.unwrap();
+            assert_eq!(found, [PackageId::any_version("recs", name)]);
+        }
         assert_eq!(
-            names.qualify(&PluginRef::new("npm", "shared")).await,
-            Ok(Some(PluginRef::new("npm", "shared")))
+            names.nearest("tokio", None).await.unwrap(),
+            [deps[2].clone()]
         );
+        assert!(names.nearest("anyhow", None).await.unwrap().is_empty());
+        assert_eq!(names.nearest("twice", None).await.unwrap().len(), 2);
+        assert_eq!(names.nearest("shared", None).await.unwrap(), deps[3..]);
         assert_eq!(
-            names.qualify(&PluginRef::bare("*")).await,
-            Ok(Some(PluginRef::bare("*")))
+            names.nearest("shared", Some("npm")).await.unwrap(),
+            [deps[4].clone()]
         );
     }
 
@@ -1551,17 +1401,12 @@ mod tests {
         );
         assert_eq!(plugins.disable, vec![PluginRef::new("npm", "is-odd")]);
         let cargo_left_pad = PackageId::any_version(CARGO_PM, "left-pad");
-        assert!(!plugins.is_auto_enabled(
-            &cargo_left_pad,
-            std::slice::from_ref(&cargo_left_pad),
-            &crate::config::Spellings::default()
-        ));
+        assert!(!plugins.is_auto_enabled(&cargo_left_pad, &crate::config::Spellings::default()));
     }
 
     /// `use`-ing a crate that isn't a workspace dependency still enables it, so
     /// sync loads its plugin from the registry. `auto-enable` does not: it is
-    /// consent for dependencies you already have. A `use` name no package
-    /// manager has is skipped.
+    /// consent for dependencies you already have.
     #[tokio::test]
     async fn use_enables_a_non_dependency_crate_but_auto_enable_does_not() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1569,8 +1414,11 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                auto-enable = ["not-a-dep-autoenable"]
-                use = ["my-skills-crate", "ghost", { name = "scoped-crate", workspace = "/elsewhere" }]
+                auto-enable = [{ pm = "cargo", name = "not-a-dep-autoenable" }]
+                use = [
+                    { pm = "cargo", name = "my-skills-crate" },
+                    { pm = "cargo", name = "scoped-crate", workspace = "/elsewhere" },
+                ]
             "#},
         );
         // Only `anyhow` is an actual dependency; the rest are not.
@@ -1590,7 +1438,7 @@ mod tests {
             tmp.path(),
             indoc! {r#"
                 [plugins]
-                use = ["serde"]
+                use = [{ pm = "cargo", name = "serde" }]
             "#},
         );
         let deps = [PackageId::new(CARGO_PM, "serde", "1.0.210")];
@@ -1604,7 +1452,7 @@ mod tests {
         let used = async |entry: &str| {
             let tmp = tempfile::tempdir().unwrap();
             let config = format!(
-                "[plugins]\nuse = [\"{entry}\"]\n\n[[registry]]\nname = \"reg\"\npath = \"reg\"\n"
+                "[plugins]\nuse = [{{ pm = \"reg\", name = \"{entry}\" }}]\n\n[[registry]]\nname = \"reg\"\npath = \"reg\"\n"
             );
             let sym = sym_with(tmp.path(), &config);
             let entry_dir = tmp.path().join("config/reg/my-plugin");

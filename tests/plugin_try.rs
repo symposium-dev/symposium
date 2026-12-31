@@ -263,7 +263,7 @@ async fn try_checks_a_gated_plugin_the_user_enabled_everywhere() {
         &["plugin-try0"],
         async |mut ctx| {
             init(&mut ctx).await?;
-            let own = symposium::config::UseEntry::global("gated-kit".into());
+            let own = symposium::config::UseEntry::global(symposium::config::PluginRef::new("user-plugins", "gated-kit"));
             ctx.sym.config.plugins.used.push(own);
             ctx.sym.save_config()?;
             fake_agent(&ctx, "codex", "[]");
@@ -372,20 +372,19 @@ async fn try_remove_keeps_a_use_entry_it_did_not_add() {
         &["plugin-try0"],
         async |mut ctx| {
             init(&mut ctx).await?;
-            let config_path = ctx.sym.config_dir().join("config.toml");
-            let own = format!("{}\n[plugins]\nuse = [\"gated-kit\"]\n", config(&ctx));
-            std::fs::write(&config_path, &own)?;
-            ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+            let own = symposium::config::UseEntry::global(symposium::config::PluginRef::new(
+                "user-plugins",
+                "gated-kit",
+            ));
+            ctx.sym.config.plugins.used.push(own.clone());
+            ctx.sym.save_config()?;
             let kit = plugin_path(&ctx, "gated-kit");
 
             ctx.symposium(&["plugin", "try", &kit]).await?;
             ctx.symposium(&["plugin", "try", "--remove", &kit]).await?;
 
-            assert!(
-                config(&ctx).contains(r#"use = ["gated-kit"]"#),
-                "{}",
-                config(&ctx)
-            );
+            let saved = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+            assert_eq!(saved.config.plugins.used, [own]);
             Ok(())
         },
     )
@@ -431,7 +430,10 @@ async fn try_remove_preserves_preexisting_dormant_enablement() {
         async |mut ctx| {
             let kit = plugin_path(&ctx, "dormant-kit");
             without_cargo(&mut ctx)?;
-            let own = symposium::config::UseEntry::global("dormant-kit".into());
+            let own = symposium::config::UseEntry::global(symposium::config::PluginRef::new(
+                "user-plugins",
+                "dormant-kit",
+            ));
             ctx.sym.config.plugins.used.push(own.clone());
             ctx.sym.save_config()?;
 

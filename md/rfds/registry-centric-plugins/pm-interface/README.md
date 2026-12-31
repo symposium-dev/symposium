@@ -271,10 +271,9 @@ manifest is required to declare.
 The pair is qualified by PM so that two ecosystems using the same word do not
 collide, and so that a name always identifies exactly one thing.
 
-The `pm` half may be left out. A name on its own usually identifies one plugin,
-and when it does it should just work: `use = ["rtk"]` wakes the one plugin
-called `rtk`. Only a name that could mean plugins from more than one PM needs
-qualifying, and Symposium says so rather than guessing which was meant.
+Named `use` and `auto-enable` entries require both fields. The CLI accepts
+a bare query such as `symposium use rtk` and saves the selected PM and name.
+A bare `disable` applies across all PMs.
 
 This is what makes a trusted source overridable. Recommendations are enabled
 without asking, which is the point of them, but a user who does not want a

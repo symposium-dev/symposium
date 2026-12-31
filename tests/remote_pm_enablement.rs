@@ -161,8 +161,8 @@ async fn auto_enabled_noncargo_dependencies_install_skills_and_mcp() {
             let content = content(&root)?;
             let ws = workspace(&root, &content, "ok", "demo")?;
             let skill = root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md");
-            for entry in ["*", "widget_lib"] {
-                ctx.sym.config.plugins.auto_enable = vec![entry.into()];
+            for entry in [PluginRef::bare("*"), PluginRef::new("demo", "widget_lib")] {
+                ctx.sym.config.plugins.auto_enable = vec![entry.clone()];
                 ctx.sym.config.plugins.disable.clear();
                 let discovered = symposium::discovery::discover_for(&ctx.sym, &ws).await;
                 assert_eq!(discovered.auto_enabled.len(), 1, "{discovered:?}");
@@ -197,7 +197,7 @@ async fn consent_preserves_distinct_noncargo_names_and_survives_reload() {
             let root = ctx.workspace_root.clone().unwrap();
             let content = content(&root)?;
             let ws = workspace(&root, &content, "ok", "demo")?;
-            ctx.sym.config.plugins.auto_enable = vec!["widget-lib".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("demo", "widget-lib")];
             ctx.sym.config.plugins.disable = vec!["widget-lib".into()];
             let discovery = symposium::discovery::discover_for(&ctx.sym, &ws).await;
             assert_eq!(discovery.candidates.len(), 1);
@@ -208,7 +208,7 @@ async fn consent_preserves_distinct_noncargo_names_and_survives_reload() {
             assert_eq!(
                 saved.config.plugins.auto_enable,
                 [
-                    PluginRef::bare("widget-lib"),
+                    PluginRef::new("demo", "widget-lib"),
                     PluginRef::new("demo", "widget_lib")
                 ]
             );

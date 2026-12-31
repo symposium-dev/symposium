@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use symposium::audits::AuditIndex;
 use symposium::audits::digest::payload_digest;
-use symposium::config::{Symposium, UseEntry};
+use symposium::config::{PluginRef, Symposium, UseEntry};
 use symposium::pm::PackageId;
 use symposium::status_command::{StatusEntry, StatusState};
 use symposium_testlib::{TestContext, TestMode, with_fixture};
@@ -111,8 +111,8 @@ async fn a_used_crate_that_is_not_a_dependency_can_be_revoked() {
     with_fixture(TestMode::SimulationOnly, &["audits0"], async |mut ctx| {
         ctx.symposium(&["init", "--add-agent", "claude"]).await?;
         ctx.sym.config.plugins.used = vec![
-            UseEntry::global("crate-x".into()),
-            UseEntry::global("crate-y".into()),
+            UseEntry::global(PluginRef::new("cargo", "crate-x")),
+            UseEntry::global(PluginRef::new("cargo", "crate-y")),
         ];
 
         // Without a revocation the cached crate loads.
@@ -141,7 +141,7 @@ async fn a_used_crate_that_is_not_a_dependency_can_be_revoked() {
         // through to the ordinary line.
         let y = status(&ctx, "crate-y").await;
         assert_eq!(y.state, StatusState::Dormant, "{y:?}");
-        assert!(y.root.contains("cached crate"), "{y:?}");
+        assert!(y.root.contains("local cache"), "{y:?}");
         assert_eq!(y.version, None);
         Ok(())
     })

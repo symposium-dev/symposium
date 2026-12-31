@@ -164,6 +164,25 @@ impl PluginsConfig {
         *self == Self::default()
     }
 
+    // FIXME: Offer a way to qualify approvals saved by older releases.
+    // The current workspace cannot tell us which PM the user approved.
+    fn check_grants(&self) -> Result<(), String> {
+        for (key, entry) in self
+            .auto_enable
+            .iter()
+            .map(|e| ("auto-enable", e))
+            .chain(self.used.iter().map(|e| ("use", e.plugin())))
+        {
+            if entry.pm.is_none() && entry.name != "*" {
+                return Err(format!(
+                    "`[plugins] {key}` requires a package manager for `{entry}`. To grant access, \
+                     specify the intended source, e.g. {{ pm = \"cargo\", name = \"{entry}\" }}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// A misspelled or removed PM must not silently discard a disable decision.
     /// Validate against the effective instances without starting their processes.
     pub fn validate_disable_managers(&self, pms: &crate::pm::PmRegistry) -> anyhow::Result<()> {
@@ -192,26 +211,11 @@ impl PluginsConfig {
             .collect()
     }
 
-    /// Is this plugin pre-consented to by `auto-enable`? `deps` is what a
-    /// bare name is resolved against: consent is for what a dependency
-    /// carries, so a bare name covers the dependency of that name, and covers
-    /// nothing while dependencies from two package managers share it.
-    pub fn is_auto_enabled(
-        &self,
-        id: &PackageId,
-        deps: &[PackageId],
-        spellings: &Spellings,
-    ) -> bool {
-        self.auto_enable.iter().any(|entry| match &entry.pm {
-            Some(_) => spellings.names(entry, id),
-            None if entry.name == "*" => true,
-            None => {
-                spellings.names(entry, id)
-                    && deps
-                        .iter()
-                        .all(|dep| dep.pm == id.pm || !spellings.might_name(entry, dep))
-            }
-        })
+    /// Does this dependency have standing consent from `auto-enable`?
+    pub fn is_auto_enabled(&self, id: &PackageId, spellings: &Spellings) -> bool {
+        self.auto_enable
+            .iter()
+            .any(|entry| spellings.names(entry, id))
     }
 
     /// Is this plugin named in `disable`?
@@ -283,7 +287,7 @@ impl Spellings {
         }
     }
 
-    /// Disables and ambiguity checks include possible aliases when a PM fails.
+    /// Disables include possible aliases when a PM fails.
     pub fn might_name(&self, entry: &PluginRef, id: &PackageId) -> bool {
         self.names(entry, id)
             || (self.failed.contains(&id.pm) && entry.pm.as_ref().is_none_or(|pm| *pm == id.pm))
@@ -305,18 +309,8 @@ impl Spellings {
     }
 }
 
-/// A plugin named in configuration: the canonical name a package manager knows
-/// it by, and optionally which package manager that is.
-///
-/// A name alone is not an identity: two ecosystems may use the same word, and
-/// what a name *means* is the offering PM's business (a crate name for cargo,
-/// the plugin's own `name` for a registry). But it usually is unambiguous, so
-/// `pm` may be left out, and a bare name names whichever plugin of that name
-/// there is. Where it could mean more than one, it is resolved by the code
-/// reading it: see [`crate::discovery::Names`] for `use`, and
-/// [`PluginsConfig::is_auto_enabled`] and [`PluginsConfig::is_disabled`].
-/// Whether it names a package spelled another way is resolved per workspace,
-/// in [`Spellings`].
+/// A configured plugin. Named grants require a PM. A disable entry or
+/// an explicit wildcard may cover all PMs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "RawPluginRef", into = "RawPluginRef")]
 pub struct PluginRef {
@@ -435,7 +429,7 @@ fn is_empty_path(path: &Path) -> bool {
 }
 
 /// Global entries use the same spelling as any other plugin reference.
-/// Scoped entries must name exactly one scope, including for a bare plugin.
+/// Scoped entries must name exactly one scope, as well as the plugin.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum RawUseEntry {
@@ -626,6 +620,7 @@ struct RawConfig {
 impl RawConfig {
     fn validate(self) -> Result<Config, String> {
         self.check_package_manager_names()?;
+        self.plugins.check_grants()?;
         Ok(Config {
             auto_sync: self.auto_sync,
             agents_syncing: self.agents_syncing,
@@ -1163,6 +1158,10 @@ impl Symposium {
                 path.display()
             );
         }
+        self.config
+            .plugins
+            .check_grants()
+            .map_err(anyhow::Error::msg)?;
         let contents = toml::to_string_pretty(&self.config)?;
         fs::write(&path, contents)?;
         Ok(())
@@ -1566,9 +1565,12 @@ mod tests {
     async fn parse_plugins_enablement() {
         let config = parse_config(indoc! {r#"
             [plugins]
-            auto-enable = ["widget-lib"]
+            auto-enable = [{ pm = "cargo", name = "widget-lib" }]
             disable = ["noisy-crate"]
-            use = ["everywhere", { name = "scoped", workspace = "/ws/a" }]
+            use = [
+                { pm = "cargo", name = "everywhere" },
+                { pm = "cargo", name = "scoped", workspace = "/ws/a" },
+            ]
         "#});
 
         let cargo = |n: &str| crate::pm::PackageId::any_version(crate::pm::CARGO_PM, n);
@@ -1577,12 +1579,12 @@ mod tests {
         assert!(
             config
                 .plugins
-                .is_auto_enabled(&cargo("widget-lib"), &[], &Spellings::default())
+                .is_auto_enabled(&cargo("widget-lib"), &Spellings::default())
         );
         assert!(
             !config
                 .plugins
-                .is_auto_enabled(&cargo("other"), &[], &Spellings::default())
+                .is_auto_enabled(&cargo("other"), &Spellings::default())
         );
         assert!(
             config
@@ -1593,8 +1595,8 @@ mod tests {
         assert_eq!(
             config.plugins.used,
             vec![
-                UseEntry::global(PluginRef::bare("everywhere")),
-                UseEntry::scoped(PluginRef::bare("scoped"), PathBuf::from("/ws/a")),
+                UseEntry::global(PluginRef::new("cargo", "everywhere")),
+                UseEntry::scoped(PluginRef::new("cargo", "scoped"), PathBuf::from("/ws/a")),
             ]
         );
         assert_eq!(
@@ -1636,8 +1638,8 @@ mod tests {
         let mut config = Config::default();
         config.plugins.used = vec![
             recorded,
-            UseEntry::in_workspace("tool".into(), &main.join("tools")),
-            UseEntry::scoped("legacy".into(), main.clone()),
+            UseEntry::in_workspace(PluginRef::new("cargo", "tool"), &main.join("tools")),
+            UseEntry::scoped(PluginRef::new("cargo", "legacy"), main.clone()),
         ];
 
         let text = toml::to_string_pretty(&config).unwrap();
@@ -1645,22 +1647,28 @@ mod tests {
         assert_eq!(parse_config(&text).plugins, config.plugins);
         assert_eq!(
             config.plugins.used_in(&worktree),
-            vec![&PluginRef::new("cargo", "foo"), &PluginRef::bare("legacy")]
+            vec![
+                &PluginRef::new("cargo", "foo"),
+                &PluginRef::new("cargo", "legacy")
+            ]
         );
         assert_eq!(
             config.plugins.used_in(&worktree.join("tools")),
-            vec![&PluginRef::bare("tool")]
+            vec![&PluginRef::new("cargo", "tool")]
         );
 
         fs::remove_file(worktree.join(".git")).unwrap();
         fs::remove_dir_all(&worktree).unwrap();
         assert_eq!(
             config.plugins.used_in(&main),
-            vec![&PluginRef::new("cargo", "foo"), &PluginRef::bare("legacy")]
+            vec![
+                &PluginRef::new("cargo", "foo"),
+                &PluginRef::new("cargo", "legacy")
+            ]
         );
         assert_eq!(
             config.plugins.used_in(&main.join("tools")),
-            vec![&PluginRef::bare("tool")]
+            vec![&PluginRef::new("cargo", "tool")]
         );
         if !tmp.path().ancestors().any(|a| a.join(".git").exists()) {
             assert!(config.plugins.used_in(tmp.path()).is_empty());
@@ -1710,63 +1718,50 @@ mod tests {
         );
     }
 
-    /// A bare `auto-enable` entry consents to the dependency of its name, and
-    /// to nothing while dependencies from two package managers share it, so
-    /// consent to one ecosystem's package never silently covers another's.
+    /// Consent must stay with the original PM even in a workspace where
+    /// only a different PM offers the name. Reject ambiguous legacy entries.
     #[test]
-    fn a_bare_auto_enable_is_resolved_against_the_dependencies() {
-        let config = parse_config(indoc! {r#"
-            [plugins]
-            auto-enable = ["widget", { pm = "npm", name = "left-pad" }]
-        "#});
-        let id = crate::pm::PackageId::any_version;
-        let cargo_widget = id(crate::pm::CARGO_PM, "widget");
-        let npm_widget = id("npm", "widget");
-
-        let deps = [cargo_widget.clone()];
-        assert!(
-            config
-                .plugins
-                .is_auto_enabled(&cargo_widget, &deps, &Spellings::default())
-        );
-
-        let deps = [cargo_widget.clone(), npm_widget.clone()];
-        assert!(
-            !config
-                .plugins
-                .is_auto_enabled(&cargo_widget, &deps, &Spellings::default())
-        );
-        assert!(
-            !config
-                .plugins
-                .is_auto_enabled(&npm_widget, &deps, &Spellings::default())
-        );
-
-        let deps = [id("npm", "left-pad"), id(crate::pm::CARGO_PM, "left-pad")];
-        assert!(
-            config
-                .plugins
-                .is_auto_enabled(&deps[0], &deps, &Spellings::default())
-        );
-        assert!(
-            !config
-                .plugins
-                .is_auto_enabled(&deps[1], &deps, &Spellings::default())
-        );
+    fn named_grants_require_a_package_manager() {
+        for grant in [
+            r#"auto-enable = ["widget"]"#,
+            r#"auto-enable = [{ name = "widget" }]"#,
+            r#"use = ["widget"]"#,
+            r#"use = [{ name = "widget", workspace = "/ws" }]"#,
+            r#"use = [{ name = "widget", repository = "/ws/.git" }]"#,
+        ] {
+            let raw = toml::from_str::<RawConfig>(&format!("[plugins]\n{grant}")).unwrap();
+            let error = raw.validate().unwrap_err();
+            assert!(error.contains("requires a package manager"), "{error}");
+            assert!(error.contains("widget"), "{error}");
+        }
     }
 
-    /// Each entry is written as it was read: a bare name stays bare, in the
-    /// shapes earlier releases read (a string, or `{ name, workspace }` when
-    /// scoped), and a qualified one keeps its `pm`.
+    /// A writer that forgets the PM must fail before replacing valid config.
+    #[test]
+    fn saving_a_bare_approval_leaves_the_config_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "[plugins]\ndisable = [\"widget\"]\n";
+        fs::write(&path, original).unwrap();
+        let mut sym = Symposium::from_dir(dir.path());
+        sym.config
+            .plugins
+            .auto_enable
+            .push(PluginRef::bare("other"));
+        let error = sym.save_config().unwrap_err();
+        assert!(error.to_string().contains("auto-enable"), "{error}");
+        assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+
     #[test]
     fn entries_are_written_as_they_were_read() {
         let config = parse_config(indoc! {r#"
             [plugins]
-            auto-enable = ["widget-lib", { pm = "npm", name = "left-pad" }]
+            auto-enable = [{ pm = "cargo", name = "widget-lib" }, { pm = "npm", name = "left-pad" }]
             disable = ["noisy-crate", { pm = "cargo", name = "quiet-crate" }]
             use = [
-                "everywhere",
-                { name = "scoped", workspace = "/ws/a" },
+                { pm = "cargo", name = "everywhere" },
+                { pm = "cargo", name = "scoped", workspace = "/ws/a" },
                 { pm = "npm", name = "is-even" },
             ]
         "#});
@@ -1778,7 +1773,7 @@ mod tests {
         assert_eq!(
             plugins["auto-enable"],
             toml::Value::Array(vec![
-                "widget-lib".into(),
+                table(r#"{ pm = "cargo", name = "widget-lib" }"#),
                 table(r#"{ pm = "npm", name = "left-pad" }"#),
             ])
         );
@@ -1790,10 +1785,10 @@ mod tests {
             ])
         );
         let used = plugins["use"].as_array().unwrap();
-        assert_eq!(used[0], "everywhere".into());
+        assert_eq!(used[0], table(r#"{ pm = "cargo", name = "everywhere" }"#));
         assert_eq!(
             used[1],
-            table(r#"{ name = "scoped", workspace = "/ws/a" }"#)
+            table(r#"{ pm = "cargo", name = "scoped", workspace = "/ws/a" }"#)
         );
         assert_eq!(used[2]["pm"], "npm".into());
 
@@ -1821,13 +1816,8 @@ mod tests {
         let config = parse_config(indoc! {r#"
             [plugins]
             disable = [{ name = "noisy-crate" }]
-            use = [{ name = "everywhere" }]
         "#});
         assert_eq!(config.plugins.disable[0], PluginRef::bare("noisy-crate"));
-        assert_eq!(
-            config.plugins.used[0],
-            UseEntry::global(PluginRef::bare("everywhere"))
-        );
     }
 
     #[test]
@@ -1841,12 +1831,12 @@ mod tests {
             assert!(
                 config
                     .plugins
-                    .is_auto_enabled(&deps[0], &deps, &Spellings::default())
+                    .is_auto_enabled(&deps[0], &Spellings::default())
             );
             assert!(
                 config
                     .plugins
-                    .is_auto_enabled(&deps[1], &deps, &Spellings::default())
+                    .is_auto_enabled(&deps[1], &Spellings::default())
             );
             let reparsed = parse_config(&toml::to_string_pretty(&config).unwrap());
             assert_eq!(reparsed.plugins, config.plugins);
@@ -1855,12 +1845,12 @@ mod tests {
         assert!(
             config
                 .plugins
-                .is_auto_enabled(&deps[1], &deps, &Spellings::default())
+                .is_auto_enabled(&deps[1], &Spellings::default())
         );
         assert!(
             !config
                 .plugins
-                .is_auto_enabled(&deps[0], &deps, &Spellings::default())
+                .is_auto_enabled(&deps[0], &Spellings::default())
         );
     }
 

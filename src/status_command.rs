@@ -104,9 +104,9 @@ pub async fn workspace_status(
     let dep_ids = workspace.dep_ids().await.to_vec();
     let pms = workspace.pms();
     let names = crate::discovery::Names::new(&registry.plugins, &dep_ids, pms);
-    let mut used = crate::discovery::used(sym, &ws.root, &names).await;
+    let used = crate::discovery::used(sym, &ws.root, &names).await;
     let spellings = names.spellings(&sym.config.plugins).await;
-    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used.plugins);
+    let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
     // Everything shown as declined, so a `disable` entry is listed once.
     let mut declined: Vec<PackageId> = Vec::new();
     for parsed in &registry.plugins {
@@ -154,8 +154,7 @@ pub async fn workspace_status(
 
     // Dependency-embedded plugins, with the decision the config made about
     // each. This is the same view the consent prompt works from.
-    let discovery =
-        crate::discovery::discover(sym, workspace, &registry, &used.plugins, &spellings).await;
+    let discovery = crate::discovery::discover(sym, workspace, &registry, &used, &spellings).await;
     for found in discovery
         .active
         .iter()
@@ -190,39 +189,20 @@ pub async fn workspace_status(
                 .map(|d| pms.identity(&d.id)),
         )
         .collect();
-    // Resolve cache-only grants once, retaining the reason when they
-    // cannot be used. An ambiguous package must still appear in status.
-    for entry in std::mem::take(&mut used.unknown) {
-        match crate::discovery::find_unknown(pms, &entry, UpdateLevel::None).await {
-            Ok(Some(plugin)) => used.plugins.push(plugin),
-            Ok(None) => used.unresolved.push((
-                entry,
-                "is not a registry plugin, dependency or cached crate".into(),
-            )),
-            Err(reason) => used.unresolved.push((entry, reason)),
-        }
-    }
-    for entry in &used.plugins {
+    let mut unresolved = Vec::new();
+    for entry in &used {
         if let Some(pm) = &entry.pm
             && entry.name != "*"
             && !pms.instances().any(|inst| inst.name == *pm)
             && !registry.plugins.iter().any(|p| entry.matches(&p.canonical))
         {
-            used.unresolved.push((
+            unresolved.push((
                 entry.clone(),
                 format!("has no configured package manager or registry `{pm}`"),
             ));
         }
     }
-    let enabled = crate::discovery::enabled_dependencies(
-        sym,
-        pms,
-        &dep_ids,
-        &used,
-        &spellings,
-        UpdateLevel::None,
-    )
-    .await;
+    let enabled = crate::discovery::enabled_dependencies(sym, pms, &dep_ids, &used, &spellings);
     for id in enabled {
         let identity = pms.identity(&id);
         if shown.contains(&identity) {
@@ -231,7 +211,7 @@ pub async fn workspace_status(
         let dependency = dep_ids
             .iter()
             .any(|dep| pms.identity(dep) == pms.identity(&id));
-        let named = used.plugins.iter().any(|entry| entry.matches(&id));
+        let named = used.iter().any(|entry| entry.matches(&id));
         if dependency && !named {
             continue;
         }
@@ -241,7 +221,7 @@ pub async fn workspace_status(
         let mut audit = None;
         if !dependency {
             let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await else {
-                used.unresolved.push((
+                unresolved.push((
                     crate::config::PluginRef::new(id.pm, id.name),
                     "is not available in the local cache".into(),
                 ));
@@ -282,7 +262,7 @@ pub async fn workspace_status(
             audit,
         });
     }
-    for (entry, reason) in &used.unresolved {
+    for (entry, reason) in &unresolved {
         entries.push(StatusEntry {
             name: entry.name.clone(),
             version: None,
@@ -303,13 +283,8 @@ pub async fn workspace_status(
         if entry.name == "*" || shown {
             continue;
         }
-        let key = match names.qualify(entry).await {
-            Ok(Some(plugin)) => pms.identity(&PackageId::any_version(
-                plugin.pm.unwrap_or_default(),
-                &plugin.name,
-            )),
-            Ok(None) | Err(_) => PackageId::any_version("", &entry.name),
-        };
+        let plugin = names.resolve(entry).await;
+        let key = PackageId::any_version(plugin.pm.unwrap_or_default(), &plugin.name);
         if !listed.insert(key) {
             continue;
         }

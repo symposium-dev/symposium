@@ -6,4 +6,7 @@ symposium-recommendations = false
 user-plugins = true
 
 [plugins]
-use = ["global-guide", { name = "workspace-guide", workspace = "$TEST_DIR" }]
+use = [
+    { pm = "user-plugins", name = "global-guide" },
+    { pm = "user-plugins", name = "workspace-guide", workspace = "$TEST_DIR" },
+]

@@ -94,14 +94,14 @@ trusting its curation. `use`-ing it is a no-op and reports as such, unless
 Enablement is not activation: `use` only adds to what *may* run. The plugin's
 own [predicates](./predicates.md) still decide when it applies.
 
-The command looks for the name in configured registries, then in workspace
-dependencies, then through the configured ecosystem package managers. Each
-package manager interprets its own names. For example, Cargo treats
-`widget-lib` and `widget_lib` as the same crate. If more than one package
-manager offers the name at the first matching step, use `--pm <PM>` to choose
-one. If a package manager cannot compare names, a bare grant stays unresolved.
-Choosing a PM replaces a matching bare grant in the same scope with the PM
-and the name it reports. Other scopes and grants for other PMs are unchanged.
+The command accepts a bare name as a query and looks in configured registries,
+then workspace dependencies, then through configured ecosystem package
+managers. Each package manager interprets its own names. For example, Cargo
+treats `widget-lib` and `widget_lib` as the same crate. If more than one
+package manager offers the name at the first matching step, use `--pm <PM>` to
+choose one. For both global and workspace grants, the command writes the selected
+`pm` and the `name` it reports. See [`[plugins]`](./configuration.md#plugins)
+for how to update entries saved by older releases.
 
 A crate the [audits list](./audits.md#revocations) revokes cannot be enabled:
 `use` fails with the revocation and its reason (for example ``revoked by the

@@ -140,7 +140,7 @@ impl<'a> PredicateContext<'a> {
     }
 
     /// Is the plugin `id` enabled by a `use` entry in this context? The
-    /// entries are already resolved ([`crate::discovery::Names::qualify`]) to
+    /// entries are already resolved ([`crate::discovery::Names::resolve`]) to
     /// the spelling their package manager reports, so they compare exactly.
     pub fn is_used(&self, id: &PackageId) -> bool {
         self.used.iter().any(|entry| entry.matches(id))

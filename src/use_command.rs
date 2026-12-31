@@ -31,16 +31,8 @@ use crate::repository::RepoPath;
 
 /// Every plugin a name could mean, from the nearest place that has one.
 ///
-/// Registry plugins first, then the workspace's dependencies, the order a bare
-/// `use` entry is read in ([`Names`](crate::discovery::Names)); then a search of
-/// the ecosystem transports, which is how `use` names a package the workspace
-/// does not depend on yet. The first with a match answers. So waking a
-/// recommendation, or enabling a dependency, never reaches the network, and a
-/// crates.io crate that happens to share a recommendation's name does not make
-/// the name ambiguous.
-///
-/// Several matches within one are an ambiguity the user resolves with `--pm`,
-/// which narrows each.
+/// Look in registries, then workspace dependencies, then other packages.
+/// Only the last step can search the network. `--pm` narrows every step.
 async fn candidates(
     names: &Names<'_>,
     registry: &[Plugin],
@@ -50,9 +42,17 @@ async fn candidates(
 ) -> Result<Vec<Candidate>> {
     let mut found = names.nearest(name, pm).await.map_err(anyhow::Error::msg)?;
     if found.is_empty() {
-        found = crate::discovery::available(pms, name, pm, UpdateLevel::Check)
-            .await
-            .map_err(anyhow::Error::msg)?;
+        for inst in pms
+            .instances()
+            .filter(|inst| !inst.trusted && pm.is_none_or(|pm| pm == inst.name))
+        {
+            if let Some(id) = inst.find(name, UpdateLevel::Check).await {
+                found.push(id);
+            } else if inst.has_failed() {
+                // A failed lookup cannot establish that a competing name is absent.
+                bail!("could not look up `{name}` with `{}`", inst.name);
+            }
+        }
     }
     Ok(found
         .iter()
@@ -183,17 +183,10 @@ async fn use_in(
     let worktrees = entry.is_repository();
     let mut matching = Vec::new();
     for (index, e) in sym.config.plugins.used.iter().enumerate() {
-        if !in_scope(e, global, workspace_root.as_deref()) || e.name() == "*" {
+        if !in_scope(e, global, workspace_root.as_deref()) {
             continue;
         }
-        // An explicit choice also narrows a previously ambiguous bare grant.
-        // Leaving it behind could enable another PM when the workspace changes.
-        let resolved = resolved_entry(&names, pms, e).await;
-        if resolved
-            .as_ref()
-            .is_some_and(|plugin| plugin.matches(&chosen.id))
-            || (pm.is_some() && resolved.is_none() && e.plugin.pm.is_none() && e.name() == name)
-        {
+        if entry_names(pms, e, &chosen.id.name, Some(&chosen.id.pm)).await {
             matching.push(index);
         }
     }
@@ -234,8 +227,7 @@ async fn use_in(
 ///
 /// The scope must match: without `--global` this removes the entry recorded
 /// for the current workspace, with it the unscoped entry. `pm` narrows the removal to one
-/// package manager's entry when several name the same plugin; a bare entry
-/// counts as the package manager it resolves to.
+/// package manager's entry when several name the same plugin.
 /// The consent prompt's answer for the name, its `auto-enable` or `disable`
 /// entry, has no scope and is dropped too, so the dependency is offered again.
 /// Finding no entry at all is an error rather than a silent success.
@@ -276,23 +268,16 @@ pub async fn remove_plugin(
     let mut removed_global = Vec::new();
     for entry in used {
         let remove = in_scope(&entry, global, workspace_root.as_deref())
-            && entry_names(&names, pms, &entry, name, pm).await;
+            && entry_names(pms, &entry, name, pm).await;
         if !remove {
             sym.config.plugins.used.push(entry);
             continue;
         }
-        if let Some(plugin) = resolved_entry(&names, pms, &entry).await
-            && let Some(pm) = plugin.pm
-        {
+        let plugin = names.resolve(entry.plugin()).await;
+        if let Some(pm) = plugin.pm {
             answered.insert(PackageId::any_version(pm, plugin.name));
         }
-        if entry.is_global()
-            && entry
-                .plugin
-                .pm
-                .as_deref()
-                .is_none_or(|pm| pm == "user-plugins")
-        {
+        if entry.is_global() && entry.plugin.pm.as_deref() == Some("user-plugins") {
             removed_global.push(entry.plugin.name);
         }
     }
@@ -383,53 +368,17 @@ fn in_scope(entry: &UseEntry, global: bool, workspace_root: Option<&Path>) -> bo
     }
 }
 
-/// Resolve an existing entry without reaching the network. Bare entries for
-/// cached non-dependencies need the same lookup as config enablement, so they
-/// can be recognized by `use` and removed with `--pm`.
-pub(crate) async fn resolved_entry(
-    names: &Names<'_>,
-    pms: &PmRegistry,
-    entry: &UseEntry,
-) -> Option<crate::config::PluginRef> {
-    match names.qualify(entry.plugin()).await {
-        Ok(Some(plugin)) => Some(plugin),
-        Ok(None) => crate::discovery::find_unknown(pms, entry.plugin(), UpdateLevel::None)
-            .await
-            .ok()
-            .flatten(),
-        Err(_) => None,
-    }
-}
-
-/// Does the `use` entry `entry` name `name`, as its package manager reads
-/// names? A hand-written bare entry counts as the package manager it resolves
-/// to, for `--pm` too.
-async fn entry_names(
-    names: &Names<'_>,
-    pms: &PmRegistry,
-    entry: &UseEntry,
-    name: &str,
-    pm: Option<&str>,
-) -> bool {
-    // Revoking an exact stored grant does not depend on its PM being available.
-    // A bare entry still needs resolution when the caller supplies `--pm`.
-    if entry.name() == name && pm.is_none_or(|pm| entry.plugin().pm.as_deref() == Some(pm)) {
-        return true;
-    }
-    if let (Some(wanted), Some(recorded)) = (pm, entry.plugin().pm.as_deref())
-        && wanted != recorded
-    {
-        return false;
-    }
-    let Some(owner) = resolved_entry(names, pms, entry)
-        .await
-        .and_then(|plugin| plugin.pm)
-    else {
+/// Exact revocation works even if the package manager is unavailable.
+async fn entry_names(pms: &PmRegistry, entry: &UseEntry, name: &str, pm: Option<&str>) -> bool {
+    let Some(owner) = entry.plugin().pm.as_deref() else {
         return false;
     };
-    pm.is_none_or(|pm| pm == owner)
-        && pms
-            .canonical_names(&owner, &[entry.name().to_owned(), name.to_owned()])
+    if entry.name() == "*" || pm.is_some_and(|pm| pm != owner) {
+        return false;
+    }
+    entry.name() == name
+        || pms
+            .canonical_names(owner, &[entry.name().to_owned(), name.to_owned()])
             .await
             .is_ok_and(|names| names[0] == names[1])
 }
@@ -450,21 +399,6 @@ mod tests {
             .unwrap();
         assert_eq!(found.len(), 1, "a cached package must be usable offline");
         assert_eq!(found[0].id, PackageId::any_version("cargo", "widget-lib"));
-        assert_eq!(network.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn a_bare_cached_use_entry_can_be_recognized_and_removed_by_pm() {
-        let (cargo, network) = crate::test_utils::FakeCargo::instance(&["widget-lib"], &[]);
-        let pms = PmRegistry::new(vec![cargo]);
-        let names = Names::new(&[], &[], &pms);
-        let entry = UseEntry::global(crate::config::PluginRef::bare("widget_lib"));
-        assert_eq!(
-            resolved_entry(&names, &pms, &entry).await,
-            Some(crate::config::PluginRef::new("cargo", "widget-lib"))
-        );
-        assert!(entry_names(&names, &pms, &entry, "widget-lib", Some("cargo")).await);
-        assert!(!entry_names(&names, &pms, &entry, "widget-lib", Some("npm")).await);
         assert_eq!(network.load(Ordering::SeqCst), 0);
     }
 

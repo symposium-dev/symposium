@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
+use symposium::config::PluginRef;
 use symposium::hook_schema::{HookAgent, agent_event};
 use symposium_testlib::{HookStep, TestContext, TestMode, with_fixture};
 
@@ -189,7 +190,10 @@ async fn a_skill_a_mid_session_sync_copies_for_codex_comes_with_how_to_load_it()
                 ctx.symposium(&init).await?;
                 ctx.sym.config.sync_debounce_secs = 0;
                 let auto_enable = &mut ctx.sym.config.plugins.auto_enable;
-                auto_enable.extend(["crate-b".into(), "crate-d".into()]);
+                auto_enable.extend([
+                    PluginRef::new("cargo", "crate-b"),
+                    PluginRef::new("cargo", "crate-d"),
+                ]);
                 let root = ctx.workspace_root.clone().unwrap();
 
                 add_dependency(&root, "crate-d");
@@ -239,7 +243,10 @@ async fn copilot_is_told_to_reload_the_skills_any_hook_sync_copies() {
         async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "copilot"]).await?;
             let auto_enable = &mut ctx.sym.config.plugins.auto_enable;
-            auto_enable.extend(["crate-b".into(), "crate-d".into()]);
+            auto_enable.extend([
+                PluginRef::new("cargo", "crate-b"),
+                PluginRef::new("cargo", "crate-d"),
+            ]);
             let root = ctx.workspace_root.clone().unwrap();
 
             add_dependency(&root, "crate-d");
@@ -280,7 +287,11 @@ async fn a_reload_notice_the_agent_did_not_get_is_given_again_once() {
         async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "copilot"]).await?;
             ctx.sym.config.defaults.user_plugins = true;
-            ctx.sym.config.plugins.auto_enable.push("crate-b".into());
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push(PluginRef::new("cargo", "crate-b"));
             let root = ctx.workspace_root.clone().unwrap();
             start_session(&ctx, HookAgent::Copilot).await;
 
@@ -321,7 +332,11 @@ async fn copilot_hears_of_skills_the_claude_invocation_copied() {
         async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "claude", "--add-agent", "copilot"])
                 .await?;
-            ctx.sym.config.plugins.auto_enable.push("crate-b".into());
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push(PluginRef::new("cargo", "crate-b"));
             let root = ctx.workspace_root.clone().unwrap();
             start_session(&ctx, HookAgent::Copilot).await;
 
@@ -351,7 +366,11 @@ async fn a_skill_copied_through_a_linked_skills_dir_is_noticed_for_codex() {
         async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "kiro", "--add-agent", "codex"])
                 .await?;
-            ctx.sym.config.plugins.auto_enable.push("crate-b".into());
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push(PluginRef::new("cargo", "crate-b"));
             let root = ctx.workspace_root.clone().unwrap();
             std::fs::create_dir_all(root.join(".agents/skills"))?;
             std::fs::create_dir_all(root.join(".kiro"))?;
@@ -441,7 +460,11 @@ async fn a_dependency_auto_enable_covers_is_installed_without_a_notice() {
         &["plugin-notice0"],
         async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
-            ctx.sym.config.plugins.auto_enable.push("crate-b".into());
+            ctx.sym
+                .config
+                .plugins
+                .auto_enable
+                .push(PluginRef::new("cargo", "crate-b"));
             start_session(&ctx, HookAgent::Claude).await;
 
             let root = ctx.workspace_root.clone().unwrap();

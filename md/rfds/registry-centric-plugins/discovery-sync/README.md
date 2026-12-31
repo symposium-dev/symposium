@@ -143,9 +143,8 @@ The hook does NOT install anything. It only notifies. Installation goes through 
 Enablement is keyed on `(pm, canonical-name)`, the identity every PM gives the
 plugins it offers (see the [PM interface](../pm-interface/README.md#naming-a-plugin-in-configuration)).
 The pair is what lets a user name one specific plugin: a crate for the cargo PM,
-a plugin's own `name` for a registry PM. The PM may be left out when the name
-alone is unambiguous, and an ambiguous bare name enables nothing until it is
-qualified.
+a plugin's own `name` for a registry PM. A bare CLI query can select an
+unambiguous plugin. The saved grant always includes its PM.
 
 ```toml
 # In ~/.symposium/config.toml

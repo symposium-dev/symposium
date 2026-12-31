@@ -76,7 +76,7 @@ Plugin content must not decide where Symposium writes. A name it supplies, such 
 
 ## Names compare as package identities
 
-Whether two names are the same package is the package manager's rule, not a string comparison: cargo treats `widget-lib` and `widget_lib` as one crate, while a registry compares its plugin names exactly. Only the package manager can say, through `canonical_name`, which may be a request to another process, so lookup first checks exact reported identities and normalizes names when needed. Group fallback comparisons through `canonical_names` rather than sending a request per dependency. Ids compare as they are, since a package manager spells each of its packages one way. A name typed on the command line goes through `discovery::Names` and the package managers' `PmInstance::find`, preserving lookup tiers and each PM's naming rules. Nor is a name a crate by default: `use` fails with `no package named ...` when no package manager has it. A `[plugins]` entry is resolved once per invocation, `use` by `discovery::used` and `auto-enable` and `disable` by `Names::spellings`, and the `PluginsConfig` queries take the result: `disable = ["my_plugin"]` covers the crate `my-plugin` but not a registry plugin named `my-plugin`. A `"*"` entry is a pattern, not a name: the `PluginsConfig` queries treat it as matching everything, so code that lists entries skips it rather than reporting it as a plugin.
+A bare CLI query can match multiple package managers. Resolve it at the first matching step (registry, dependency or package search), and require `--pm` if that step has multiple matches. Store `pm` and `name` together in `use` and `auto-enable`. Guessing the PM from current dependencies could transfer consent between workspaces. Only an explicit `"*"` can grant consent across managers. A bare `disable` still turns off the name across managers.
 
 Keep the spelling a package manager reports when recording a grant or loading a package. Cargo compares `widget-lib` and `widget_lib` as equal, but fetching the published crate can require the hyphen. `PmRegistry::identity` drops the version and preserves the reported spelling. Registry plugins are looked up by manifest name in the loaded registry because the path on disk can differ from the name.
 
@@ -171,5 +171,4 @@ activation also stops so hooks and subcommands cannot ignore a typo or renamed
 registry. Workspace plugins use the `(workspace)` identity.
 
 Removing an exact stored `use` entry must not depend on its PM being available.
-Check the stored name and optional PM before resolving aliases. A bare entry with
-an explicit `--pm` still needs resolution to establish which grant is being removed.
+Check the stored name and PM before resolving aliases. When `--pm` is supplied, preserve decisions for other managers and bare `disable` entries.

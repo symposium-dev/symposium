@@ -192,39 +192,30 @@ Trust follows whoever supplies the *content*, not the package the content is abo
 | `use` | array of plugins | `[]` | Plugins enabled deliberately. Each entry is either an unscoped plugin (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or scoped to one workspace: `{ pm = "cargo", name = "...", repository = "/path/.git", path = "sub/dir" }` in a git repository (enabled in the workspace at `path` of every worktree of the repository whose shared git directory is `repository`; `path` is left out for the checkout root), or `{ pm = "cargo", name = "...", workspace = "/path" }` outside one (a workspace for which `git` finds no repository, which includes one mounted from another filesystem beneath a repository unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set, and one cut off from the repository around it by a directory listed in `GIT_CEILING_DIRECTORIES`; enabled while working in that workspace root, and in the same workspace of its other worktrees once it is in a git repository). |
 | `disable` | array of plugins | `[]` | Plugins that must never be enabled. Takes precedence over `auto-enable`, including over `"*"`, and over `use`. A crate that is also [revoked](./audits.md#revocations) counts as declined. |
 
-Each entry names a plugin by the canonical name its package manager knows it by (a crate name for cargo, the plugin's own `name` for a registry), and may name that package manager too: `{ pm = "cargo", name = "serde" }`. Usually a name is enough, so `pm` can be left out: a bare string, or a table without `pm`, names whichever plugin of that name there is.
+Each named `use` or `auto-enable` entry needs both `pm` and `name`. Approving a Cargo crate should never enable a same-named npm package in another workspace. A bare `disable` entry turns off that name across all package managers. The explicit wildcard `"*"` covers all managers unless you specify a `pm`.
 
-A bare name that could mean more than one plugin is resolved by what the list is for:
-
-- In `use`, the nearest match answers: a registry plugin of that name, then a dependency of that name, then a package one of your [package managers](#package-manager) has: cargo's cache, and, when `symposium sync` runs, crates.io. Two matches at the nearest of these, say a crate and an npm package of the same name that the workspace both depends on, leave the entry ambiguous: it enables nothing, and `symposium sync` and `symposium status` say which package managers it could mean. A name no package manager has enables nothing, and `status` lists it.
-- In `auto-enable`, a bare name is consent for the dependency of that name, and for nothing while dependencies from two package managers share it, so consent to one ecosystem's package never silently covers another's.
-- In `disable`, a bare name turns off every plugin of that name, since turning off too much is the safe way to be wrong.
+If an older release saved `auto-enable = ["widget-lib"]` for a Cargo crate, change it to `auto-enable = [{ pm = "cargo", name = "widget-lib" }]`. Add `pm` to existing `use` entries too, keeping any workspace or repository fields. Symposium cannot infer which manager you approved from the current workspace.
 
 A PM-qualified `disable` entry must name an active package manager or registry
 (`(workspace)` names workspace plugins). If that PM is unknown, sync reports an error
 and plugins do not activate until the reference is corrected. This also catches
 disable entries left behind when a registry is renamed.
 
-Naming the package manager is how to say which one, and how to turn off one plugin from a registry while leaving a crate of the same name alone:
+The following config enables a crate's embedded plugin when the crate is a dependency. It also enables a user plugin globally and a second crate only in one repository. The `disable` list turns off `noisy-crate` everywhere and `rtk` only in the recommendations registry.
 
 ```toml
 [plugins]
-use = [{ name = "crate-a", workspace = "/home/me/my-project" }]
-disable = [{ pm = "symposium-recommendations", name = "rtk" }]
+auto-enable = [{ pm = "cargo", name = "widget-lib" }]
+use = [
+    { pm = "user-plugins", name = "standalone-plugin" },
+    { pm = "cargo", name = "team-tools", repository = "/home/me/work/service/.git" },
+]
+disable = ["noisy-crate", { pm = "symposium-recommendations", name = "rtk" }]
 ```
 
-A name is matched the way its package manager matches it: cargo treats `widget-lib` and `widget_lib` as the same crate, while a registry plugin's name is matched exactly.
+Each package manager compares names by its own rules. Cargo treats `widget-lib` and `widget_lib` as the same crate, while a registry matches its plugin names exactly.
 
-```toml
-[plugins]
-auto-enable = ["widget-lib"]
-disable = ["noisy-crate"]
-use = ["standalone-plugin", { name = "team-tools", repository = "/home/me/work/service/.git" }]
-```
-
-`use` is what wakes a dormant plugin, and it also enables a plugin whether or not any dependency references it. `"*"` names every package of its package manager, or every plugin at all when bare. `auto-enable` is narrower: it is consent for what a dependency you already have carries with it.
-
-You rarely edit this section by hand. [`symposium use`](./symposium-use.md) writes and removes `use` entries; the [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`; and [`symposium status`](./symposium-status.md) reports what the section currently decides. Both write entries precisely, naming the package manager as well as the plugin; a bare name is for entries you write yourself.
+[`symposium use`](./symposium-use.md) can wake a dormant plugin or enable a package even when it isn't a dependency. The command accepts a bare name and records the selected manager and name. The [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`. [`symposium status`](./symposium-status.md) shows which plugins are active and why.
 
 ## Directory resolution
 

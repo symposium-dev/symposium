@@ -130,7 +130,7 @@ async fn use_records_the_name_a_crate_is_published_as() {
     );
     let names = Names::new(&[], &[], workspace.pms());
     let used = crate::discovery::used(&sym, tmp.path(), &names).await;
-    assert_eq!(used.plugins, [PluginRef::new("cargo", "widget-lib")]);
+    assert_eq!(used, [PluginRef::new("cargo", "widget-lib")]);
 }
 
 struct CachedCrates(PathBuf);

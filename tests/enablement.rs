@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use symposium::config::UseEntry;
+use symposium::config::{PluginRef, UseEntry};
 use symposium::output::Output;
 use symposium::pm::PackageId;
 use symposium::status_command::StatusState;
@@ -209,11 +209,10 @@ async fn use_applies_in_every_worktree_of_the_repository() {
             }
             ctx.symposium(&["init", "--add-agent", "codex"]).await?;
 
-            ctx.sym
-                .config
-                .plugins
-                .used
-                .push(UseEntry::scoped("crate-a".into(), old.clone()));
+            ctx.sym.config.plugins.used.push(UseEntry::scoped(
+                PluginRef::new("cargo", "crate-a"),
+                old.clone(),
+            ));
             ctx.sym.save_config()?;
             ctx.workspace_root = Some(task.clone());
             ctx.symposium(&["use", "crate-a"]).await?;
@@ -246,37 +245,6 @@ async fn use_applies_in_every_worktree_of_the_repository() {
             ctx.workspace_root = Some(main.clone());
             ctx.symposium(&["sync"]).await?;
             find_installed_skill(&main.join(".agents/skills"), "a-guidance");
-            Ok(())
-        },
-    )
-    .await
-    .unwrap();
-}
-
-/// Qualifying a bare grant must pin the existing decision to the selected
-/// PM even when there is only one possible match today.
-#[tokio::test]
-async fn use_with_pm_narrows_an_existing_bare_grant() {
-    with_fixture(
-        TestMode::SimulationOnly,
-        &["auto-enable0"],
-        async |mut ctx| {
-            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
-            ctx.sym
-                .config
-                .plugins
-                .used
-                .push(symposium::config::UseEntry::global("crate-a".into()));
-            ctx.sym.save_config()?;
-            ctx.symposium(&["use", "--global", "crate-a", "--pm", "cargo"])
-                .await?;
-            let saved = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
-            assert_eq!(
-                saved.config.plugins.used,
-                [symposium::config::UseEntry::global(
-                    symposium::config::PluginRef::new("cargo", "crate-a"),
-                )]
-            );
             Ok(())
         },
     )
@@ -404,12 +372,13 @@ async fn plugins_entries_match_crate_names_like_cargo() {
                 .join(".claude/skills/crate-a/skills/a-guidance/SKILL.md");
             let installed = || project_plugin.is_file();
 
-            ctx.sym.config.plugins.auto_enable = vec!["crate_a".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_a")];
             ctx.symposium(&["sync"]).await?;
             assert!(installed(), "auto-enable");
 
             ctx.sym.config.plugins.auto_enable.clear();
-            ctx.sym.config.plugins.used = vec![UseEntry::global("crate_a".into())];
+            ctx.sym.config.plugins.used =
+                vec![UseEntry::global(PluginRef::new("cargo", "crate_a"))];
             ctx.symposium(&["sync"]).await?;
             let user_plugin = ctx.sym.home_dir().join(".claude/skills/crate-a");
             assert!(
@@ -429,7 +398,7 @@ async fn plugins_entries_match_crate_names_like_cargo() {
     .unwrap();
 }
 
-/// A registry plugin's name matches exactly: `use = ["gateless_plugin"]`
+/// A registry plugin's name matches exactly: using `gateless_plugin`
 /// neither wakes the dormant `gateless-plugin` nor is taken for a crate, and
 /// `disable = ["gateless_plugin"]` does not block it. `auto-enable` is consent
 /// for dependencies, so it wakes no registry plugin whatever the spelling.
@@ -443,8 +412,12 @@ async fn plugins_entries_match_registry_plugin_names_exactly() {
             let skills_dir = ctx.workspace_root.clone().unwrap().join(".agents/skills");
             let woken = || !find_installed_skills(&skills_dir, "gateless-guidance").is_empty();
 
-            ctx.sym.config.plugins.auto_enable = vec!["gateless-plugin".into()];
-            ctx.sym.config.plugins.used = vec![UseEntry::global("gateless_plugin".into())];
+            ctx.sym.config.plugins.auto_enable =
+                vec![PluginRef::new("user-plugins", "gateless-plugin")];
+            ctx.sym.config.plugins.used = vec![UseEntry::global(PluginRef::new(
+                "user-plugins",
+                "gateless_plugin",
+            ))];
             ctx.symposium(&["sync"]).await?;
             assert!(!woken(), "auto-enable and a folded `use` spelling");
 
@@ -1026,7 +999,7 @@ async fn use_wakes_and_remove_sleeps_a_dormant_plugin() {
     .unwrap();
 }
 
-/// The recorded `use` entries, as `pm:name` or a bare name.
+/// The recorded `use` entries, as `pm:name`.
 fn used_names(ctx: &TestContext) -> Vec<String> {
     ctx.sym
         .config
@@ -1126,10 +1099,10 @@ async fn use_remove_with_pm_leaves_other_pms_entries() {
     .unwrap();
 }
 
-/// A bare `use` name that two registries' dormant plugins share enables
-/// neither, and `status` says to name the registry. Naming it wakes that one.
+/// An ambiguous CLI query must leave both plugins dormant. Selecting a
+/// registry records the full name and enables just that registry's plugin.
 #[tokio::test]
-async fn an_ambiguous_bare_use_enables_nothing_until_qualified() {
+async fn an_ambiguous_use_query_requires_a_pm() {
     with_fixture(
         TestMode::SimulationOnly,
         &["dormant-plugin0"],
@@ -1158,30 +1131,17 @@ async fn an_ambiguous_bare_use_enables_nothing_until_qualified() {
                     path: Some(workspace_root.join("other-registry").display().to_string()),
                     auto_update: false,
                 });
-            ctx.sym
-                .config
-                .plugins
-                .used
-                .push(symposium::config::UseEntry::global(
-                    "gateless-plugin".into(),
-                ));
             ctx.sym.save_config()?;
-
+            let error = ctx
+                .symposium(&["use", "gateless-plugin", "--global"])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("--pm"), "{error}");
+            assert!(ctx.sym.config.plugins.used.is_empty());
             ctx.symposium(&["sync"]).await?;
             assert!(find_installed_skills(&skills_dir, "gateless-guidance").is_empty());
             assert!(find_installed_skills(&skills_dir, "other-guidance").is_empty());
 
-            let ws = ctx.sym.workspace(&workspace_root);
-            let entries = symposium::status_command::workspace_status(&ctx.sym, &ws).await?;
-            assert!(
-                entries
-                    .iter()
-                    .any(|e| e.root.contains("could be from `other` or `user-plugins`")),
-                "{entries:?}"
-            );
-
-            // Selecting one PM replaces the ambiguous grant. A remaining
-            // bare entry could wake the other plugin after a registry change.
             ctx.symposium(&["use", "gateless-plugin", "--global", "--pm", "other"])
                 .await?;
             let saved = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
@@ -1277,7 +1237,7 @@ async fn use_remove_forgets_a_consent_answer() {
             let workspace_root = ctx.workspace_root.clone().unwrap();
             let skills_dir = workspace_root.join(".agents/skills");
 
-            ctx.sym.config.plugins.auto_enable = vec!["crate_a".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_a")];
             ctx.symposium(&["sync"]).await?;
             find_installed_skill(&skills_dir, "a-guidance");
             ctx.symposium(&["use", "--remove", "crate-a"]).await?;
@@ -1333,7 +1293,7 @@ async fn use_remove_forgets_an_approval_a_registry_plugin_shares_a_name_with() {
             ctx.symposium(&["init", "--add-agent", "claude", "--hook-scope", "global"])
                 .await?;
             decide_crate_d(&mut ctx, true).await?;
-            ctx.sym.config.plugins.auto_enable = vec!["crate_d".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_d")];
             ctx.symposium(&["sync"]).await?;
             let user_mcp = ctx.sym.home_dir().join(".claude.json");
             let registered = || std::fs::read_to_string(&user_mcp).unwrap_or_default();
@@ -2169,12 +2129,6 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
             let workspace_root = ctx.workspace_root.clone().unwrap();
             ctx.sym.config.plugins.auto_enable = vec!["*".into()];
-            ctx.sym
-                .config
-                .plugins
-                .used
-                .push(symposium::config::UseEntry::global("not-a-dep".into()));
-
             for pm in ["cargo", "missing-pm"] {
                 ctx.sym
                     .config
@@ -2207,13 +2161,6 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
                     "{entries:?}"
                 );
             }
-            let not_a_dep = entries
-                .iter()
-                .find(|e| e.name == "not-a-dep")
-                .expect("not-a-dep present");
-            assert_eq!(not_a_dep.state, StatusState::Dormant);
-            assert!(not_a_dep.root.contains("cached crate"), "{not_a_dep:?}");
-
             ctx.sym.config.plugins.auto_enable.clear();
             ctx.symposium(&["use", "plain-dep"]).await?;
             let deps = ctx.sym.workspace(&workspace_root);

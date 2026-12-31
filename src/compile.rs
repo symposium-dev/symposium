@@ -35,9 +35,7 @@ async fn globally_used(
     let names = crate::discovery::Names::new(plugins, deps, pms);
     let mut used = Vec::new();
     for entry in config.used.iter().filter(|entry| entry.is_global()) {
-        if let Some(plugin) = crate::use_command::resolved_entry(&names, pms, entry).await {
-            used.push(plugin);
-        }
+        used.push(names.resolve(entry.plugin()).await);
     }
     used
 }

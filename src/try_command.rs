@@ -113,9 +113,7 @@ pub async fn remove_trial(
 
     if crate::state::trial_uses(sym.config_dir()).contains(&name) {
         let entry = UseEntry::global(PluginRef::new(USER_PLUGINS, &name));
-        sym.config.plugins.used.retain(|used| {
-            *used != entry && !(used.is_global() && used.plugin.pm.is_none() && used.name() == name)
-        });
+        sym.config.plugins.used.retain(|used| *used != entry);
         sym.save_config().context("failed to write user config")?;
         crate::state::forget_trial_use(sym.config_dir(), &name);
     }

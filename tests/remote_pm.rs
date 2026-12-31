@@ -717,9 +717,16 @@ async fn a_configured_pms_dependency_plugin_activates_once_consented() {
     write_config("[plugins]\nauto-enable = [{ pm = \"npm\", name = \"widget\" }]\n");
     assert!(syncs_npm_skill(&config_dir, &ws_root).await);
 
-    // Nothing else here is called `widget`, so the bare name means it.
+    // A legacy approval might have been for a crate even if the only
+    // dependency with this name in the current workspace is from npm.
     write_config("[plugins]\nauto-enable = [\"widget\"]\n");
-    assert!(syncs_npm_skill(&config_dir, &ws_root).await);
+    let sym = symposium::config::Symposium::from_dir(&config_dir);
+    assert!(
+        sym.config_error()
+            .unwrap()
+            .contains("requires a package manager")
+    );
+    assert!(sym.config.plugins.auto_enable.is_empty());
 }
 
 /// A package manager that appends a line to `log` each time it starts, finds
@@ -843,24 +850,20 @@ done
     )]);
     let deps = pms.list_deps().await;
     let names = Names::new(&[], &deps, &pms);
-    let identified = names
-        .qualify(&PluginRef::bare("Widget-Lib"))
-        .await
-        .unwrap()
-        .unwrap();
+    let identified = names.resolve(&PluginRef::new("demo", "Widget-Lib")).await;
     assert_eq!(identified, PluginRef::new("demo", "widget-lib"));
     let config = PluginsConfig {
-        auto_enable: vec!["Widget-Lib".into()],
+        auto_enable: vec![PluginRef::new("demo", "Widget-Lib")],
         disable: vec!["WIDGET-LIB".into()],
-        used: vec![UseEntry::global("wIdGeT-lIb".into())],
+        used: vec![UseEntry::global(PluginRef::new("demo", "wIdGeT-lIb"))],
     };
     let returned = PackageId::any_version("demo", "widget-lib");
     let spellings = names.spellings(&config).await;
-    assert!(config.is_auto_enabled(&returned, &deps, &spellings));
+    assert!(config.is_auto_enabled(&returned, &spellings));
     assert!(config.is_disabled(&returned, &spellings));
     let mut sym = Symposium::from_dir(tmp.path());
     sym.config.plugins = config;
-    assert_eq!(used(&sym, tmp.path(), &names).await.plugins, [identified]);
+    assert_eq!(used(&sym, tmp.path(), &names).await, [identified]);
     assert!(
         !sym.config
             .plugins
@@ -870,7 +873,7 @@ done
 
 #[tokio::test]
 async fn failed_normalization_cannot_bypass_disable_or_allow_cleanup() {
-    use symposium::config::{PluginsConfig, Symposium, UseEntry};
+    use symposium::config::{PluginRef, PluginsConfig, Symposium, UseEntry};
     use symposium::discovery::{Names, used};
     let tmp = tempfile::tempdir().unwrap();
     let pm = remote(
@@ -897,12 +900,12 @@ done
         Box::new(pm),
     )]);
     let config = PluginsConfig {
-        auto_enable: vec!["widget".into()],
+        auto_enable: vec![PluginRef::new("demo", "widget")],
         disable: vec!["widget".into()],
-        used: vec![UseEntry::global("widget".into())],
+        used: vec![UseEntry::global(PluginRef::new("demo", "widget"))],
     };
     let id = PackageId::any_version("demo", "Widget");
-    // A failed comparison must not make a bare grant look unambiguous,
+    // A failed comparison must not make a CLI query look unambiguous,
     // even when another package manager reports an exact match.
     let deps = [id.clone(), PackageId::any_version("cargo", "widget")];
     let names = Names::new(&[], &deps, &pms);
@@ -913,10 +916,13 @@ done
     );
     let spellings = names.spellings(&config).await;
     assert!(config.is_disabled(&id, &spellings));
-    assert!(!config.is_auto_enabled(&id, &deps, &spellings));
+    assert!(!config.is_auto_enabled(&id, &spellings));
     let mut sym = Symposium::from_dir(tmp.path());
     sym.config.plugins = config;
-    assert!(used(&sym, tmp.path(), &names).await.plugins.is_empty());
+    assert_eq!(
+        used(&sym, tmp.path(), &names).await,
+        [PluginRef::new("demo", "widget")]
+    );
     assert!(
         pms.canonical_names("demo", &["Widget".into()])
             .await

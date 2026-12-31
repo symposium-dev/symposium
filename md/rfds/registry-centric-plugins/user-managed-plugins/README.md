@@ -116,9 +116,8 @@ use = [
 An entry names a plugin, not a version requirement: the pair `(pm,
 canonical-name)` is the identity ([naming a plugin in
 configuration](../pm-interface/README.md#naming-a-plugin-in-configuration)), and
-the version is whatever the PM resolves at load time. The PM may be left out:
-a bare string names whichever plugin of that name there is, and enables nothing
-while it could name plugins from more than one PM.
+the version is whatever the PM resolves at load time. Named grants must include the PM.
+`symposium use` can resolve a bare query and records the PM it selected.
 
 ### Scoping: global vs. local
 

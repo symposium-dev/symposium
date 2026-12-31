@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use expect_test::expect;
 use symposium_sdk::manifest::RawPluginManifest;
 
-use crate::config::UseEntry;
+use crate::config::{PluginRef, UseEntry};
 use crate::pm::{ANY_VERSION, PackageId, PluginKind, UnvalidatedPlugin};
 use crate::predicate::PredicateSet;
 use crate::skills::Skill;
@@ -33,8 +33,8 @@ fn registry(name: &str, gate: &str) -> Plugin {
     )
 }
 
-fn global(name: &str) -> UseEntry {
-    UseEntry::global(name.into())
+fn global(pm: &str, name: &str) -> UseEntry {
+    UseEntry::global(PluginRef::new(pm, name))
 }
 
 fn skill(name: &str, origin: &str, skill_md: &Path, plugin_index: usize) -> SkillWithGroupContext {
@@ -104,47 +104,41 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
     crate_plugin.manifest.name = "a-tools".into();
     let mut member = registry("house-style", "");
     member.origin = crate::plugins::PluginOrigin::Workspace;
-    let workspace_use = UseEntry::scoped("dormant-guide".into(), "/ws".into());
+    let workspace_use = UseEntry::scoped(
+        PluginRef::new("user-plugins", "dormant-guide"),
+        "/ws".into(),
+    );
     let always = || registry("always-guide", "depends-on = [\"*\"]");
 
     let cases = [
         (
             "global use on a dormant registry plugin",
             registry("dormant-guide", ""),
-            vec![global("dormant-guide")],
+            vec![global("user-plugins", "dormant-guide")],
             true,
         ),
         (
             "global use on a registry plugin active by its own gate",
             always(),
-            vec![global("always-guide")],
+            vec![global("user-plugins", "always-guide")],
             true,
         ),
         (
             "global use on a crate, by its crate name",
             crate_plugin,
-            vec![global("crate-a")],
+            vec![global("cargo", "crate-a")],
             true,
         ),
         (
             "global use on a registry plugin, spelled the way a crate name folds",
             registry("dormant-guide", ""),
-            vec![global("dormant_guide")],
+            vec![global("user-plugins", "dormant_guide")],
             false,
-        ),
-        (
-            "qualified global use names the registry",
-            always(),
-            vec![UseEntry::global(PluginRef::new(
-                "user-plugins",
-                "always-guide",
-            ))],
-            true,
         ),
         (
             "qualified global use leaves another PM's plugin alone",
             always(),
-            vec![UseEntry::global(PluginRef::new("cargo", "always-guide"))],
+            vec![global("cargo", "always-guide")],
             false,
         ),
         (
@@ -157,7 +151,7 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
         (
             "workspace member named by a global use",
             member,
-            vec![global("house-style")],
+            vec![global("user-plugins", "house-style")],
             false,
         ),
     ];
@@ -180,7 +174,7 @@ async fn a_global_use_naming_a_registry_plugin_leaves_a_crate_of_that_name() {
     let (cargo, _) = crate::test_utils::FakeCargo::instance(&["crate_a"], &[]);
     let pms = PmRegistry::new(vec![cargo]);
     let config = PluginsConfig {
-        used: vec![global("crate_a")],
+        used: vec![global("user-plugins", "crate_a")],
         ..Default::default()
     };
     let used = globally_used(&config, &pms, std::slice::from_ref(&registry_plugin), &[]).await;
