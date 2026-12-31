@@ -412,77 +412,11 @@ impl PmRegistry {
             .collect()
     }
 
-    /// `id` in the form two ids of the same package compare equal in, under
-    /// its package manager's [`canonical_names`](PackageManager::canonical_names),
-    /// with the version dropped.
-    pub async fn identity(&self, id: &PackageId) -> Result<PackageId> {
-        let name = match self.owner(id) {
-            Some(inst) => inst
-                .canonical_names(std::slice::from_ref(&id.name))
-                .await?
-                .remove(0),
-            None => id.name.clone(),
-        };
-        Ok(PackageId::any_version(&id.pm, name))
-    }
-
-    /// Whether the first name matches any subsequent name under this PM's
-    /// rule. All names, including arbitrary user/configuration entries, are
-    /// normalized together.
-    pub async fn names_match(&self, pm: &str, names: &[String]) -> Result<bool> {
-        if names.len() < 2 {
-            return Ok(false);
-        }
-        let canonical = match self.instances.iter().find(|inst| inst.name == pm) {
-            Some(inst) => inst.canonical_names(names).await?,
-            None => names.to_vec(),
-        };
-        Ok(canonical[1..].iter().any(|name| *name == canonical[0]))
-    }
-
-    /// The package a user-typed `name` refers to, named as its package manager
-    /// has it. A plugin in `plugins` with that name under its registry's rule
-    /// wins; otherwise the first package manager whose
-    /// [`find`](PmInstance::find) has the name at `update` answers. A name no
-    /// package manager has is an error.
-    pub async fn find(
-        &self,
-        plugins: &[Plugin],
-        name: &str,
-        update: UpdateLevel,
-    ) -> Result<PackageId> {
-        for plugin in plugins {
-            if self
-                .names_match(
-                    &plugin.canonical.pm,
-                    &[plugin.manifest.name.clone(), name.to_string()],
-                )
-                .await
-                .unwrap_or(false)
-            {
-                return Ok(PackageId::any_version(
-                    &plugin.canonical.pm,
-                    &plugin.canonical.name,
-                ));
-            }
-        }
-        for inst in &self.instances {
-            if let Some(id) = inst.find(name, update).await {
-                return Ok(PackageId::any_version(&id.pm, &id.name));
-            }
-        }
-        anyhow::bail!("no package named `{name}`")
-    }
-
-    /// The identity of the package [`find`](Self::find) answers with.
-    pub async fn identify(
-        &self,
-        plugins: &[Plugin],
-        name: &str,
-        update: UpdateLevel,
-    ) -> Result<PackageId> {
-        self.identity(&self.find(plugins, name, update).await?)
-            .await
+    /// `id` with its version dropped: the form two ids of the same package
+    /// compare equal in, since a package manager spells each of its packages
+    /// one way.
+    pub fn identity(&self, id: &PackageId) -> PackageId {
+        PackageId::any_version(&id.pm, &id.name)
     }
 
     /// Compare names under the owning PM's rules. Sources without an
@@ -1134,112 +1068,10 @@ mod tests {
                 Box::new(PathPm::new("reg", tmp.path())),
             ),
         ]);
-        assert_eq!(
-            pms.identity(&PackageId::new(CARGO_PM, "widget_lib", "1.0.0"))
-                .await
-                .unwrap(),
-            pms.identity(&PackageId::any_version(CARGO_PM, "widget-lib"))
-                .await
-                .unwrap()
-        );
-        assert_ne!(
-            pms.identity(&PackageId::any_version("reg", "my_plugin"))
-                .await
-                .unwrap(),
-            pms.identity(&PackageId::any_version("reg", "my-plugin"))
-                .await
-                .unwrap()
-        );
-    }
-
-    /// A registry `reg` listing the plugins `widget-lib` and `my-plugin`,
-    /// beside `cargo`, and those registry plugins, validated.
-    async fn registry_beside(
-        cargo: PmInstance,
-        reg: &std::path::Path,
-    ) -> (PmRegistry, Vec<Plugin>) {
-        for name in ["widget-lib", "my-plugin"] {
-            std::fs::create_dir_all(reg.join(name)).unwrap();
-            std::fs::write(
-                reg.join(name).join("Symposium.toml"),
-                format!("name = \"{name}\"\ndepends-on = [\"*\"]\n"),
-            )
-            .unwrap();
-        }
-        let registry = PmInstance::new(
-            "reg",
-            true,
-            PluginKind::Registry,
-            Box::new(PathPm::new("reg", reg)),
-        );
-        let plugins = registry.active_plugins(&[]).await;
-        assert_eq!(plugins.len(), 2);
-        (PmRegistry::new(vec![cargo, registry]), plugins)
-    }
-
-    #[tokio::test]
-    async fn identify_asks_each_package_manager_and_the_registry_wins() {
-        let tmp = tempfile::tempdir().unwrap();
-        let deps = WorkspaceDeps::fixture(
-            tmp.path(),
-            vec![
-                WorkspaceCrate::new("widget-lib".into(), semver::Version::new(1, 0, 0), None),
-                WorkspaceCrate::new("serde".into(), semver::Version::new(1, 0, 0), None),
-            ],
-        );
-        let cargo = PmInstance::new(
-            CARGO_PM,
-            false,
-            PluginKind::Package,
-            Box::new(CargoPm::new(deps)),
-        );
-        let (pms, plugins) = registry_beside(cargo, &tmp.path().join("reg")).await;
-        let registry_id = async |name: &str| {
-            let plugin = plugins.iter().find(|p| p.manifest.name == name).unwrap();
-            pms.identity(&plugin.canonical).await.unwrap()
-        };
-
-        assert_eq!(
-            pms.identify(&plugins, "serde", UpdateLevel::None)
-                .await
-                .unwrap(),
-            PackageId::any_version(CARGO_PM, "serde")
-        );
-        assert_eq!(
-            pms.identify(&plugins, "my-plugin", UpdateLevel::None)
-                .await
-                .unwrap(),
-            registry_id("my-plugin").await
-        );
-        assert_eq!(
-            pms.identify(&plugins, "widget-lib", UpdateLevel::None)
-                .await
-                .unwrap(),
-            registry_id("widget-lib").await
-        );
-        assert_eq!(
-            pms.identify(&plugins, "widget_lib", UpdateLevel::None)
-                .await
-                .unwrap(),
-            PackageId::any_version(CARGO_PM, "widget_lib")
-        );
-    }
-
-    /// A name no package manager has is an error rather than a crate assumed
-    /// to exist, including a registry plugin's name spelled the way only
-    /// cargo would accept it.
-    #[tokio::test]
-    async fn identify_rejects_a_name_nobody_has() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (cargo, _) = crate::test_utils::FakeCargo::instance(&[], &[]);
-        let (pms, plugins) = registry_beside(cargo, tmp.path()).await;
-        for name in ["ghost", "my_plugin"] {
-            let err = pms
-                .identify(&plugins, name, UpdateLevel::Check)
-                .await
-                .unwrap_err();
-            assert_eq!(err.to_string(), format!("no package named `{name}`"));
-        }
+        let names = ["widget_lib".into(), "widget-lib".into()];
+        let cargo = pms.canonical_names(CARGO_PM, &names).await.unwrap();
+        assert_eq!(cargo[0], cargo[1]);
+        assert_eq!(pms.canonical_names("reg", &names).await.unwrap(), names);
     }
 
     #[tokio::test]

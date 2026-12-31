@@ -119,18 +119,11 @@ async fn use_records_the_name_a_crate_is_published_as() {
 
     assert_eq!(
         sym.config.plugins.used,
-        [UseEntry::global("widget-lib".to_string())]
+        [UseEntry::global(PluginRef::new("cargo", "widget-lib"))]
     );
-    let enabled = crate::discovery::enabled_dependencies(
-        &sym,
-        workspace.pms(),
-        &[],
-        &[],
-        tmp.path(),
-        UpdateLevel::None,
-    )
-    .await;
-    assert_eq!(enabled, [PackageId::any_version(CARGO_PM, "widget-lib")]);
+    let names = Names::new(&[], &[], workspace.pms());
+    let used = crate::discovery::used(&sym, tmp.path(), &names).await;
+    assert_eq!(used.plugins, [PluginRef::new("cargo", "widget-lib")]);
 }
 
 struct CachedCrates(PathBuf);

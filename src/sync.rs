@@ -522,12 +522,24 @@ pub(crate) async fn sync_disabling(
     // custom predicate results survive across sync runs; results are persisted
     // at the end of this evaluation pass.
     let pms = ws.pms();
-    let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, &project_root).await;
+    let used = crate::discovery::used(
+        sym,
+        &project_root,
+        &crate::discovery::Names::new(&registry.plugins, &dep_ids, pms),
+    )
+    .await;
+    for (entry, reason) in &used.unresolved {
+        tracing::info!(
+            report = %crate::report::ReportEvent::Warning {
+                message: format!("`[plugins] use` entry `{entry}` {reason}"),
+            },
+        );
+    }
     let predicate_cache_path =
         crate::predicate_cache::PredicateCache::path_for_workspace(sym.cache_dir(), &project_root);
     let mut ctx =
         crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
-            .with_used(&used)
+            .with_used(&used.plugins)
             .with_cwd(ws.start())
             .with_disk_cache(&predicate_cache_path);
 
@@ -972,7 +984,8 @@ pub(crate) async fn sync_user_plugins(
     let dep_ids = ws.dep_ids().await.to_vec();
     let registry = plugins::load_registry(sym).await;
     let pms = ws.pms();
-    let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, here).await;
+    let used =
+        crate::discovery::used_plugins(sym, Some(here), &registry.plugins, &dep_ids, pms).await;
     let custom_entries = resolve_custom_predicate_entries(sym, &registry, update).await;
     let mut ctx =
         crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
@@ -988,7 +1001,8 @@ pub(crate) async fn sync_user_plugins(
     )
     .await;
     let global = compile::global_plugins(sym, pms, &registry, &active, &mut ctx, update).await;
-    let for_user = compile::installed_for_user(sym, pms, &registry.plugins, &active).await;
+    let for_user =
+        compile::installed_for_user(sym, pms, &registry.plugins, ctx.deps, &active).await;
     let mcp_servers = applicable_mcp_servers(sym, for_user, &mut ctx);
     let register_mcp = sym.config.hook_scope == crate::config::HookScope::Global;
 

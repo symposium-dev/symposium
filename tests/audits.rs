@@ -352,7 +352,7 @@ async fn the_session_start_hint_says_whether_a_candidate_is_audited() {
             .expect("session-start should produce additionalContext");
         assert!(
             context.contains(
-                "not enabled yet: crate-d (audited by the `symposium-audits` list). \
+                "not enabled yet: cargo:crate-d (audited by the `symposium-audits` list). \
                  They stay off until the user consents, audited or not"
             ),
             "{context}"

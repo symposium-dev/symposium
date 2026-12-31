@@ -153,7 +153,7 @@ async fn a_helper_a_used_package_ships_runs_in_a_new_session() {
 
             let session = session_start(&mut ctx).await?;
             assert!(
-                session.has_context_containing("not enabled yet: tide-gauge"),
+                session.has_context_containing("not enabled yet: cargo:tide-gauge"),
                 "{session:#?}"
             );
             assert!(

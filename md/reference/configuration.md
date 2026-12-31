@@ -174,7 +174,7 @@ Keep both binaries from the same installation. An older Cargo PM can discard a m
 | `command` | string | *(required)* | The binary to run. A bare name is looked up on `PATH`. |
 | `args` | array of strings | `[]` | Extra arguments passed before the protocol takes over. |
 
-A package manager reports the plugins embedded in your dependencies, and those are **not** trusted: depending on a package does not let its author add anything to your agent. They go through the same consent as crate dependencies: see [`[plugins]`](#plugins). A package manager that fails to start, or misbehaves, contributes nothing and is logged; it never breaks a sync or a hook. While one has failed, sync leaves installed skills in place rather than removing what it did not hear about. Each package manager is given a cache directory of its own, `pm/<name>` under Symposium's cache directory, when it starts.
+A package manager reports the plugins embedded in your dependencies, and those are **not** trusted: depending on a package does not let its author add anything to your agent. They go through the same consent as crate dependencies: see [`[plugins]`](#plugins). A package manager that fails to start, or misbehaves, contributes nothing and is logged; it never breaks a sync or a hook. If a PM fails, sync preserves previously installed skills unless their owner is explicitly disabled or revoked. Each package manager is given a cache directory of its own, `pm/<name>` under Symposium's cache directory, when it starts.
 
 ## `[plugins]`
 
@@ -188,11 +188,27 @@ Trust follows whoever supplies the *content*, not the package the content is abo
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `auto-enable` | array of strings | `[]` | Dependency names whose embedded plugins load without being asked about. `"*"` pre-consents to every dependency. |
-| `use` | array | `[]` | Plugins enabled deliberately. Each entry is either a plain name (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or scoped to one workspace: `{ name = "...", repository = "/path/.git", path = "sub/dir" }` in a git repository (enabled in the workspace at `path` of every worktree of the repository whose shared git directory is `repository`; `path` is left out for the checkout root), or `{ name = "...", workspace = "/path" }` outside one (a workspace for which `git` finds no repository, which includes one mounted from another filesystem beneath a repository unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set, and one cut off from the repository around it by a directory listed in `GIT_CEILING_DIRECTORIES`; enabled while working in that workspace root, and in the same workspace of its other worktrees once it is in a git repository). |
-| `disable` | array of strings | `[]` | Names that must never be enabled. Takes precedence over `auto-enable`, including over `"*"`. A crate that is both disabled and [revoked](./audits.md#revocations) counts as declined. |
+| `auto-enable` | array of plugins | `[]` | Dependencies whose embedded plugins load without being asked about. `"*"` pre-consents to every dependency. |
+| `use` | array of plugins | `[]` | Plugins enabled deliberately. Each entry is either an unscoped plugin (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or scoped to one workspace: `{ pm = "cargo", name = "...", repository = "/path/.git", path = "sub/dir" }` in a git repository (enabled in the workspace at `path` of every worktree of the repository whose shared git directory is `repository`; `path` is left out for the checkout root), or `{ pm = "cargo", name = "...", workspace = "/path" }` outside one (a workspace for which `git` finds no repository, which includes one mounted from another filesystem beneath a repository unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set, and one cut off from the repository around it by a directory listed in `GIT_CEILING_DIRECTORIES`; enabled while working in that workspace root, and in the same workspace of its other worktrees once it is in a git repository). |
+| `disable` | array of plugins | `[]` | Plugins that must never be enabled. Takes precedence over `auto-enable`, including over `"*"`, and over `use`. A crate that is also [revoked](./audits.md#revocations) counts as declined. |
 
-Each name is matched by the package manager its package comes from: a crate name the way cargo matches it, hyphen/underscore-insensitively (`widget-lib` and `widget_lib` are the same entry), and a registry plugin's name exactly. A `use` name that names both a registry plugin and a crate (a dependency or one on crates.io) means the registry plugin only, so it does not also consent to that crate's embedded plugin, and a `use` name no package manager has enables nothing.
+Each entry names a plugin by the canonical name its package manager knows it by (a crate name for cargo, the plugin's own `name` for a registry), and may name that package manager too: `{ pm = "cargo", name = "serde" }`. Usually a name is enough, so `pm` can be left out: a bare string, or a table without `pm`, names whichever plugin of that name there is.
+
+A bare name that could mean more than one plugin is resolved by what the list is for:
+
+- In `use`, the nearest match answers: a registry plugin of that name, then a dependency of that name, then a package one of your [package managers](#package-manager) has: cargo's cache, and, when `symposium sync` runs, crates.io. Two matches at the nearest of these, say a crate and an npm package of the same name that the workspace both depends on, leave the entry ambiguous: it enables nothing, and `symposium sync` and `symposium status` say which package managers it could mean. A name no package manager has enables nothing, and `status` lists it.
+- In `auto-enable`, a bare name is consent for the dependency of that name, and for nothing while dependencies from two package managers share it, so consent to one ecosystem's package never silently covers another's.
+- In `disable`, a bare name turns off every plugin of that name, since turning off too much is the safe way to be wrong.
+
+Naming the package manager is how to say which one, and how to turn off one plugin from a registry while leaving a crate of the same name alone:
+
+```toml
+[plugins]
+use = [{ name = "crate-a", workspace = "/home/me/my-project" }]
+disable = [{ pm = "symposium-recommendations", name = "rtk" }]
+```
+
+A name is matched the way its package manager matches it: cargo treats `widget-lib` and `widget_lib` as the same crate, while a registry plugin's name is matched exactly.
 
 ```toml
 [plugins]
@@ -201,9 +217,9 @@ disable = ["noisy-crate"]
 use = ["standalone-plugin", { name = "team-tools", repository = "/home/me/work/service/.git" }]
 ```
 
-`use` is what wakes a dormant plugin, and it also enables a plugin whether or not any dependency references it. `auto-enable` is narrower: it is consent for what a dependency you already have carries with it.
+`use` is what wakes a dormant plugin, and it also enables a plugin whether or not any dependency references it. `"*"` names every package of its package manager, or every plugin at all when bare. `auto-enable` is narrower: it is consent for what a dependency you already have carries with it.
 
-You rarely edit this section by hand. [`symposium use`](./symposium-use.md) writes and removes `use` entries; the [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`, which `symposium use --remove` drops again; and [`symposium status`](./symposium-status.md) reports what the section currently decides.
+You rarely edit this section by hand. [`symposium use`](./symposium-use.md) writes and removes `use` entries; the [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`; and [`symposium status`](./symposium-status.md) reports what the section currently decides. Both write entries precisely, naming the package manager as well as the plugin; a bare name is for entries you write yourself.
 
 ## Directory resolution
 

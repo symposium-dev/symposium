@@ -76,21 +76,20 @@ Plugin content must not decide where Symposium writes. A name it supplies, such 
 
 ## Names compare as package identities
 
-Whether two names are the same package is the package manager's rule, not a string comparison: cargo treats `widget-lib` and `widget_lib` as one crate, while a registry compares its plugin names exactly. So code that matches a name typed by the user against a plugin or a dependency resolves both through `PmRegistry::identify` or `PmRegistry::identity` and compares the results, rather than comparing strings or applying one ecosystem's normalization to every name. Nor is a name a crate by default: `identify` asks the package managers whether they have it and fails with `no package named ...` when none does. A `[plugins]` entry names no package manager, so the `PluginsConfig` queries take the `PackageId` being checked and compare the entry under that id's package manager: `disable = ["my_plugin"]` covers the crate `my-plugin` but not a registry plugin named `my-plugin`. A `"*"` entry is a pattern, not a name: the `PluginsConfig` queries treat it as matching everything, so code that lists entries skips it rather than reporting it as a plugin.
+Whether two names are the same package is the package manager's rule, not a string comparison: cargo treats `widget-lib` and `widget_lib` as one crate, while a registry compares its plugin names exactly. Only the package manager can say, through `canonical_name`, which may be a request to another process, so lookup first checks exact reported identities and normalizes names when needed. Group fallback comparisons through `canonical_names` rather than sending a request per dependency. Ids compare as they are, since a package manager spells each of its packages one way. A name typed on the command line goes through `discovery::Names` and the package managers' `PmInstance::find`, preserving lookup tiers and each PM's naming rules. Nor is a name a crate by default: `use` fails with `no package named ...` when no package manager has it. A `[plugins]` entry is resolved once per invocation, `use` by `discovery::used` and `auto-enable` and `disable` by `Names::spellings`, and the `PluginsConfig` queries take the result: `disable = ["my_plugin"]` covers the crate `my-plugin` but not a registry plugin named `my-plugin`. A `"*"` entry is a pattern, not a name: the `PluginsConfig` queries treat it as matching everything, so code that lists entries skips it rather than reporting it as a plugin.
 
-An identity is for comparing, never for loading. `PmRegistry::identity` and `identify` return the name in the package manager's folded form (`widget_lib` for the crate `widget-lib`), and a package manager fetches a package under the name it is published as: cargo finds no `widget_lib` on crates.io. So a `fetch` or `load_plugin` takes the id `PmRegistry::find` answers with, which names the package as its package manager has it, or one the dependency list gave, as `enabled_dependencies` and `use` do, and the identity only decides whether two of those are the same package. A name stored for later, such as a `use` entry, is the one `find` answered with too. A registry plugin is the exception: the id `find` answers with carries its manifest name, while a registry's package manager loads an entry by its path in the registry, so code that needs a registry plugin again takes it from the loaded registry, matched by identity, as `remove_plugin` does.
+Keep the spelling a package manager reports when recording a grant or loading a package. Cargo compares `widget-lib` and `widget_lib` as equal, but fetching the published crate can require the hyphen. `PmRegistry::identity` drops the version and preserves the reported spelling. Registry plugins are looked up by manifest name in the loaded registry because the path on disk can differ from the name.
 
 ## Remote package managers need identity and lifecycle boundaries
 
 A remote PM's naming rules do not come from its configured name. Every PM
-implements `canonical_names` to answer batches of names;
-lookup and config comparisons await that operation for both returned package
-names and user entries. Failed normalization marks the PM failed and cannot
+implements name normalization; the wire operation is the existing
+`canonical_names` batch. Lookup checks exact identities first, and configuration
+comparisons group reported spellings and user entries by PM. Failed normalization marks the PM failed and cannot
 bypass `disable` or authorize cleanup. Consent decisions retain the discovered
-package's PM identity, and recording them uses that PM's naming rules for both
-approvals and declines. Activation includes enabled dependencies from every
-ecosystem. Consent recording propagates normalization errors instead of
-reporting an unwritten decision as saved.
+package's canonical PM identity for both approvals and declines. Activation
+includes enabled dependencies from every ecosystem. Failed name resolution
+cannot grant consent, and recording a decision propagates config write errors.
 
 A remote PM can die after successfully describing the project and dependencies.
 Transport failures carry an `Unavailable` error marker so `PmInstance` also
@@ -143,6 +142,7 @@ The test suite runs on `windows-latest`, where CI passes `--no-fail-fast` so tha
 
 - **Paths in TOML/JSON string literals.** A Windows path like `C:\Users\...` is invalid inside a TOML or JSON string (the backslashes read as escapes). When substituting a real path into fixture text, convert to forward slashes first; Windows accepts `/` in paths. See `setup_fixture` in `symposium-testlib`.
 - **Paths inside `sh` script bodies.** On Windows `sh` is git-bash's MSYS shell, which reads `C:\a\b` as escapes plus an illegal `:`. Rewrite to the `/c/a/b` form and quote the value. See `sh_path` in `predicate.rs` tests.
+- **Shell executable paths.** Spawn `sh` from `PATH`, not `/bin/sh`. Windows CI adds Git for Windows' `sh.exe` to `PATH`; a Unix absolute path cannot launch it. This also applies to fake package managers configured by tests.
 - **`.sh` files must use `script`, not `executable`.** A shell script cannot be spawned directly as a process on Windows (no shebang support). In fixtures, reference it via `script = "..."` so it is run through `sh`, never `executable = "..."`.
 - **Canonicalized paths carry a `\\?\` prefix.** `fs::canonicalize` on Windows returns an extended-length path that `cargo`'s output lacks. Canonicalize both sides before comparing. A path that will be run by `sh` must not carry it, since MSYS cannot open it: use `dunce::canonicalize`, as `workspace_plugins` does.
 - **Paths inside asserted messages.** A report event or error that embeds a path renders it with backslashes on Windows, so an assertion matching a `/`-separated substring fails there. Normalize with `replace('\\', "/")` before matching, the way `normalize_paths` does for snapshots.

@@ -9,7 +9,7 @@ use serde_json::json;
 use symposium_install::UpdateLevel;
 
 use crate::agents::CompiledPlugin;
-use crate::config::{PluginsConfig, Symposium};
+use crate::config::{PluginRef, PluginsConfig, Symposium};
 use crate::plugins::{Plugin, PluginRegistry};
 use crate::pm::{PackageId, PmRegistry};
 use crate::predicate::PredicateContext;
@@ -30,36 +30,41 @@ async fn globally_used(
     config: &PluginsConfig,
     pms: &PmRegistry,
     plugins: &[Plugin],
-) -> Vec<PackageId> {
+    deps: &[PackageId],
+) -> Vec<PluginRef> {
+    let names = crate::discovery::Names::new(plugins, deps, pms);
     let mut used = Vec::new();
-    for entry in &config.used {
-        if entry.is_global()
-            && let Ok(id) = pms.identify(plugins, entry.name(), UpdateLevel::None).await
-        {
-            used.push(id);
+    for entry in config.used.iter().filter(|entry| entry.is_global()) {
+        if let Some(plugin) = crate::use_command::resolved_entry(&names, pms, entry).await {
+            used.push(plugin);
         }
     }
     used
 }
 
-async fn installs_globally(pms: &PmRegistry, used: &[PackageId], plugin: &Plugin) -> bool {
+fn installs_globally(used: &[PluginRef], plugin: &Plugin) -> bool {
     plugin.origin != crate::plugins::PluginOrigin::Workspace
-        && pms
-            .identity(&plugin.canonical)
-            .await
-            .is_ok_and(|id| used.contains(&id))
+        && used.iter().any(|entry| entry.matches(&plugin.canonical))
 }
 
 pub(crate) async fn installed_for_user<'a>(
     sym: &Symposium,
     pms: &PmRegistry,
     registry_plugins: &[Plugin],
+    deps: &[PackageId],
     plugins: impl IntoIterator<Item = &'a Plugin>,
 ) -> Vec<&'a Plugin> {
-    let used = globally_used(&sym.config.plugins, pms, registry_plugins).await;
+    let used = globally_used(&sym.config.plugins, pms, registry_plugins, deps).await;
+    let config = &sym.config.plugins;
+    let names = crate::discovery::Names::new(registry_plugins, deps, pms);
+    let mut spellings = names.spellings(config).await;
     let mut selected = Vec::new();
     for plugin in plugins {
-        if installs_globally(pms, &used, plugin).await {
+        if !installs_globally(&used, plugin) {
+            continue;
+        }
+        names.spell(config, &plugin.canonical, &mut spellings).await;
+        if !config.is_disabled(&plugin.canonical, &spellings) {
             selected.push(plugin);
         }
     }
@@ -120,12 +125,17 @@ pub(crate) async fn global_plugins(
         .plugins
         .iter()
         .filter(|plugin| !active.iter().any(|a| a.canonical == plugin.canonical));
-    let mut plugins: Vec<Plugin> =
-        installed_for_user(sym, pms, &registry.plugins, active.iter().chain(inactive))
-            .await
-            .into_iter()
-            .cloned()
-            .collect();
+    let mut plugins: Vec<Plugin> = installed_for_user(
+        sym,
+        pms,
+        &registry.plugins,
+        ctx.deps,
+        active.iter().chain(inactive),
+    )
+    .await
+    .into_iter()
+    .cloned()
+    .collect();
     ctx.set_conditions_met(true);
     plugins.retain(|plugin| plugin.applies(ctx));
     let skills = crate::skills::collect_skills(sym, &plugins, ctx, update).await;

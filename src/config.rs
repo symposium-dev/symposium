@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::Level;
 
-use crate::pm::{PackageId, PmRegistry};
+use crate::pm::PackageId;
 use crate::repository::RepoPath;
 
 /// Workspace plugins have no configured PM. Keep their identity outside
@@ -144,7 +144,7 @@ pub struct PluginsConfig {
     /// Dependency names whose embedded plugins load without being asked
     /// about; `"*"` pre-consents to every dependency.
     #[serde(default, rename = "auto-enable", skip_serializing_if = "Vec::is_empty")]
-    pub auto_enable: Vec<String>,
+    pub auto_enable: Vec<PluginRef>,
 
     /// Plugins enabled deliberately, the durable record `symposium use`
     /// writes. Unlike `auto-enable` (consent for what a dependency already
@@ -156,7 +156,7 @@ pub struct PluginsConfig {
     /// Plugin names pruned from enablement, and the record of declined
     /// discoveries (so they are not offered again).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub disable: Vec<String>,
+    pub disable: Vec<PluginRef>,
 }
 
 impl PluginsConfig {
@@ -164,42 +164,49 @@ impl PluginsConfig {
         *self == Self::default()
     }
 
-    /// Names enabled by `use` entries that apply while working in
-    /// `workspace_root`.
-    pub fn used_names_in(&self, workspace_root: &Path) -> Vec<&str> {
+    /// The plugins `use` entries enable while working in `workspace_root`.
+    pub fn used_in(&self, workspace_root: &Path) -> Vec<&PluginRef> {
         let here = RepoPath::of(workspace_root);
         self.used
             .iter()
             .filter(|entry| entry.applies_at(workspace_root, here.as_ref()))
-            .map(UseEntry::name)
+            .map(UseEntry::plugin)
             .collect()
     }
 
-    /// Does `auto-enable` name the package `id` (directly or via `"*"`)?
-    pub async fn is_auto_enabled(&self, pms: &PmRegistry, id: &PackageId) -> bool {
-        names_match(pms, self.auto_enable.iter().map(String::as_str), id)
-            .await
-            .unwrap_or(false)
-    }
-
-    /// Does `disable` name the package `id`? Failure to compare is a denial,
-    /// never permission to activate a potentially disabled package.
-    pub async fn is_disabled(&self, pms: &PmRegistry, id: &PackageId) -> bool {
-        names_match(pms, self.disable.iter().map(String::as_str), id)
-            .await
-            .unwrap_or(true)
-    }
-
-    /// Is the package enabled by a `use` entry in this workspace?
-    pub async fn is_used_in(
+    /// Is this plugin pre-consented to by `auto-enable`? `deps` is what a
+    /// bare name is resolved against: consent is for what a dependency
+    /// carries, so a bare name covers the dependency of that name, and covers
+    /// nothing while dependencies from two package managers share it.
+    pub fn is_auto_enabled(
         &self,
-        pms: &PmRegistry,
         id: &PackageId,
-        workspace_root: &Path,
+        deps: &[PackageId],
+        spellings: &Spellings,
     ) -> bool {
-        names_match(pms, self.used_names_in(workspace_root).into_iter(), id)
-            .await
-            .unwrap_or(false)
+        self.auto_enable.iter().any(|entry| match &entry.pm {
+            Some(_) => spellings.names(entry, id),
+            None if entry.name == "*" => true,
+            None => {
+                spellings.names(entry, id)
+                    && deps
+                        .iter()
+                        .all(|dep| dep.pm == id.pm || !spellings.might_name(entry, dep))
+            }
+        })
+    }
+
+    /// Is this plugin named in `disable`?
+    ///
+    /// Applies to every plugin, whatever its source. A trusted source is what
+    /// lets a plugin activate without being asked about; it is not a claim the
+    /// user cannot change their mind, so naming one here turns it off. A bare
+    /// name is not resolved: it turns off every plugin of that name, since
+    /// turning off too much is the safe way to be wrong.
+    pub fn is_disabled(&self, id: &PackageId, spellings: &Spellings) -> bool {
+        self.disable
+            .iter()
+            .any(|entry| spellings.might_name(entry, id))
     }
 
     /// Whether any enablement entry could pull in a crate plugin. With neither
@@ -210,27 +217,6 @@ impl PluginsConfig {
     pub fn has_enablement_entries(&self) -> bool {
         !self.auto_enable.is_empty() || !self.used.is_empty()
     }
-}
-
-/// Does a configured entry name the package `id`? `"*"` matches everything.
-/// An entry carries no package manager of its own, so the one owning `id`
-/// decides whether the two names are the same package.
-pub(crate) async fn names_match<'a>(
-    pms: &PmRegistry,
-    entries: impl Iterator<Item = &'a str>,
-    id: &PackageId,
-) -> anyhow::Result<bool> {
-    let mut names = vec![id.name.clone()];
-    for entry in entries {
-        if entry == "*" {
-            return Ok(true);
-        }
-        names.push(entry.to_string());
-    }
-    if names.len() == 1 {
-        return Ok(false);
-    }
-    pms.names_match(&id.pm, &names).await
 }
 
 /// Canonical spellings for config entries and candidate packages, by PM.
@@ -312,7 +298,7 @@ impl Spellings {
 /// reading it: see [`crate::discovery::Names`] for `use`, and
 /// [`PluginsConfig::is_auto_enabled`] and [`PluginsConfig::is_disabled`].
 /// Whether it names a package spelled another way is resolved per workspace,
-/// in `Spellings`.
+/// in [`Spellings`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "RawPluginRef", into = "RawPluginRef")]
 pub struct PluginRef {
@@ -344,7 +330,7 @@ impl PluginRef {
     ///
     /// A package manager may spell a package more than one way (cargo's
     /// `widget-lib` is also `widget_lib`), which only it can say, so an entry
-    /// spelled another way names a package through the `Spellings` resolved
+    /// spelled another way names a package through the [`Spellings`] resolved
     /// for the workspace.
     pub fn matches(&self, id: &PackageId) -> bool {
         self.pm.as_ref().is_none_or(|pm| *pm == id.pm) && (self.name == "*" || self.name == id.name)
@@ -409,7 +395,7 @@ impl From<PluginRef> for RawPluginRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(from = "RawUseEntry", into = "RawUseEntry")]
 pub struct UseEntry {
-    pub plugin: String,
+    pub plugin: PluginRef,
     scope: Option<UseScope>,
 }
 
@@ -435,8 +421,10 @@ fn is_empty_path(path: &Path) -> bool {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum RawUseEntry {
-    Global(String),
+    Global(PluginRef),
     Scoped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pm: Option<String>,
         name: String,
         #[serde(flatten)]
         scope: UseScope,
@@ -447,8 +435,8 @@ impl From<RawUseEntry> for UseEntry {
     fn from(raw: RawUseEntry) -> Self {
         match raw {
             RawUseEntry::Global(plugin) => Self::global(plugin),
-            RawUseEntry::Scoped { name, scope } => Self {
-                plugin: name,
+            RawUseEntry::Scoped { pm, name, scope } => Self {
+                plugin: PluginRef { pm, name },
                 scope: Some(scope),
             },
         }
@@ -460,7 +448,8 @@ impl From<UseEntry> for RawUseEntry {
         match e.scope {
             None => Self::Global(e.plugin),
             Some(scope) => Self::Scoped {
-                name: e.plugin,
+                pm: e.plugin.pm,
+                name: e.plugin.name,
                 scope,
             },
         }
@@ -468,14 +457,14 @@ impl From<UseEntry> for RawUseEntry {
 }
 
 impl UseEntry {
-    pub fn global(plugin: String) -> Self {
+    pub fn global(plugin: PluginRef) -> Self {
         Self {
             plugin,
             scope: None,
         }
     }
 
-    pub fn in_workspace(plugin: String, workspace_root: &Path) -> Self {
+    pub fn in_workspace(plugin: PluginRef, workspace_root: &Path) -> Self {
         match RepoPath::of(workspace_root) {
             Some(RepoPath { repository, path }) => Self {
                 plugin,
@@ -485,7 +474,7 @@ impl UseEntry {
         }
     }
 
-    pub fn scoped(plugin: String, workspace: PathBuf) -> Self {
+    pub fn scoped(plugin: PluginRef, workspace: PathBuf) -> Self {
         Self {
             plugin,
             scope: Some(UseScope::Workspace { workspace }),
@@ -496,8 +485,12 @@ impl UseEntry {
         matches!(self.scope, Some(UseScope::Repository { .. }))
     }
 
-    pub fn name(&self) -> &str {
+    pub fn plugin(&self) -> &PluginRef {
         &self.plugin
+    }
+
+    pub fn name(&self) -> &str {
+        &self.plugin.name
     }
 
     pub fn is_global(&self) -> bool {
@@ -1560,49 +1553,39 @@ mod tests {
             use = ["everywhere", { name = "scoped", workspace = "/ws/a" }]
         "#});
 
-        let tmp = tempfile::tempdir().unwrap();
-        let pms = Symposium::from_dir(tmp.path()).detached_managers();
-        let krate = |name| PackageId::new(crate::pm::CARGO_PM, name, "1.0.0");
+        let cargo = |n: &str| crate::pm::PackageId::any_version(crate::pm::CARGO_PM, n);
+        let names =
+            |refs: Vec<&PluginRef>| refs.into_iter().map(|r| r.name.clone()).collect::<Vec<_>>();
         assert!(
             config
                 .plugins
-                .is_auto_enabled(&pms, &krate("widget_lib"))
-                .await
+                .is_auto_enabled(&cargo("widget-lib"), &[], &Spellings::default())
         );
-        assert!(!config.plugins.is_auto_enabled(&pms, &krate("other")).await);
+        assert!(
+            !config
+                .plugins
+                .is_auto_enabled(&cargo("other"), &[], &Spellings::default())
+        );
         assert!(
             config
                 .plugins
-                .is_disabled(&pms, &krate("noisy-crate"))
-                .await
+                .is_disabled(&cargo("noisy-crate"), &Spellings::default())
         );
 
         assert_eq!(
             config.plugins.used,
             vec![
-                UseEntry::global("everywhere".into()),
-                UseEntry::scoped("scoped".into(), PathBuf::from("/ws/a")),
+                UseEntry::global(PluginRef::bare("everywhere")),
+                UseEntry::scoped(PluginRef::bare("scoped"), PathBuf::from("/ws/a")),
             ]
         );
         assert_eq!(
-            config.plugins.used_names_in(Path::new("/ws/a")),
+            names(config.plugins.used_in(Path::new("/ws/a"))),
             vec!["everywhere", "scoped"]
         );
         assert_eq!(
-            config.plugins.used_names_in(Path::new("/ws/other")),
+            names(config.plugins.used_in(Path::new("/ws/other"))),
             vec!["everywhere"]
-        );
-        assert!(
-            config
-                .plugins
-                .is_used_in(&pms, &krate("scoped"), Path::new("/ws/a"))
-                .await
-        );
-        assert!(
-            !config
-                .plugins
-                .is_used_in(&pms, &krate("scoped"), Path::new("/ws/other"))
-                .await
         );
 
         // Entries survive a round trip through the config file.
@@ -1630,7 +1613,7 @@ mod tests {
         )
         .unwrap();
 
-        let recorded = UseEntry::in_workspace("foo".into(), &worktree);
+        let recorded = UseEntry::in_workspace(PluginRef::new("cargo", "foo"), &worktree);
         assert!(recorded.is_repository());
         let mut config = Config::default();
         config.plugins.used = vec![
@@ -1643,23 +1626,26 @@ mod tests {
         assert_eq!(text.matches("path = ").count(), 1, "{text}");
         assert_eq!(parse_config(&text).plugins, config.plugins);
         assert_eq!(
-            config.plugins.used_names_in(&worktree),
-            vec!["foo", "legacy"]
+            config.plugins.used_in(&worktree),
+            vec![&PluginRef::new("cargo", "foo"), &PluginRef::bare("legacy")]
         );
         assert_eq!(
-            config.plugins.used_names_in(&worktree.join("tools")),
-            vec!["tool"]
+            config.plugins.used_in(&worktree.join("tools")),
+            vec![&PluginRef::bare("tool")]
         );
 
         fs::remove_file(worktree.join(".git")).unwrap();
         fs::remove_dir_all(&worktree).unwrap();
-        assert_eq!(config.plugins.used_names_in(&main), vec!["foo", "legacy"]);
         assert_eq!(
-            config.plugins.used_names_in(&main.join("tools")),
-            vec!["tool"]
+            config.plugins.used_in(&main),
+            vec![&PluginRef::new("cargo", "foo"), &PluginRef::bare("legacy")]
+        );
+        assert_eq!(
+            config.plugins.used_in(&main.join("tools")),
+            vec![&PluginRef::bare("tool")]
         );
         if !tmp.path().ancestors().any(|a| a.join(".git").exists()) {
-            assert!(config.plugins.used_names_in(tmp.path()).is_empty());
+            assert!(config.plugins.used_in(tmp.path()).is_empty());
         }
     }
 
@@ -1675,66 +1661,37 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn auto_enable_wildcard_matches_every_name() {
-        let config = parse_config(indoc! {r#"
-            [plugins]
-            auto-enable = ["*"]
-        "#});
-        let tmp = tempfile::tempdir().unwrap();
-        let pms = Symposium::from_dir(tmp.path()).detached_managers();
+    #[test]
+    fn auto_enable_wildcard_matches_every_name() {
+        let id = crate::pm::PackageId::any_version;
+        let deps = [id(crate::pm::CARGO_PM, "widget"), id("npm", "widget")];
+        // A wildcard is the same entry in either spelling, and survives a
+        // round trip as itself.
+        for spelling in [r#""*""#, r#"{ name = "*" }"#] {
+            let config = parse_config(&format!("[plugins]\nauto-enable = [{spelling}]\n"));
+            assert!(
+                config
+                    .plugins
+                    .is_auto_enabled(&deps[0], &deps, &Spellings::default())
+            );
+            assert!(
+                config
+                    .plugins
+                    .is_auto_enabled(&deps[1], &deps, &Spellings::default())
+            );
+            let reparsed = parse_config(&toml::to_string_pretty(&config).unwrap());
+            assert_eq!(reparsed.plugins, config.plugins);
+        }
+        let config = parse_config("[plugins]\nauto-enable = [{ pm = \"npm\", name = \"*\" }]\n");
         assert!(
             config
                 .plugins
-                .is_auto_enabled(&pms, &PackageId::any_version("anything", "anything"))
-                .await
+                .is_auto_enabled(&deps[1], &deps, &Spellings::default())
         );
-    }
-
-    /// An entry names a package the way that package's manager compares
-    /// names: cargo folds `-` and `_`, a registry compares exactly.
-    #[tokio::test]
-    async fn plugins_entries_match_under_the_owning_package_manager() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::write(
-            tmp.path().join("config.toml"),
-            indoc! {r#"
-                [plugins]
-                auto-enable = ["widget_lib"]
-                disable = ["noisy_crate", "my_plugin"]
-                use = ["serde_json", "my_plugin"]
-
-                [[registry]]
-                name = "reg"
-                path = "reg"
-            "#},
-        )
-        .unwrap();
-        let sym = Symposium::from_dir(tmp.path());
-        let pms = sym.detached_managers();
-        let plugins = &sym.config.plugins;
-        let krate = |name| PackageId::new(crate::pm::CARGO_PM, name, "1.0.0");
-        let plugin = |name| PackageId::any_version("reg", name);
-
-        assert!(plugins.is_auto_enabled(&pms, &krate("widget-lib")).await);
-        assert!(plugins.is_disabled(&pms, &krate("noisy-crate")).await);
         assert!(
-            plugins
-                .is_used_in(&pms, &krate("serde-json"), tmp.path())
-                .await
-        );
-
-        assert!(plugins.is_disabled(&pms, &plugin("my_plugin")).await);
-        assert!(
-            plugins
-                .is_used_in(&pms, &plugin("my_plugin"), tmp.path())
-                .await
-        );
-        assert!(!plugins.is_disabled(&pms, &plugin("my-plugin")).await);
-        assert!(
-            !plugins
-                .is_used_in(&pms, &plugin("my-plugin"), tmp.path())
-                .await
+            !config
+                .plugins
+                .is_auto_enabled(&deps[0], &deps, &Spellings::default())
         );
     }
 

@@ -122,6 +122,7 @@ done
         std::fs::read_to_string(&asked).unwrap(),
         "[\"serde\",\"widget-lib\"]\n"
     );
+
     let pms = PmRegistry::new(vec![PmInstance::new(
         "demo",
         false,
@@ -709,10 +710,11 @@ async fn an_event_where_nothing_changed_spawns_no_package_manager() {
 }
 
 /// Name rules belong to the PM even when they have nothing to do with Cargo.
-/// Both returned names and arbitrary configuration names pass through the RPC.
+/// Arbitrary user and configuration names pass through the RPC.
 #[tokio::test]
 async fn remote_name_rules_cover_lookup_and_configuration() {
-    use symposium::config::{PluginsConfig, UseEntry};
+    use symposium::config::{PluginRef, PluginsConfig, Symposium, UseEntry};
+    use symposium::discovery::{Names, used};
     let tmp = tempfile::tempdir().unwrap();
     let pm = remote(
         "demo",
@@ -726,7 +728,7 @@ while IFS= read -r line; do
     *'"initialize"'*)
       printf '{"id":%s,"jsonrpc":"2.0","result":{"protocol_version":1,"name":"demo"}}\n' "$id" ;;
     *'"list_deps"'*)
-      printf '{"id":%s,"jsonrpc":"2.0","result":{"deps":[{"pm":"demo","name":"WIDGET-LIB","version":"1"}]}}\n' "$id" ;;
+      printf '{"id":%s,"jsonrpc":"2.0","result":{"deps":[{"pm":"demo","name":"widget-lib","version":"1"}]}}\n' "$id" ;;
     *'"canonical_names"'*)
       names=$(printf '%s' "$line" | sed 's/.*"names":\(\[[^]]*\]\).*/\1/' | tr '[:upper:]' '[:lower:]')
       printf '{"id":%s,"jsonrpc":"2.0","result":{"names":%s}}\n' "$id" "$names" ;;
@@ -741,31 +743,37 @@ done
         PluginKind::Package,
         Box::new(pm),
     )]);
-    let id = pms
-        .identify(&[], "Widget-Lib", UpdateLevel::None)
+    let deps = pms.list_deps().await;
+    let names = Names::new(&[], &deps, &pms);
+    let identified = names
+        .qualify(&PluginRef::bare("Widget-Lib"))
         .await
+        .unwrap()
         .unwrap();
-    assert_eq!(id, PackageId::any_version("demo", "widget-lib"));
+    assert_eq!(identified, PluginRef::new("demo", "widget-lib"));
     let config = PluginsConfig {
         auto_enable: vec!["Widget-Lib".into()],
-        disable: vec!["widget-lib".into()],
+        disable: vec!["WIDGET-LIB".into()],
         used: vec![UseEntry::global("wIdGeT-lIb".into())],
     };
-    let returned = PackageId::any_version("demo", "WIDGET-LIB");
-    assert!(config.is_auto_enabled(&pms, &returned).await);
-    assert!(config.is_disabled(&pms, &returned).await);
-    assert!(config.is_used_in(&pms, &returned, tmp.path()).await);
-    // This PM folds case, not underscores: do not borrow Cargo's rule.
+    let returned = PackageId::any_version("demo", "widget-lib");
+    let spellings = names.spellings(&config).await;
+    assert!(config.is_auto_enabled(&returned, &deps, &spellings));
+    assert!(config.is_disabled(&returned, &spellings));
+    let mut sym = Symposium::from_dir(tmp.path());
+    sym.config.plugins = config;
+    assert_eq!(used(&sym, tmp.path(), &names).await.plugins, [identified]);
     assert!(
-        !config
-            .is_disabled(&pms, &PackageId::any_version("demo", "widget_lib"))
-            .await
+        !sym.config
+            .plugins
+            .is_disabled(&PackageId::any_version("demo", "widget_lib"), &spellings)
     );
 }
 
 #[tokio::test]
 async fn failed_normalization_cannot_bypass_disable_or_allow_cleanup() {
-    use symposium::config::{PluginsConfig, UseEntry};
+    use symposium::config::{PluginsConfig, Symposium, UseEntry};
+    use symposium::discovery::{Names, used};
     let tmp = tempfile::tempdir().unwrap();
     let pm = remote(
         "demo",
@@ -778,7 +786,7 @@ while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*)
       printf '{"id":%s,"jsonrpc":"2.0","result":{"protocol_version":1,"name":"demo"}}\n' "$id" ;;
-    *) printf '{"id":%s,"jsonrpc":"2.0","result":{"names":[]}}\n' "$id" ;;
+    *) printf '{"id":%s,"jsonrpc":"2.0","result":{"name":[]}}\n' "$id" ;;
   esac
 done
 "#,
@@ -796,10 +804,26 @@ done
         used: vec![UseEntry::global("widget".into())],
     };
     let id = PackageId::any_version("demo", "Widget");
-    assert!(config.is_disabled(&pms, &id).await);
-    assert!(!config.is_auto_enabled(&pms, &id).await);
-    assert!(!config.is_used_in(&pms, &id, tmp.path()).await);
-    assert!(pms.identity(&id).await.is_err());
+    // A failed comparison must not make a bare grant look unambiguous,
+    // even when another package manager reports an exact match.
+    let deps = [id.clone(), PackageId::any_version("cargo", "widget")];
+    let names = Names::new(&[], &deps, &pms);
+    assert!(names.nearest("widget", None).await.is_err());
+    assert_eq!(
+        names.nearest("widget", Some("cargo")).await.unwrap(),
+        [deps[1].clone()]
+    );
+    let spellings = names.spellings(&config).await;
+    assert!(config.is_disabled(&id, &spellings));
+    assert!(!config.is_auto_enabled(&id, &deps, &spellings));
+    let mut sym = Symposium::from_dir(tmp.path());
+    sym.config.plugins = config;
+    assert!(used(&sym, tmp.path(), &names).await.plugins.is_empty());
+    assert!(
+        pms.canonical_names("demo", &["Widget".into()])
+            .await
+            .is_err()
+    );
     assert_eq!(pms.failed(), vec!["demo"]);
 }
 
@@ -815,7 +839,7 @@ async fn a_pm_without_normalization_cannot_compare_names() {
         Box::new(pm),
     )]);
     let error = pms
-        .identity(&PackageId::any_version("demo", "Widget-Lib"))
+        .canonical_names("demo", &["Widget-Lib".into()])
         .await
         .expect_err("normalization must be provided by the PM");
     assert!(format!("{error:#}").contains("unknown method"), "{error:#}");

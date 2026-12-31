@@ -91,7 +91,7 @@ Cargo treats `widget-lib` and `widget_lib` as one crate, so the Cargo PM answers
 `widget_lib` for either. Exact-name PMs return the input names. The SDK defaults
 to applying its single-name helper to each input inside the PM process.
 
-Lookup checks exact reported names first. For aliases the host batches the requested name with candidate names from that PM. The client caches successful answers for the connection. A new hook process may need another batch.
+Lookup checks exact reported names first. For aliases the host batches the requested name with candidate names from that PM. Normalization must be stable and idempotent even for packages that do not exist. The client caches successful answers for the connection. A new hook process may need another batch.
 
 #### `active_plugins`
 
@@ -266,9 +266,15 @@ auto-enable = [{ pm = "cargo", name = "my-internal-crate" }]
 ```
 
 Each PM picks names that are stable and meaningful for its ecosystem. The cargo
-PM uses the crate name. A registry PM uses the entry's path within the registry.
+PM uses the crate name. A registry PM uses the plugin's own `name`, which its
+manifest is required to declare.
 The pair is qualified by PM so that two ecosystems using the same word do not
 collide, and so that a name always identifies exactly one thing.
+
+The `pm` half may be left out. A name on its own usually identifies one plugin,
+and when it does it should just work: `use = ["rtk"]` wakes the one plugin
+called `rtk`. Only a name that could mean plugins from more than one PM needs
+qualifying, and Symposium says so rather than guessing which was meant.
 
 This is what makes a trusted source overridable. Recommendations are enabled
 without asking, which is the point of them, but a user who does not want a
