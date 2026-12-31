@@ -38,6 +38,10 @@ pub(crate) fn deliver_user_plugins(
     }
 }
 
+pub(crate) fn cache_dir(codex_dir: &Path) -> PathBuf {
+    codex_dir.join("plugins/cache").join(MARKETPLACE)
+}
+
 fn deliver(
     codex_dir: &Path,
     root: &Path,
@@ -61,7 +65,7 @@ fn deliver(
         bail!("the `{MARKETPLACE}` marketplace in {shown} is not managed by symposium");
     }
 
-    let cache = codex_dir.join("plugins").join("cache").join(MARKETPLACE);
+    let cache = cache_dir(codex_dir);
     let mut delivered = Vec::new();
     let mut updated = Vec::new();
     for plugin in plugins {
@@ -115,7 +119,9 @@ fn is_ours(entry: &Item, source: &str) -> bool {
 fn copy(source: &Path, dest: &Path, debounce: Duration) -> Result<bool> {
     let version = compile::compiled_version(source)?;
     let version = Path::new(&version);
+    let owner = sync::installed_owner(source);
     if sync::recently_synced(dest, debounce)
+        && sync::installed_owner(dest) == owner
         && compile::skill_dir_names(source) == compile::skill_dir_names(&dest.join(version))
     {
         return Ok(false);
@@ -127,7 +133,7 @@ fn copy(source: &Path, dest: &Path, debounce: Duration) -> Result<bool> {
             .into_iter()
             .map(|(rel, data)| (version.join(rel), data)),
     );
-    sync::sync_tree(dest, &tree)
+    sync::sync_tree(dest, &tree, owner.as_ref())
 }
 
 fn register(doc: &mut DocumentMut, source: &str, delivered: bool) -> Result<()> {
