@@ -23,10 +23,63 @@ use anyhow::{Context, Result, bail};
 use symposium_install::UpdateLevel;
 
 use crate::config::{Symposium, UseEntry};
+use crate::discovery::Names;
 use crate::plugins::Plugin;
 use crate::pm::{PackageId, PmRegistry, Workspace};
 use crate::report::ReportEvent;
 use crate::repository::RepoPath;
+
+/// Every plugin a name could mean, from the nearest place that has one.
+///
+/// Registry plugins first, then the workspace's dependencies, the order a bare
+/// `use` entry is read in ([`Names`](crate::discovery::Names)); then a search of
+/// the ecosystem transports, which is how `use` names a package the workspace
+/// does not depend on yet. The first with a match answers. So waking a
+/// recommendation, or enabling a dependency, never reaches the network, and a
+/// crates.io crate that happens to share a recommendation's name does not make
+/// the name ambiguous.
+///
+/// Several matches within one are an ambiguity the user resolves with `--pm`,
+/// which narrows each.
+async fn candidates(
+    names: &Names<'_>,
+    registry: &[Plugin],
+    pms: &PmRegistry,
+    name: &str,
+    pm: Option<&str>,
+) -> Result<Vec<Candidate>> {
+    let mut found = names.nearest(name, pm).await.map_err(anyhow::Error::msg)?;
+    if found.is_empty() {
+        found = crate::discovery::available(pms, name, pm, UpdateLevel::Check)
+            .await
+            .map_err(anyhow::Error::msg)?;
+    }
+    Ok(found
+        .iter()
+        .map(|id| match registry.iter().find(|p| p.canonical == *id) {
+            Some(p) => Candidate::new(id, p.manifest.requires_use, true),
+            None => Candidate::new(id, false, false),
+        })
+        .collect())
+}
+
+struct Candidate {
+    id: PackageId,
+    /// A dormant registry plugin: `use` is exactly its wake-up call.
+    dormant: bool,
+    /// Offered by a trust root, so it is already enabled unless dormant.
+    trusted: bool,
+}
+
+impl Candidate {
+    fn new(id: &PackageId, dormant: bool, trusted: bool) -> Self {
+        Self {
+            id: PackageId::any_version(&id.pm, &id.name),
+            dormant,
+            trusted,
+        }
+    }
+}
 
 /// Record an enablement for `name` and sync so its skills install now.
 pub async fn use_plugin(
@@ -49,17 +102,20 @@ async fn use_in(
 ) -> Result<()> {
     let pms = deps.pms();
     let registry = crate::plugins::load_registry(sym).await;
-    let found = match pms.find(&registry.plugins, name, UpdateLevel::Check).await {
-        Ok(found) => found,
-        Err(e) => bail!("{e} (try `symposium search {name}`)"),
+    let lookup = Names::new(&registry.plugins, deps.dep_ids().await, pms);
+    let mut matches = candidates(&lookup, &registry.plugins, pms, name, None).await?;
+    let chosen = match matches.len() {
+        0 => bail!("no package named `{name}` (try `symposium search {name}`)"),
+        1 => matches.remove(0),
+        _ => bail!("`{name}` is offered by more than one package manager"),
     };
-    let id = pms.identity(&found).await?;
+    let id = pms.identity(&chosen.id).await?;
 
     // `disable` outranks every way of enabling a plugin, `use` included, so
     // recording an entry here would report success and then install nothing.
     // Re-enabling is dropping the `disable` entry first with `use --remove`,
     // a deliberate step rather than something `use` undoes on the user's behalf.
-    if sym.config.plugins.is_disabled(pms, &found).await {
+    if sym.config.plugins.is_disabled(pms, &chosen.id).await {
         if sym.config.plugins.disable.iter().any(|entry| entry == "*") {
             bail!(
                 "`{name}` is disabled by `\"*\"` in `[plugins] disable`; remove that entry to enable it"
@@ -70,18 +126,13 @@ async fn use_in(
         );
     }
 
-    // A configured registry is a trust root: what it offers is already
-    // enabled by configuration, so there is nothing to record. The exceptions
-    // are a dormant plugin, for which `use` is exactly the wake-up call, and
-    // `--global`, which also installs the plugin for the user.
-    let registry_plugin = registry_plugin_of(pms, &registry.plugins, &id).await?;
-    let dormant = registry_plugin.is_some_and(|p| p.manifest.requires_use);
-    let already_trusted = registry_plugin.is_some() && !dormant && !global;
-    if already_trusted {
+    // Trust roots are already enabled, except dormant plugins and global installs.
+    if chosen.trusted && !chosen.dormant && !global {
         tracing::info!(
             report = %ReportEvent::Info {
                 message: format!(
-                    "`{name}` is already available from a configured registry; nothing to enable"
+                    "`{name}` is already available from registry `{}`; nothing to enable",
+                    chosen.id.pm
                 ),
             },
         );
@@ -91,9 +142,9 @@ async fn use_in(
     // A revocation outranks `use` just as `disable` does: the entry would
     // report success and load nothing. Checked against the release that would
     // load, the same check every load route makes.
-    if registry_plugin.is_none() {
+    if !chosen.trusted {
         let audits = crate::audits::AuditIndex::configured(sym);
-        for plugin in pms.load_plugin(&found, UpdateLevel::Check).await {
+        for plugin in pms.load_plugin(&chosen.id, UpdateLevel::Check).await {
             if let Some(revocation) = audits.revocation(pms, &plugin.canonical).await {
                 bail!("`{name}` is {revocation}; it cannot be enabled");
             }
@@ -105,7 +156,7 @@ async fn use_in(
         bail!("{e}; pass --global to enable `{name}` everywhere");
     }
 
-    let recorded = registry_plugin.map_or(&found.name, |p| &p.manifest.name);
+    let recorded = &chosen.id.name;
     let entry = match &workspace_root {
         _ if global => UseEntry::global(recorded.clone()),
         Some(root) => UseEntry::in_workspace(recorded.clone(), root),
@@ -342,4 +393,65 @@ async fn names(
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::pm::{PackageManager, PluginKind, PmInstance, UnvalidatedPlugin};
+    use std::sync::atomic::Ordering;
+
+    #[tokio::test]
+    async fn use_finds_cached_packages_before_searching() {
+        let (cargo, network) = crate::test_utils::FakeCargo::instance(&["widget-lib"], &[]);
+        let pms = PmRegistry::new(vec![cargo]);
+        let names = Names::new(&[], &[], &pms);
+        let found = candidates(&names, &[], &pms, "widget_lib", None)
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1, "a cached package must be usable offline");
+        assert_eq!(found[0].id, PackageId::any_version("cargo", "widget-lib"));
+        assert_eq!(network.load(Ordering::SeqCst), 0);
+    }
+
+    struct UnrelatedPm;
+
+    #[async_trait::async_trait]
+    impl PackageManager for UnrelatedPm {
+        fn name(&self) -> &str {
+            "unrelated"
+        }
+
+        async fn load_plugin(
+            &self,
+            _: &PackageId,
+            _: UpdateLevel,
+        ) -> Result<Vec<UnvalidatedPlugin>> {
+            unreachable!("a qualified lookup must not load from another PM")
+        }
+
+        async fn search(&self, _: &str) -> Result<Vec<crate::pm::PluginInfo>> {
+            panic!("a qualified lookup must not search another PM")
+        }
+    }
+
+    #[tokio::test]
+    async fn use_searches_only_the_selected_package_manager() {
+        let (cargo, network) = crate::test_utils::FakeCargo::instance(&[], &["widget-lib"]);
+        let unrelated = PmInstance::new(
+            "unrelated",
+            false,
+            PluginKind::Package,
+            Box::new(UnrelatedPm),
+        );
+        let pms = PmRegistry::new(vec![unrelated, cargo]);
+        let names = Names::new(&[], &[], &pms);
+        let found = candidates(&names, &[], &pms, "widget_lib", Some("cargo"))
+            .await
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id, PackageId::any_version("cargo", "widget-lib"));
+        assert_eq!(network.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+#[path = "use_command/tests.rs"]
+mod integration_tests;

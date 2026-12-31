@@ -470,6 +470,28 @@ pub async fn used_plugins(
     used
 }
 
+/// Search only the selected ecosystem PMs. A failed transport cannot
+/// establish that a competing name is absent.
+pub(crate) async fn available(
+    pms: &PmRegistry,
+    name: &str,
+    pm: Option<&str>,
+    update: UpdateLevel,
+) -> Result<Vec<PackageId>, String> {
+    let mut found = Vec::new();
+    for inst in pms
+        .instances()
+        .filter(|inst| !inst.trusted && pm.is_none_or(|pm| pm == inst.name))
+    {
+        if let Some(id) = inst.find(name, update).await {
+            found.push(id);
+        } else if inst.has_failed() {
+            return Err(format!("could not look up `{name}` with `{}`", inst.name));
+        }
+    }
+    Ok(found)
+}
+
 /// Run [`discover`] for the workspace `deps` points at, against the plugins
 /// its registries and members define, or an empty [`Discovery`] when there is
 /// no workspace.
