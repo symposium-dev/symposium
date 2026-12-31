@@ -9,8 +9,8 @@ use serde_json::json;
 use symposium_install::UpdateLevel;
 
 use crate::agents::CompiledPlugin;
-use crate::config::{PluginRef, PluginsConfig, Symposium};
-use crate::plugins::{Plugin, PluginRegistry};
+use crate::config::{PluginsConfig, Spellings, Symposium};
+use crate::plugins::{ActivePlugins, Plugin};
 use crate::pm::{PackageId, PmRegistry};
 use crate::predicate::PredicateContext;
 use crate::report::ReportEvent;
@@ -26,47 +26,32 @@ const MAX_NAME_LEN: usize = 64;
 const PROJECT_DIR: &str = ".symposium";
 const PROJECT_PLUGINS_SUBDIR: &str = "plugins";
 
-async fn globally_used(
+/// Match grants against the plugins actually loaded. An explicitly used
+/// package need not appear in the current workspace's dependency list.
+pub(crate) async fn installed_for_user<'a>(
     config: &PluginsConfig,
     pms: &PmRegistry,
-    plugins: &[Plugin],
-    deps: &[PackageId],
-) -> Vec<PluginRef> {
-    let names = crate::discovery::Names::new(plugins, deps, pms);
-    let mut used = Vec::new();
-    for entry in config.used.iter().filter(|entry| entry.is_global()) {
-        used.push(names.resolve(entry.plugin()).await);
-    }
-    used
-}
-
-fn installs_globally(used: &[PluginRef], plugin: &Plugin) -> bool {
-    plugin.origin != crate::plugins::PluginOrigin::Workspace
-        && used.iter().any(|entry| entry.matches(&plugin.canonical))
-}
-
-pub(crate) async fn installed_for_user<'a>(
-    sym: &Symposium,
-    pms: &PmRegistry,
-    registry_plugins: &[Plugin],
-    deps: &[PackageId],
     plugins: impl IntoIterator<Item = &'a Plugin>,
 ) -> Vec<&'a Plugin> {
-    let used = globally_used(&sym.config.plugins, pms, registry_plugins, deps).await;
-    let config = &sym.config.plugins;
-    let names = crate::discovery::Names::new(registry_plugins, deps, pms);
-    let mut spellings = names.spellings(config).await;
-    let mut selected = Vec::new();
-    for plugin in plugins {
-        if !installs_globally(&used, plugin) {
-            continue;
-        }
-        names.spell(config, &plugin.canonical, &mut spellings).await;
-        if !config.is_disabled(&plugin.canonical, &spellings) {
-            selected.push(plugin);
-        }
-    }
-    selected
+    let mut plugins: Vec<_> = plugins
+        .into_iter()
+        .filter(|p| p.origin != crate::plugins::PluginOrigin::Workspace)
+        .collect();
+    let grants = config
+        .used
+        .iter()
+        .filter(|e| e.is_global())
+        .map(|e| e.plugin());
+    let mut spellings = Spellings::default();
+    spellings
+        .resolve(pms, grants.clone(), plugins.iter().map(|p| &p.canonical))
+        .await;
+    plugins.retain(|p| {
+        grants
+            .clone()
+            .any(|entry| spellings.names(entry, &p.canonical))
+    });
+    plugins
 }
 
 pub(crate) fn is_plugin_dir(dir: &Path) -> bool {
@@ -115,21 +100,14 @@ pub(crate) fn compiled_version(plugin_dir: &Path) -> Result<String> {
 pub(crate) async fn global_plugins(
     sym: &Symposium,
     pms: &PmRegistry,
-    registry: &PluginRegistry,
-    active: &[Plugin],
+    resolved: &ActivePlugins,
     ctx: &mut PredicateContext<'_>,
     update: UpdateLevel,
 ) -> Vec<PluginSkills> {
-    let inactive = registry
-        .plugins
-        .iter()
-        .filter(|plugin| !active.iter().any(|a| a.canonical == plugin.canonical));
     let mut plugins: Vec<Plugin> = installed_for_user(
-        sym,
+        &sym.config.plugins,
         pms,
-        &registry.plugins,
-        ctx.deps,
-        active.iter().chain(inactive),
+        resolved.active.iter().chain(&resolved.gated),
     )
     .await
     .into_iter()

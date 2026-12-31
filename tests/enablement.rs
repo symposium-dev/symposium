@@ -515,6 +515,34 @@ async fn a_global_package_reaches_a_workspace_it_does_not_match() {
     .unwrap();
 }
 
+/// A workspace missing a crate plugin's required dependency still installs
+/// its global skills for every workspace. Its other facets stay inactive here.
+#[tokio::test(flavor = "multi_thread")]
+async fn use_global_installs_skills_of_a_gated_crate() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let manifest = root.join("crate-d/Symposium.toml");
+            let contents = std::fs::read_to_string(&manifest)?;
+            std::fs::write(
+                &manifest,
+                format!("depends-on = [\"cargo:missing\"]\n{contents}"),
+            )?;
+
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.symposium(&["use", "--global", "crate-d"]).await?;
+            let plugin = ctx.sym.home_dir().join(".claude/skills/crate-d");
+            assert!(plugin.join("skills/d-guidance/SKILL.md").is_file());
+            assert!(active_crate_d_facets(&mut ctx).await?.is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn use_global_installs_a_crate_under_its_version() {
     with_fixture(

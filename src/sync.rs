@@ -569,7 +569,7 @@ pub(crate) async fn sync_disabling(
     // reached through `[[plugins]]` chained references and dependency
     // enablement. Every facet resolves over this one set, so a crate plugin's
     // skills and MCP servers install exactly like a registry plugin's.
-    let plugins::ActivePlugins { active, revoked } = plugins::resolve_active_plugins(
+    let resolved_plugins = plugins::resolve_active_plugins(
         sym,
         &registry,
         pms,
@@ -578,16 +578,18 @@ pub(crate) async fn sync_disabling(
         UpdateLevel::Check,
     )
     .await;
+    let active = &resolved_plugins.active;
+    let revoked = &resolved_plugins.revoked;
 
     // Find all applicable skills.
-    let applicable = skills::collect_skills(sym, &active, &mut ctx, update).await;
+    let applicable = skills::collect_skills(sym, active, &mut ctx, update).await;
 
     // The install directory names (plain and suffixed) of the skills a revoked
     // package would install. A revocation overrides the cleanup safety net
     // below: these come off even when cleanup is otherwise skipped. The
     // listing runs nothing from the revoked package: none of its predicates
     // is evaluated, and a `source.git` group is read from the git cache only.
-    let revoked_dirs: BTreeSet<String> = skills::skills_on_disk(sym, &revoked)
+    let revoked_dirs: BTreeSet<String> = skills::skills_on_disk(sym, revoked)
         .into_iter()
         .flat_map(|(name, origin_hash)| [suffixed_skill_dir(&name, &origin_hash), name])
         .collect();
@@ -616,10 +618,10 @@ pub(crate) async fn sync_disabling(
     }
 
     // Collect MCP servers from the same active plugin set.
-    let mcp_servers = applicable_mcp_servers(sym, &active, &mut ctx);
-    let global = compile::global_plugins(sym, pms, &registry, &active, &mut ctx, update).await;
+    let mcp_servers = applicable_mcp_servers(sym, active, &mut ctx);
+    let global = compile::global_plugins(sym, pms, &resolved_plugins, &mut ctx, update).await;
     let project = if Agent::Claude.is_configured(sym) {
-        compile::project_plugins(&active, &applicable, &global)
+        compile::project_plugins(active, &applicable, &global)
     } else {
         Vec::new()
     };
@@ -678,7 +680,7 @@ pub(crate) async fn sync_disabling(
     let mut warned = BTreeSet::new();
     withdraw_disabled_plugins(sym, &install_roots, &install_spellings, out);
     if skip_cleanup {
-        reap_revoked_plugins(&revoked, &[&plugins_root, &project_staging]);
+        reap_revoked_plugins(revoked, &[&plugins_root, &project_staging]);
     }
     let compiled = compile::compile(&plugins_root, &global, debounce, &mut warned, skip_cleanup);
     crate::agents::sync_marketplace_index(sym, &compiled.plugins);
@@ -892,8 +894,8 @@ pub(crate) async fn sync_disabling(
     // still declares stays, since the entry may now be that plugin's.
     unregister_withdrawn_mcp_servers(
         sym,
-        &declared_mcp_servers(&revoked),
-        &active,
+        &declared_mcp_servers(revoked),
+        active,
         |_, _| true,
         out,
     );
@@ -902,7 +904,7 @@ pub(crate) async fn sync_disabling(
             || file == agent.mcp_config_path(crate::agents::McpScope::User, &project_root, sym)
     };
     if !skip_cleanup {
-        unregister_withdrawn_mcp_servers(sym, withdrawn_mcp_servers, &active, in_reach, out);
+        unregister_withdrawn_mcp_servers(sym, withdrawn_mcp_servers, active, in_reach, out);
     }
 
     // Stale-skill cleanup: scan every agent's skills parent directory (across
@@ -1028,7 +1030,7 @@ pub(crate) async fn sync_user_plugins(
         crate::predicate::PredicateContext::with_custom_predicates(&dep_ids, custom_entries)
             .with_used(&used)
             .with_cwd(Some(here));
-    let plugins::ActivePlugins { active, revoked } = plugins::resolve_active_plugins(
+    let resolved_plugins = plugins::resolve_active_plugins(
         sym,
         &registry,
         pms,
@@ -1037,9 +1039,10 @@ pub(crate) async fn sync_user_plugins(
         UpdateLevel::Check,
     )
     .await;
-    let global = compile::global_plugins(sym, pms, &registry, &active, &mut ctx, update).await;
-    let for_user =
-        compile::installed_for_user(sym, pms, &registry.plugins, ctx.deps, &active).await;
+    let active = &resolved_plugins.active;
+    let revoked = &resolved_plugins.revoked;
+    let global = compile::global_plugins(sym, pms, &resolved_plugins, &mut ctx, update).await;
+    let for_user = compile::installed_for_user(&sym.config.plugins, pms, active).await;
     let mcp_servers = applicable_mcp_servers(sym, for_user, &mut ctx);
     let register_mcp = sym.config.hook_scope == crate::config::HookScope::Global;
 
@@ -1052,7 +1055,7 @@ pub(crate) async fn sync_user_plugins(
     let skip_cleanup = cleanup_held_back(&registry, &ws.failed());
     withdraw_disabled_plugins(sym, &install_roots, &install_spellings, out);
     if skip_cleanup {
-        reap_revoked_plugins(&revoked, &[&plugins_root]);
+        reap_revoked_plugins(revoked, &[&plugins_root]);
     }
     let debounce = Duration::from_secs(sym.config.sync_debounce_secs);
     let mut warned = BTreeSet::new();
@@ -1074,8 +1077,8 @@ pub(crate) async fn sync_user_plugins(
     }
     unregister_withdrawn_mcp_servers(
         sym,
-        &declared_mcp_servers(&revoked),
-        &active,
+        &declared_mcp_servers(revoked),
+        active,
         |_, _| true,
         out,
     );
@@ -1084,7 +1087,7 @@ pub(crate) async fn sync_user_plugins(
         let user_file = |agent: Agent, file: &Path| {
             file == agent.mcp_config_path(crate::agents::McpScope::User, here, sym)
         };
-        unregister_withdrawn_mcp_servers(sym, withdrawn_mcp_servers, &active, user_file, out);
+        unregister_withdrawn_mcp_servers(sym, withdrawn_mcp_servers, active, user_file, out);
     }
     if !compiled.plugins.is_empty() && !left_out.is_empty() {
         tracing::info!(

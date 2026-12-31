@@ -1343,16 +1343,19 @@ pub async fn active_plugins(
         .active
 }
 
-/// What [`resolve_active_plugins`] found: the active set, and the packages
-/// withheld from it because the audits list revoked them.
+/// Plugins grouped by the outcome of [`resolve_active_plugins`].
+#[derive(Default)]
 pub struct ActivePlugins {
     pub active: Vec<Plugin>,
+    /// Plugins named by `use` that failed only their plugin-level gate.
+    /// A global grant still installs their skills for the user.
+    pub(crate) gated: Vec<Plugin>,
     /// Never active. Sync reads them to retire what they installed before the
     /// revocation landed.
     pub revoked: Vec<Plugin>,
 }
 
-/// [`active_plugins`], also returning the revoked packages it withheld.
+/// [`active_plugins`], also retaining gated and revoked plugins for sync.
 pub async fn resolve_active_plugins(
     sym: &Symposium,
     registry: &PluginRegistry,
@@ -1361,15 +1364,14 @@ pub async fn resolve_active_plugins(
     ctx: &mut crate::predicate::PredicateContext<'_>,
     update: UpdateLevel,
 ) -> ActivePlugins {
-    let mut active = Vec::new();
-    let mut revoked = Vec::new();
+    let mut resolved = ActivePlugins::default();
     if let Err(error) = sym.config.plugins.validate_disable_managers(pms) {
         tracing::warn!(
             report = %crate::report::ReportEvent::Warning {
                 message: format!("not activating plugins: {error}"),
             },
         );
-        return ActivePlugins { active, revoked };
+        return resolved;
     }
     // Crate identities already loaded through the set, keyed on `(pm, name)` so
     // a crate reached through two chains — or a chain and dependency enablement —
@@ -1389,7 +1391,7 @@ pub async fn resolve_active_plugins(
             &sym.config.plugins,
             &spellings,
             ctx,
-            &mut active,
+            &mut resolved,
             &mut worklist,
         );
     }
@@ -1412,7 +1414,7 @@ pub async fn resolve_active_plugins(
         for plugin in pms.load_plugin(&id, update).await {
             if visited.insert(pms.identity(&plugin.canonical)) {
                 if withheld(pms, &audits, &plugin).await {
-                    revoked.push(plugin);
+                    resolved.revoked.push(plugin);
                 } else {
                     names
                         .spell(&sym.config.plugins, &plugin.canonical, &mut spellings)
@@ -1422,7 +1424,7 @@ pub async fn resolve_active_plugins(
                         &sym.config.plugins,
                         &spellings,
                         ctx,
-                        &mut active,
+                        &mut resolved,
                         &mut worklist,
                     );
                 }
@@ -1430,7 +1432,7 @@ pub async fn resolve_active_plugins(
         }
     }
 
-    ActivePlugins { active, revoked }
+    resolved
 }
 
 /// Whether the audits list revokes `plugin`, a package the package managers
@@ -1469,7 +1471,7 @@ fn record_active(
     disabled: &crate::config::PluginsConfig,
     spellings: &crate::config::Spellings,
     ctx: &mut crate::predicate::PredicateContext<'_>,
-    active: &mut Vec<Plugin>,
+    resolved: &mut ActivePlugins,
     worklist: &mut Vec<crate::pm::PackageId>,
 ) {
     // `disable` names a plugin whatever offers it. A trusted source is what
@@ -1493,6 +1495,11 @@ fn record_active(
                 reason: Some("plugin-level predicates not satisfied".into()),
             },
         );
+        // A package may have been loaded under a different spelling of
+        // its global grant. Global skill selection compares those in a batch.
+        if plugin.origin == PluginOrigin::Package || ctx.is_used(&plugin.canonical) {
+            resolved.gated.push(plugin);
+        }
         return;
     }
     tracing::debug!(
@@ -1504,7 +1511,7 @@ fn record_active(
     );
     warn_undispatched_crate_features(&plugin);
     worklist.extend(chained_references(&plugin, ctx));
-    active.push(plugin);
+    resolved.active.push(plugin);
 }
 
 pub(crate) fn chained_references(

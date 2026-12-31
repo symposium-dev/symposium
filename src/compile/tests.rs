@@ -162,8 +162,8 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
             used,
             ..Default::default()
         };
-        let used = globally_used(&config, &pms, std::slice::from_ref(&plugin), &[]).await;
-        assert_eq!(installs_globally(&used, &plugin), expected, "{label}");
+        let selected = installed_for_user(&config, &pms, [&plugin]).await;
+        assert_eq!(!selected.is_empty(), expected, "{label}");
     }
 }
 
@@ -177,9 +177,9 @@ async fn a_global_use_naming_a_registry_plugin_leaves_a_crate_of_that_name() {
         used: vec![global("user-plugins", "crate_a")],
         ..Default::default()
     };
-    let used = globally_used(&config, &pms, std::slice::from_ref(&registry_plugin), &[]).await;
-    assert!(installs_globally(&used, &registry_plugin));
-    assert!(!installs_globally(&used, &crate_plugin));
+    let selected = installed_for_user(&config, &pms, [&registry_plugin, &crate_plugin]).await;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].canonical, registry_plugin.canonical);
 }
 
 #[test]
