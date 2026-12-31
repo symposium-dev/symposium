@@ -193,9 +193,18 @@ impl<'a> PredicateContext<'a> {
             return result.passed;
         }
 
+        // A missing provider is not a predicate result. It must neither
+        // reuse a previous answer nor leave a cached failure behind.
+        let Some(provider) = self.custom_entries.get(name) else {
+            tracing::warn!(predicate = name, "custom predicate not found in registry");
+            return false;
+        };
+
         let disk_key = cache_key(name, arg);
+        let command = provider.command_digest();
         if let Some(cache) = &self.disk_cache
             && let Some(entry) = cache.get(&disk_key)
+            && entry.command == command
             && !entry.is_time_expired(now_ms())
             && Fingerprints::capture(&watch_set_from_entry(entry)) == entry.fingerprints
         {
@@ -213,7 +222,7 @@ impl<'a> PredicateContext<'a> {
             return passed;
         }
 
-        let result = run_custom_predicate(&self.custom_entries, name, arg);
+        let result = run_custom_predicate(provider, name, arg);
         let passed = result.passed;
         let set = WatchSet::from_events(&result.events);
         let cacheable = !matches!(set.cache_ttl, CacheTtl::Never);
@@ -221,10 +230,10 @@ impl<'a> PredicateContext<'a> {
         if let Some(cache_arc) = self.disk_cache.as_mut() {
             let cache = Arc::make_mut(cache_arc);
             if cacheable {
-                cache.put(disk_key, CacheEntry::from_result(passed, &set));
+                cache.put(disk_key, CacheEntry::from_result(command, passed, &set));
             } else {
                 // Explicit no-cache: drop any stale entry we might have had.
-                cache.entries.remove(&cache_key(name, arg));
+                cache.entries.remove(&disk_key);
             }
         }
 
@@ -338,20 +347,34 @@ pub struct ResolvedPredicateEntry {
     pub args: Vec<String>,
 }
 
+impl ResolvedPredicateEntry {
+    /// A different plugin may take over the same predicate name. Compare
+    /// commands without writing their configured arguments to disk.
+    fn command_digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use symposium_install::Runnable;
+
+        let (kind, path) = match &self.runnable {
+            Runnable::Exec(path) => (0, path),
+            Runnable::Script(path) => (1, path),
+        };
+        let mut hash = Sha256::new();
+        hash.update([kind]);
+        let path = path.as_os_str().as_encoded_bytes();
+        for part in std::iter::once(path).chain(self.args.iter().map(String::as_bytes)) {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+        format!("{:x}", hash.finalize())
+    }
+}
+
 /// Spawn a custom predicate command; it passes iff it exits 0.
 fn run_custom_predicate(
-    entries: &std::collections::HashMap<String, ResolvedPredicateEntry>,
+    entry: &ResolvedPredicateEntry,
     name: &str,
     arg: &str,
 ) -> CustomPredicateResult {
-    let Some(entry) = entries.get(name) else {
-        tracing::warn!(predicate = name, "custom predicate not found in registry");
-        return CustomPredicateResult {
-            passed: false,
-            events: Vec::new(),
-        };
-    };
-
     let mut full_args: Vec<&str> = entry.args.iter().map(|s| s.as_str()).collect();
     if !arg.is_empty() {
         full_args.push(arg);
@@ -1140,6 +1163,30 @@ mod tests {
             },
         );
         map
+    }
+
+    #[test]
+    fn disk_cache_requires_the_current_predicate_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("predicates.json");
+        let (enabled, _scripts) = ctx_with_exit_codes(vec![("available", 0)]);
+        let mut enabled = enabled.with_disk_cache(&cache_path);
+        assert!(enabled.evaluate_custom("available", ""));
+        enabled.persist_disk_cache(&cache_path).unwrap();
+
+        // Another provider of the same name must supply its own answer.
+        let (other, _other_scripts) = ctx_with_exit_codes(vec![("available", 1)]);
+        let mut other = other.with_disk_cache(&cache_path);
+        assert!(!other.evaluate_custom("available", ""));
+
+        // Disabling the provider must suppress its cached success. A call
+        // made while disabled must not stay false after re-enabling it.
+        let mut disabled = PredicateContext::new(&[]).with_disk_cache(&cache_path);
+        assert!(!disabled.evaluate_custom("available", ""));
+        assert!(!disabled.evaluate_custom("available", "new"));
+        disabled.persist_disk_cache(&cache_path).unwrap();
+        let mut restored = ctx_with_disk_cache(&[], enabled.custom_entries, &cache_path);
+        assert!(restored.evaluate_custom("available", "new"));
     }
 
     #[test]

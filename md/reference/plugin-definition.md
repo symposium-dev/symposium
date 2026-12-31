@@ -512,7 +512,7 @@ If two plugins define the same predicate name, both definitions are skipped and 
 
 ### Caching
 
-Symposium caches a custom predicate's result on disk, per workspace (under `~/.symposium/cache/predicates/`), keyed by the call as written (`battery_pack(cli>=0.3)`). Later syncs reuse the cached result without spawning the command until one of the inputs the predicate reported changes. Within one run, the same call is spawned at most once.
+Symposium caches a custom predicate's result on disk, per workspace (under `~/.symposium/cache/predicates/`), keyed by the call as written (`battery_pack(cli>=0.3)`). Later syncs reuse the result only while the same command and fixed arguments are configured and its reported inputs are unchanged. Disabling the provider makes the predicate unavailable even if it previously succeeded. Within one run, the same call is spawned at most once.
 
 The predicate reports its inputs by printing watch events on stdout as JSON Lines, one object per line:
 
