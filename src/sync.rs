@@ -490,6 +490,7 @@ pub(crate) async fn sync_disabling(
     withdrawn_mcp_servers: &BTreeSet<String>,
 ) -> Result<Synced> {
     ensure_config_readable(sym)?;
+    sym.config.plugins.validate_disable_managers(ws.pms())?;
     let out = &Output::quiet();
     let loaded = ws.require_info().await?.clone();
     let project_root = loaded.root.clone();
@@ -984,6 +985,7 @@ pub(crate) async fn sync_user_plugins(
     let dep_ids = ws.dep_ids().await.to_vec();
     let registry = plugins::load_registry(sym).await;
     let pms = ws.pms();
+    sym.config.plugins.validate_disable_managers(pms)?;
     let used =
         crate::discovery::used_plugins(sym, Some(here), &registry.plugins, &dep_ids, pms).await;
     let custom_entries = resolve_custom_predicate_entries(sym, &registry, update).await;

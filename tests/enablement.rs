@@ -2454,6 +2454,119 @@ async fn use_with_an_unknown_pm_errors() {
     .unwrap();
 }
 
+/// `disable` turns off a registry plugin too: a trusted source is what lets a
+/// plugin activate without being asked about, not a claim the user cannot
+/// change their mind.
+#[tokio::test]
+async fn disable_turns_off_a_registry_plugin() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            let advice = ctx.sym.config_dir().join("plugins/advice");
+            std::fs::create_dir_all(advice.join("skills/advice"))?;
+            std::fs::write(
+                advice.join("Symposium.toml"),
+                "name = \"advice\"\ndepends-on = [\"*\"]\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                advice.join("skills/advice/SKILL.md"),
+                "---\nname: advice\ndescription: Advice\n---\nAdvice.\n",
+            )?;
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "advice");
+
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(symposium::config::PluginRef::new("user-plugins", "advice"));
+            ctx.symposium(&["sync"]).await?;
+            assert!(find_installed_skills(&skills_dir, "advice").is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disable_turns_off_a_crate_reached_through_a_chain() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["crate-facets0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let mcp = ctx.workspace_root.clone().unwrap().join(".mcp.json");
+            let registered = || {
+                std::fs::read_to_string(&mcp)
+                    .unwrap_or_default()
+                    .contains("facet-server")
+            };
+            ctx.symposium(&["sync"]).await?;
+            assert!(registered(), "chained crate before disable");
+
+            ctx.sym.config.plugins.disable = vec![symposium::config::PluginRef::bare("crate-f")];
+            ctx.symposium(&["sync"]).await?;
+            assert!(!registered(), "chained crate after disable");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disable_naming_an_unknown_pm_does_not_leave_the_plugin_on() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            let advice = ctx.sym.config_dir().join("plugins/advice");
+            std::fs::create_dir_all(advice.join("skills/advice"))?;
+            std::fs::write(
+                advice.join("Symposium.toml"),
+                "name = \"advice\"\ndepends-on = [\"*\"]\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                advice.join("skills/advice/SKILL.md"),
+                "---\nname: advice\ndescription: Advice\n---\nAdvice.\n",
+            )?;
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "advice");
+
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(symposium::config::PluginRef::new("user-plugin", "advice"));
+            ctx.sym.save_config()?;
+            ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+
+            let error = ctx
+                .symposium(&["sync"])
+                .await
+                .expect_err("unknown disable PM must be reported");
+            assert!(
+                error
+                    .to_string()
+                    .contains("unknown package manager or registry `user-plugin`"),
+                "{error:#}"
+            );
+
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn use_remove_drops_an_exact_entry_while_its_pm_is_broken() {
     with_fixture(

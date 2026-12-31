@@ -35,6 +35,7 @@ pub async fn try_plugin(
     }
     let named = PackageId::any_version(USER_PLUGINS, &name);
     let pms = sym.detached_managers();
+    sym.config.plugins.validate_disable_managers(&pms)?;
     let names = crate::discovery::Names::new(&[], &[], &pms);
     let mut spellings = names.spellings(&sym.config.plugins).await;
     names
