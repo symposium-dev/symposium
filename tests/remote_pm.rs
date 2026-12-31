@@ -7,7 +7,7 @@
 //! The fixture PMs are shell scripts. A script is enough to exercise the
 //! protocol from Symposium's side, and it keeps the test independent of build
 //! ordering: no PM binary has to exist before the test can run. They run
-//! through `/bin/sh` and splice paths into JSON unescaped, so these tests are
+//! through `sh` and splice paths into JSON unescaped, so these tests are
 //! Unix-only.
 #![cfg(unix)]
 
@@ -74,8 +74,54 @@ done
 fn remote(name: &str, script: &Path) -> RemotePm {
     RemotePm::new(
         name,
-        RemotePmCommand::new("/bin/sh").arg(script.display().to_string()),
+        RemotePmCommand::new("sh").arg(script.display().to_string()),
     )
+}
+
+/// Batch normalization retains the established wire method and caches each
+/// answer for the connection, preserving input order and duplicates.
+#[tokio::test]
+async fn a_pm_batches_and_reuses_name_comparisons() {
+    let tmp = tempfile::tempdir().unwrap();
+    let asked = tmp.path().join("asked");
+    let folding = script(
+        tmp.path(),
+        "pm-folding.sh",
+        &format!(
+            r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\),"method".*/\1/')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocol_version":1,"name":"demo"}}}}\n' "$id" ;;
+    *'"canonical_names"'*)
+      names=$(printf '%s' "$line" | sed 's/.*"names":\(\[[^]]*\]\).*/\1/')
+      echo "$names" >> "{asked}"
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"names":%s}}}}\n' "$id" "$(printf '%s' "$names" | tr - _)" ;;
+  esac
+done
+"#,
+            asked = asked.display()
+        ),
+    );
+    let pm = remote("demo", &folding);
+    assert_eq!(
+        pm.canonical_names(&["widget-lib".into(), "serde".into(), "widget-lib".into()])
+            .await
+            .unwrap(),
+        ["widget_lib", "serde", "widget_lib"]
+    );
+    for name in ["widget-lib", "widget-lib", "serde"] {
+        let expected = name.replace('-', "_");
+        assert_eq!(
+            pm.canonical_names(&[name.into()]).await.unwrap(),
+            [expected]
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&asked).unwrap(),
+        "[\"serde\",\"widget-lib\"]\n"
+    );
 }
 
 #[tokio::test]
@@ -369,6 +415,11 @@ async fn the_cargo_pm_answers_from_its_own_process() {
     // What the workspace depends on: resolved by the PM, in its own process,
     // from nothing but the path handed over at `initialize`.
     let deps = pm.list_deps().await.unwrap();
+    // Cargo's names, read across the boundary.
+    assert_eq!(
+        pm.canonical_names(&["widget-lib".into()]).await.unwrap(),
+        ["widget_lib"]
+    );
     assert!(
         deps.iter().any(|d| d.name == "widget" && d.pm == "cargo"),
         "got deps {deps:?}"

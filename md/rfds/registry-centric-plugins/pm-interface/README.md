@@ -82,14 +82,16 @@ Version negotiation is strict for now: a PM reporting a `protocol_version` Sympo
 // Request
 { "method": "canonical_names", "params": { "names": ["widget-lib", "widget_lib"] } }
 
-// Response from the cargo PM
+// Response
 { "result": { "names": ["widget_lib", "widget_lib"] } }
 ```
 
-Required for every PM. Returns each name's canonical form in the same order,
-with the same number of names. Names need not identify existing packages.
-Normalization must be stable and idempotent because Symposium caches it.
-The SDK's default returns names unchanged for exact comparison.
+Required for every PM. Return one canonical name per input, in the same order.
+Cargo treats `widget-lib` and `widget_lib` as one crate, so the Cargo PM answers
+`widget_lib` for either. Exact-name PMs return the input names. The SDK defaults
+to applying its single-name helper to each input inside the PM process.
+
+Lookup checks exact reported names first. For aliases the host batches the requested name with candidate names from that PM. The client caches successful answers for the connection. A new hook process may need another batch.
 
 #### `active_plugins`
 

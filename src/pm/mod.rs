@@ -224,14 +224,14 @@ impl PmInstance {
             return None;
         }
         if let Ok(deps) = self.record_transport_failure("list_deps", self.pm.list_deps().await)
-            && let Some(dep) = self.find_matching(name, deps).await
+            && let Some(dep) = self.find_matching(name, deps.iter().collect()).await.ok()?
         {
             return Some(dep);
         }
         let named = PackageId::any_version(&self.name, name);
         if let Ok(cached) =
             self.record_transport_failure("fetch", self.pm.fetch(&named, UpdateLevel::None).await)
-            && let Some(id) = self.find_matching(name, vec![cached.id]).await
+            && let Some(id) = self.find_matching(name, vec![&cached.id]).await.ok()?
         {
             return Some(id);
         }
@@ -241,37 +241,49 @@ impl PmInstance {
         let found = self
             .record_transport_failure("search", self.pm.search(name).await)
             .ok()?;
-        self.find_matching(name, found.into_iter().map(|info| info.id).collect())
+        self.find_matching(name, found.iter().map(|info| &info.id).collect())
             .await
+            .ok()?
     }
 
-    async fn find_matching(&self, name: &str, ids: Vec<PackageId>) -> Option<PackageId> {
-        let ids: Vec<_> = ids.into_iter().filter(|id| id.pm == self.name).collect();
+    /// Exact matches need no RPC. Otherwise compare every spelling in this
+    /// tier in one request and return the id as the PM reported it.
+    pub(crate) async fn find_matching(
+        &self,
+        name: &str,
+        mut ids: Vec<&PackageId>,
+    ) -> Result<Option<PackageId>> {
+        ids.retain(|id| id.pm == self.name);
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        if let Some(id) = ids.iter().find(|id| id.name == name) {
+            return Ok(Some((*id).clone()));
+        }
         let names: Vec<_> = std::iter::once(name.to_string())
             .chain(ids.iter().map(|id| id.name.clone()))
             .collect();
-        let canonical = self.canonical_names(&names).await.ok()?;
-        ids.into_iter()
+        let canonical = self.canonical_names(&names).await?;
+        Ok(ids
+            .into_iter()
             .zip(&canonical[1..])
-            .find(|(_, name)| **name == canonical[0])
-            .map(|(id, _)| id)
+            .find(|(_, known)| **known == canonical[0])
+            .map(|(id, _)| id.clone()))
     }
 
-    /// A failed normalization invalidates identity decisions for this PM and
-    /// prevents cleanup, just like an incomplete dependency listing.
-    async fn canonical_names(&self, names: &[String]) -> Result<Vec<String>> {
-        let result = self.pm.canonical_names(names).await.and_then(|canonical| {
-            anyhow::ensure!(
-                canonical.len() == names.len(),
-                "invalid canonical_names response length"
-            );
-            Ok(canonical)
-        });
-        if let Err(e) = &result {
-            self.failed.store(true, Ordering::Relaxed);
-            tracing::warn!(instance = %self.name, error = %e, "package name normalization failed");
+    /// Normalize related names together, recording incomplete answers as failures.
+    pub async fn canonical_names(&self, names: &[String]) -> Result<Vec<String>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
         }
-        result
+        match self.pm.canonical_names(names).await {
+            Ok(canonical) if canonical.len() == names.len() => Ok(canonical),
+            Ok(_) => self.failure(
+                "canonical_names",
+                anyhow::anyhow!("wrong number of canonical names"),
+            ),
+            Err(error) => self.failure("canonical_names", error),
+        }
     }
 
     /// Whether `id` belongs to this instance. Every id a PM answers with must:
@@ -471,6 +483,15 @@ impl PmRegistry {
     ) -> Result<PackageId> {
         self.identity(&self.find(plugins, name, update).await?)
             .await
+    }
+
+    /// Compare names under the owning PM's rules. Sources without an
+    /// instance, such as workspace plugins, compare spellings exactly.
+    pub async fn canonical_names(&self, pm: &str, names: &[String]) -> Result<Vec<String>> {
+        match self.instances.iter().find(|inst| inst.name == pm) {
+            Some(inst) => inst.canonical_names(names).await,
+            None => Ok(names.to_vec()),
+        }
     }
 
     /// Fetch a package via the instance named in its id.

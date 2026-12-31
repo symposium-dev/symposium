@@ -448,6 +448,8 @@ impl PackageManager for RemotePm {
             .iter()
             .filter(|name| !cache.contains_key(*name))
             .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
             .collect();
         if !missing.is_empty() {
             let answer: CanonicalNames = self
