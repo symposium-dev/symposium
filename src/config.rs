@@ -233,6 +233,177 @@ pub(crate) async fn names_match<'a>(
     pms.names_match(&id.pm, &names).await
 }
 
+/// Canonical spellings for config entries and candidate packages, by PM.
+/// Preserve failed comparisons separately. They can block activation, but
+/// cannot grant consent or establish ownership for cleanup.
+#[derive(Debug, Default, Clone)]
+pub struct Spellings {
+    names: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
+    failed: std::collections::BTreeSet<String>,
+}
+
+impl Spellings {
+    /// Ask each PM once about the names that need alias comparisons.
+    pub async fn resolve<'a>(
+        &mut self,
+        pms: &crate::pm::PmRegistry,
+        entries: impl Iterator<Item = &'a PluginRef> + Clone,
+        ids: impl Iterator<Item = &'a PackageId>,
+    ) {
+        let mut batches: std::collections::BTreeMap<&str, std::collections::BTreeSet<String>> =
+            std::collections::BTreeMap::new();
+        for id in ids {
+            for entry in entries.clone() {
+                if entry.name != "*"
+                    && entry.name != id.name
+                    && entry.pm.as_ref().is_none_or(|pm| *pm == id.pm)
+                {
+                    let names = batches.entry(&id.pm).or_default();
+                    names.insert(id.name.clone());
+                    names.insert(entry.name.clone());
+                }
+            }
+        }
+        for (pm, names) in batches {
+            let names: Vec<_> = names.into_iter().collect();
+            match pms.canonical_names(pm, &names).await {
+                Ok(values) => self
+                    .names
+                    .entry(pm.to_owned())
+                    .or_default()
+                    .extend(names.into_iter().zip(values)),
+                Err(_) => {
+                    self.failed.insert(pm.to_owned());
+                }
+            }
+        }
+    }
+
+    /// Disables and ambiguity checks include possible aliases when a PM fails.
+    pub fn might_name(&self, entry: &PluginRef, id: &PackageId) -> bool {
+        self.names(entry, id)
+            || (self.failed.contains(&id.pm) && entry.pm.as_ref().is_none_or(|pm| *pm == id.pm))
+    }
+
+    pub fn names(&self, entry: &PluginRef, id: &PackageId) -> bool {
+        if entry.matches(id) {
+            return true;
+        }
+        if entry.pm.as_ref().is_some_and(|pm| *pm != id.pm) {
+            return false;
+        }
+        self.names.get(&id.pm).is_some_and(|names| {
+            names
+                .get(&entry.name)
+                .zip(names.get(&id.name))
+                .is_some_and(|(a, b)| a == b)
+        })
+    }
+}
+
+/// A plugin named in configuration: the canonical name a package manager knows
+/// it by, and optionally which package manager that is.
+///
+/// A name alone is not an identity: two ecosystems may use the same word, and
+/// what a name *means* is the offering PM's business (a crate name for cargo,
+/// the plugin's own `name` for a registry). But it usually is unambiguous, so
+/// `pm` may be left out, and a bare name names whichever plugin of that name
+/// there is. Where it could mean more than one, it is resolved by the code
+/// reading it: see [`crate::discovery::Names`] for `use`, and
+/// [`PluginsConfig::is_auto_enabled`] and [`PluginsConfig::is_disabled`].
+/// Whether it names a package spelled another way is resolved per workspace,
+/// in `Spellings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RawPluginRef", into = "RawPluginRef")]
+pub struct PluginRef {
+    /// The package manager, or `None` for a bare name.
+    pub pm: Option<String>,
+    pub name: String,
+}
+
+impl PluginRef {
+    pub fn new(pm: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            pm: Some(pm.into()),
+            name: name.into(),
+        }
+    }
+
+    /// A name that leaves its package manager unstated.
+    pub fn bare(name: impl Into<String>) -> Self {
+        Self {
+            pm: None,
+            name: name.into(),
+        }
+    }
+
+    /// Does this entry name `id`, spelled as `id` is? A bare entry names a
+    /// plugin of its name in any package manager. `"*"` names every package
+    /// of the entry's package manager, or of every package manager when the
+    /// entry names none.
+    ///
+    /// A package manager may spell a package more than one way (cargo's
+    /// `widget-lib` is also `widget_lib`), which only it can say, so an entry
+    /// spelled another way names a package through the `Spellings` resolved
+    /// for the workspace.
+    pub fn matches(&self, id: &PackageId) -> bool {
+        self.pm.as_ref().is_none_or(|pm| *pm == id.pm) && (self.name == "*" || self.name == id.name)
+    }
+}
+
+impl std::fmt::Display for PluginRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.pm {
+            Some(pm) => write!(f, "{pm}:{}", self.name),
+            None => f.write_str(&self.name),
+        }
+    }
+}
+
+/// The accepted spellings of a plugin reference: a bare string, or a table
+/// whose `pm` may be left out. A bare reference is written as a bare string,
+/// the spelling earlier releases read.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RawPluginRef {
+    Bare(String),
+    Qualified(RawPluginTable),
+}
+
+/// The table spelling of a plugin reference. An unknown key is an error, so a
+/// mistyped one is not silently dropped.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPluginTable {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pm: Option<String>,
+    name: String,
+}
+
+impl From<RawPluginRef> for PluginRef {
+    fn from(raw: RawPluginRef) -> Self {
+        match raw {
+            RawPluginRef::Bare(name) => PluginRef::bare(name),
+            RawPluginRef::Qualified(RawPluginTable { pm, name }) => PluginRef { pm, name },
+        }
+    }
+}
+
+impl From<&str> for PluginRef {
+    fn from(name: &str) -> Self {
+        PluginRef::bare(name)
+    }
+}
+
+impl From<PluginRef> for RawPluginRef {
+    fn from(r: PluginRef) -> Self {
+        match r.pm {
+            None => RawPluginRef::Bare(r.name),
+            pm => RawPluginRef::Qualified(RawPluginTable { pm, name: r.name }),
+        }
+    }
+}
+
 /// One `[plugins] use` entry: a plugin name enabled deliberately, scoped
 /// either to a single workspace or to every workspace.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

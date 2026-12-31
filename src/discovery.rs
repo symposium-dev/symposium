@@ -46,7 +46,7 @@ use std::sync::Arc;
 use symposium_install::UpdateLevel;
 
 use crate::audits::{Answer, AuditIndex, Revocation, Verdict};
-use crate::config::Symposium;
+use crate::config::{PluginRef, Symposium};
 use crate::output::Output;
 use crate::plugins::{Plugin, PluginRegistry};
 use crate::pm::{PackageId, PmRegistry};
@@ -128,6 +128,122 @@ impl Discovery {
     /// Every offer that may run, whatever enabled it.
     pub fn enabled(&self) -> impl Iterator<Item = &DiscoveredPlugin> {
         self.active.iter().chain(&self.auto_enabled)
+    }
+}
+
+/// What a bare `[plugins] use` name means in one workspace.
+///
+/// A bare name names the one package manager it can mean, looking nearest
+/// first:
+///
+/// 1. a registry plugin of that name;
+/// 2. a dependency of that name;
+/// 3. an ecosystem transport, which can load a package that is no dependency.
+///
+/// The first of these with a match answers, so a recommendation and a crate
+/// on crates.io sharing a name is not an ambiguity. Matches from more than one
+/// package manager there are, and the entry enables nothing until it names its
+/// `pm`, rather than enabling a plugin the user may not have meant. A registry
+/// plugin answers whether or not it is dormant: a bare name that once woke it
+/// must not start loading a crate of that name when the plugin gains a gate.
+///
+/// Names compare under the
+/// [`canonical_name`](crate::pm::PackageManager::canonical_name) of the
+/// package manager each candidate belongs to.
+pub struct Names<'a> {
+    registry: Vec<&'a PackageId>,
+    deps: &'a [PackageId],
+    pms: &'a PmRegistry,
+}
+
+impl<'a> Names<'a> {
+    pub fn new(registry: &'a [Plugin], deps: &'a [PackageId], pms: &'a PmRegistry) -> Self {
+        Self {
+            registry: registry.iter().map(|p| &p.canonical).collect(),
+            deps,
+            pms,
+        }
+    }
+
+    /// The packages `name` could mean from the nearest of the registry
+    /// plugins and the dependencies that has one, one per package. `pm`
+    /// narrows both. Empty when neither has it.
+    pub async fn nearest(&self, name: &str, pm: Option<&str>) -> Result<Vec<PackageId>, String> {
+        let found = self.named(self.registry.iter().copied(), name, pm).await?;
+        if found.is_empty() {
+            self.named(self.deps.iter(), name, pm).await
+        } else {
+            Ok(found)
+        }
+    }
+
+    async fn named(
+        &self,
+        ids: impl Iterator<Item = &'a PackageId>,
+        name: &str,
+        pm: Option<&str>,
+    ) -> Result<Vec<PackageId>, String> {
+        let mut groups = std::collections::BTreeMap::<&str, Vec<&PackageId>>::new();
+        for id in ids {
+            if pm.is_none_or(|pm| id.pm == pm) {
+                groups.entry(&id.pm).or_default().push(id);
+            }
+        }
+        let mut found = Vec::new();
+        for (manager, candidates) in groups {
+            let hit = match self.pms.instances().find(|inst| inst.name == manager) {
+                Some(inst) => inst.find_matching(name, candidates).await.map_err(|_| {
+                    format!("could not compare `{name}` with names from `{manager}`")
+                })?,
+                None => candidates.into_iter().find(|id| id.name == name).cloned(),
+            };
+            if let Some(id) = hit {
+                found.push(id);
+            }
+        }
+        Ok(found)
+    }
+
+    /// `entry` naming its package manager, spelled the way that package
+    /// manager reports the package when it is known here; `None` for a bare
+    /// name that no registry plugin or dependency has, which only an
+    /// ecosystem package manager can answer for ([`enabled_dependencies`]).
+    /// A bare name that could mean more than one is an error listing the
+    /// package managers it could mean. A wildcard is left bare: it names every
+    /// package manager's packages.
+    pub async fn qualify(&self, entry: &PluginRef) -> Result<Option<PluginRef>, String> {
+        if entry.name == "*" {
+            return Ok(Some(entry.clone()));
+        }
+        let found = self.nearest(&entry.name, entry.pm.as_deref()).await;
+        if let Some(pm) = &entry.pm {
+            // A qualified grant already identifies its PM. If alias lookup
+            // fails, keep that explicit spelling and never try another PM.
+            return Ok(Some(
+                match found.as_deref().ok().and_then(|ids| ids.first()) {
+                    Some(id) => PluginRef::new(pm, &id.name),
+                    None => entry.clone(),
+                },
+            ));
+        }
+        unique_match(found?)
+    }
+}
+
+/// Bare grants require a single known answer, including when the only
+/// candidates are cached packages outside the dependency graph.
+fn unique_match(found: Vec<PackageId>) -> Result<Option<PluginRef>, String> {
+    match found.as_slice() {
+        [id] => Ok(Some(PluginRef::new(&id.pm, &id.name))),
+        [] => Ok(None),
+        _ => {
+            let pms = found
+                .iter()
+                .map(|id| format!("`{}`", id.pm))
+                .collect::<Vec<_>>()
+                .join(" or ");
+            Err(format!("could be from {pms}, add `pm` to say which"))
+        }
     }
 }
 
@@ -1117,6 +1233,100 @@ mod tests {
                 PackageId::any_version(CARGO_PM, "tokio"),
                 PackageId::any_version("npm", "serde"),
             ]
+        );
+    }
+
+    fn registry_plugin(pm: &str, name: &str, dormant: bool) -> crate::plugins::Plugin {
+        crate::plugins::Plugin {
+            canonical: PackageId::any_version(pm, name),
+            manifest: crate::plugins::PluginManifest {
+                name: name.to_string(),
+                version: None,
+                description: None,
+                requires_use: dormant,
+                predicates: Default::default(),
+                hooks: vec![],
+                skills: vec![],
+                mcp_servers: vec![],
+                installations: vec![],
+                subcommands: Default::default(),
+                custom_predicates: vec![],
+                chained: vec![],
+            },
+            origin: crate::plugins::PluginOrigin::Registry,
+            root: std::env::temp_dir(),
+            agent_plugin_root: None,
+        }
+    }
+
+    /// A bare name means the one package manager it can, nearest first: a
+    /// registry plugin, then a dependency. One neither has is for the
+    /// ecosystem package managers to find.
+    #[tokio::test]
+    async fn a_bare_name_resolves_nearest_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let npm = "\n[[package-manager]]\nname = \"npm\"\ncommand = \"/nonexistent/pm\"\n";
+        let cargo_only = sym_with(tmp.path(), "");
+        let with_npm = sym_with(tmp.path(), npm);
+        let registry = [
+            registry_plugin("recs", "rtk", true),
+            registry_plugin("recs", "serde", false),
+            registry_plugin("recs", "twice", true),
+            registry_plugin("more-recs", "twice", true),
+        ];
+        let deps = [
+            PackageId::new(CARGO_PM, "serde", "1.0.0"),
+            PackageId::new(CARGO_PM, "rtk", "1.0.0"),
+            PackageId::new(CARGO_PM, "tokio", "1.0.0"),
+            PackageId::new(CARGO_PM, "shared", "1.0.0"),
+            PackageId::new("npm", "shared", "1.0.0"),
+        ];
+        let qualify = async |sym: &Symposium, name: &str| {
+            let pms = sym.detached_managers();
+            Names::new(&registry, &deps, &pms)
+                .qualify(&PluginRef::bare(name))
+                .await
+        };
+
+        // A recommendation outranks the crate of its name, dormant or not, so
+        // a bare name that woke one never starts loading the crate instead.
+        assert_eq!(
+            qualify(&cargo_only, "rtk").await,
+            Ok(Some(PluginRef::new("recs", "rtk")))
+        );
+        assert_eq!(
+            qualify(&cargo_only, "serde").await,
+            Ok(Some(PluginRef::new("recs", "serde")))
+        );
+        assert_eq!(
+            qualify(&cargo_only, "tokio").await,
+            Ok(Some(PluginRef::new(CARGO_PM, "tokio")))
+        );
+        // A name no registry plugin or dependency has is left for the
+        // ecosystem package managers to say whether they have it.
+        assert_eq!(qualify(&cargo_only, "anyhow").await, Ok(None));
+        // Two matches in the nearest tier are ambiguous.
+        assert_eq!(
+            qualify(&cargo_only, "twice").await,
+            Err("could be from `more-recs` or `recs`, add `pm` to say which".into())
+        );
+        assert_eq!(
+            qualify(&cargo_only, "shared").await,
+            Err("could be from `cargo` or `npm`, add `pm` to say which".into())
+        );
+        // An unavailable manager cannot rule out a match. Falling back
+        // to another ecosystem here would change what the user enabled.
+        assert!(qualify(&with_npm, "anyhow").await.is_err());
+        // A qualified entry and a wildcard are left as they are.
+        let pms = cargo_only.detached_managers();
+        let names = Names::new(&registry, &deps, &pms);
+        assert_eq!(
+            names.qualify(&PluginRef::new("npm", "shared")).await,
+            Ok(Some(PluginRef::new("npm", "shared")))
+        );
+        assert_eq!(
+            names.qualify(&PluginRef::bare("*")).await,
+            Ok(Some(PluginRef::bare("*")))
         );
     }
 

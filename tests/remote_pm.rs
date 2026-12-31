@@ -122,6 +122,36 @@ done
         std::fs::read_to_string(&asked).unwrap(),
         "[\"serde\",\"widget-lib\"]\n"
     );
+    let pms = PmRegistry::new(vec![PmInstance::new(
+        "demo",
+        false,
+        PluginKind::Package,
+        Box::new(pm),
+    )]);
+    let deps: Vec<_> = (0..128)
+        .map(|n| PackageId::new("demo", format!("item-{n}"), "1.0.0"))
+        .collect();
+    let names = symposium::discovery::Names::new(&[], &deps, &pms);
+    assert_eq!(
+        names.nearest("item-127", Some("demo")).await.unwrap(),
+        [deps[127].clone()]
+    );
+    // Exact identities need no normalization, even after many other candidates.
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1);
+
+    let entry = symposium::config::PluginRef::new("demo", "item_127");
+    let mut spellings = symposium::config::Spellings::default();
+    spellings
+        .resolve(&pms, std::iter::once(&entry), deps.iter())
+        .await;
+    assert!(spellings.names(&entry, &deps[127]));
+    assert!(!spellings.names(&entry, &deps[0]));
+    assert_eq!(
+        names.nearest("item_127", Some("demo")).await.unwrap(),
+        [deps[127].clone()]
+    );
+    // Fallback comparisons share one additional request.
+    assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
 }
 
 #[tokio::test]

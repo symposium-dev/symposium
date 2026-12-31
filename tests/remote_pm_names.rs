@@ -2,8 +2,8 @@
 
 use std::path::Path;
 
-use symposium::UpdateLevel;
 use symposium::config::{PackageManagerConfig, Symposium};
+use symposium::discovery::Names;
 use symposium::pm::PackageId;
 
 fn configured_symposium(dir: &Path) -> Symposium {
@@ -81,23 +81,23 @@ async fn configured_cargo_identifies_an_underscore_alias() {
     .unwrap();
     let mut sym = configured_symposium(&tmp.path().join("config"));
     let builtin = sym.workspace(&root);
-    let expected = builtin
-        .pms()
-        .identify(&[], "widget_lib", UpdateLevel::None)
+    let expected = Names::new(&[], builtin.dep_ids().await, builtin.pms())
+        .nearest("widget_lib", Some("cargo"))
         .await
-        .expect("the built-in Cargo PM recognizes the alias");
+        .unwrap();
+    assert_eq!(
+        expected.len(),
+        1,
+        "the built-in Cargo PM recognizes the alias"
+    );
 
     replace_cargo_with_binary(&mut sym);
     let remote = sym.workspace(&root);
-    remote
-        .pms()
-        .identify(&[], "widget-lib", UpdateLevel::None)
-        .await
-        .expect("the external Cargo PM can resolve the exact dependency name");
-    let actual = remote
-        .pms()
-        .identify(&[], "widget_lib", UpdateLevel::None)
-        .await
-        .expect("the external Cargo PM must recognize the same alias");
+    let names = Names::new(&[], remote.dep_ids().await, remote.pms());
+    assert_eq!(
+        names.nearest("widget-lib", Some("cargo")).await.unwrap(),
+        expected
+    );
+    let actual = names.nearest("widget_lib", Some("cargo")).await.unwrap();
     assert_eq!(actual, expected);
 }
