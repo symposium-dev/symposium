@@ -125,7 +125,7 @@ Install a plugin you are writing in your agents, the way a user would have it, s
 
 The plugin is linked into `~/.symposium/plugins/` under its name, then the current workspace is synced. A [dormant plugin](./plugin-definition.md#top-level-fields) is also enabled in every workspace, as [`symposium use --global`](./symposium-use.md) would. Outside a workspace, such a plugin is installed for you right away, as `use --global` does there, its MCP servers included when `hook-scope` is `"global"`; Kiro and OpenCode, which read skills from a project only, get it at the next sync in a workspace. Symposium reads your directory in place, so an edit reaches your agents on the next sync: `symposium sync`, or the automatic one when an agent starts a session. Most agents then need a new session (Claude Code also takes `/reload-plugins`, Copilot CLI `/restart`).
 
-A plugin gated by `depends-on` or `project(...)` activates only in matching workspaces. `try` names any dependencies in the plugin gate. When the sync installs none of the plugin's skills in the current workspace, it warns and skips the check below.
+A plugin gated by `depends-on` or `project(...)` activates only in matching workspaces. `try` lists the dependencies when any one of them is enough to activate the plugin. For more complex conditions it reports that the plugin’s predicates must hold. When the sync installs none of the plugin's skills in the current workspace, it warns and skips the check below.
 
 After syncing, `try` asks each configured agent what it loaded, using the agent's own listing command (none of them calls a model), and reports the plugin's installed skills it does not list:
 

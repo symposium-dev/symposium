@@ -20,7 +20,7 @@
 //! to. Registry instances resolve their own ids, so those ids are never routed
 //! through the ecosystem transports.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -48,8 +48,8 @@ pub use symposium_pm_cargo::{
 /// The identity types and the operation set are the SDK's, since they cross
 /// the PM boundary: a package-manager binary speaks in them too.
 pub use symposium_sdk::pm::{
-    ANY_VERSION, CARGO_PM, FetchedPackage, PackageId, PackageManager, PluginInfo, PluginListing,
-    ProjectInfo, UnvalidatedPlugin,
+    ANY_VERSION, CARGO_PM, DependencyFormat, FetchedPackage, PackageId, PackageManager, PluginInfo,
+    PluginListing, ProjectInfo, UnvalidatedPlugin,
 };
 
 /// Where a registry instance's content comes from — the git-vs-path
@@ -588,8 +588,8 @@ pub struct WorkspaceInfo {
     /// Files to check before reusing this workspace. Empty if any PM that
     /// found a project gave us no way to detect a change.
     pub inputs: Vec<PathBuf>,
-    /// Package managers that found this root, even if they found no dependencies.
-    pub project_pms: BTreeSet<String>,
+    /// Each PM that found this root and how to match its dependencies.
+    pub project_pms: BTreeMap<String, DependencyFormat>,
 }
 
 impl WorkspaceInfo {
@@ -600,7 +600,7 @@ impl WorkspaceInfo {
         let mut root: Option<(String, PathBuf)> = None;
         let mut members = Vec::new();
         let mut inputs = Vec::new();
-        let mut project_pms = BTreeSet::new();
+        let mut project_pms = BTreeMap::new();
         // A PM that found no project can watch for a missing manifest, but
         // that tells us nothing about changes to another PM's project.
         let cacheable = found
@@ -624,7 +624,7 @@ impl WorkspaceInfo {
                 }
                 Some(_) => {}
             }
-            project_pms.insert(pm);
+            project_pms.insert(pm, project.dependency_format);
             members.extend(project.local_packages);
         }
         let Some((_, root)) = root else {
@@ -934,6 +934,7 @@ mod tests {
                         root: Some(root.clone()),
                         local_packages: vec![member.clone(), outside],
                         inputs: vec![root.join("Cargo.lock")],
+                        ..Default::default()
                     },
                 ),
             ],
@@ -945,26 +946,34 @@ mod tests {
             info.inputs,
             vec![root.join("package.json"), root.join("Cargo.lock")]
         );
-        assert_eq!(info.project_pms, BTreeSet::from(["cargo".into()]));
+        assert_eq!(
+            info.project_pms,
+            BTreeMap::from([("cargo".into(), DependencyFormat::default())])
+        );
     }
 
     #[tokio::test]
     async fn multiple_package_managers_can_find_the_same_project() {
         let tmp = tempfile::tempdir().unwrap();
-        let project = ProjectInfo {
+        let cargo = ProjectInfo {
             root: Some(tmp.path().to_path_buf()),
+            inputs: vec![tmp.path().join("Cargo.lock")],
             ..Default::default()
         };
-        let cargo = ProjectInfo {
-            inputs: vec![tmp.path().join("Cargo.lock")],
-            ..project.clone()
+        let python = ProjectInfo {
+            root: Some(tmp.path().to_path_buf()),
+            dependency_format: DependencyFormat::PYTHON,
+            ..Default::default()
         };
-        let ws = workspace_of(tmp.path(), vec![("cargo", cargo), ("pypi", project)]);
+        let ws = workspace_of(tmp.path(), vec![("cargo", cargo), ("pypi", python)]);
         let info = ws.require_info().await.unwrap();
         assert!(info.inputs.is_empty(), "pypi supplied no inputs");
         assert_eq!(
             info.project_pms,
-            BTreeSet::from(["cargo".into(), "pypi".into()])
+            BTreeMap::from([
+                ("cargo".into(), DependencyFormat::default()),
+                ("pypi".into(), DependencyFormat::PYTHON),
+            ])
         );
     }
 

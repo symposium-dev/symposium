@@ -12,9 +12,11 @@
 //! Two surface syntaxes lower to the same tree:
 //!
 //! - The `depends-on` field uses **dependency-atom** syntax (`serde`,
-//!   `serde>=1.0`, `*`) and lowers to `depends-on(...)` / `depends-on(*)`
-//!   predicates, OR-combined into a single `any(...)` that is appended to the
-//!   same predicate list.
+//!   `serde>=1.0`, `npm:react`, `*`) and lowers to `depends-on(...)` /
+//!   `depends-on(*)` predicates, OR-combined into a single `any(...)` that is
+//!   appended to the same predicate list. An atom may name the package manager
+//!   its dependency comes from (`npm:react`); without one it matches a
+//!   dependency of that name from any package manager.
 //! - The `predicates` field uses **function-call** syntax:
 //!   - `depends-on(<atom>)` — a workspace dependency is present (and its version
 //!     satisfies the optional requirement); `depends-on(*)` matches any workspace.
@@ -49,11 +51,98 @@ pub const BUILTIN_PREDICATE_NAMES: &[&str] = &[
     "all",
 ];
 
+/// A dependency atom: `[<pm>:]<name>[<req>]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dependency {
+    /// The package manager the dependency comes from, or `None` for any.
+    pub pm: Option<String>,
+    pub name: String,
+    pub version: Option<VersionRequirement>,
+}
+
+/// A manifest can be read before the PM is known. Keep the spelling for
+/// serialization and parse each supported interpretation once. For example,
+/// `==1.0` is valid in both formats, but means different things.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionRequirement {
+    raw: String,
+    semver: Option<semver::VersionReq>,
+    pep440: Option<uv_pep440::VersionSpecifiers>,
+}
+
+impl VersionRequirement {
+    pub fn semver(&self) -> Option<&semver::VersionReq> {
+        self.semver.as_ref()
+    }
+
+    pub fn pep440(&self) -> Option<&uv_pep440::VersionSpecifiers> {
+        self.pep440.as_ref()
+    }
+}
+
+impl std::str::FromStr for VersionRequirement {
+    type Err = anyhow::Error;
+
+    fn from_str(raw: &str) -> Result<Self> {
+        if !raw.starts_with(COMPARATORS) || raw.contains(char::is_whitespace) {
+            bail!("invalid dependency requirement {raw:?}");
+        }
+        // Each comparator uses `=` for compatibility and `==` for an
+        // exact version. Translate only the semver copy of the range.
+        let mut range = String::with_capacity(raw.len());
+        for part in raw.split_inclusive(',') {
+            if let Some(exact) = part.strip_prefix("==") {
+                range.push('=');
+                range.push_str(exact);
+            } else if let Some(compatible) = part.strip_prefix('=') {
+                range.push('^');
+                range.push_str(compatible);
+            } else {
+                range.push_str(part);
+            }
+        }
+        let semver = semver::VersionReq::parse(&range).ok();
+        let pep440 = raw.parse().ok();
+        if semver.is_none() && pep440.is_none() {
+            bail!("invalid dependency requirement {raw:?}");
+        }
+        Ok(Self {
+            raw: raw.to_owned(),
+            semver,
+            pep440,
+        })
+    }
+}
+
+impl Dependency {
+    /// A dependency on `name` from any package manager, at any version.
+    pub fn named(name: impl Into<String>) -> Self {
+        Self {
+            pm: None,
+            name: name.into(),
+            version: None,
+        }
+    }
+}
+
+impl std::fmt::Display for Dependency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(pm) = &self.pm {
+            write!(f, "{pm}:")?;
+        }
+        f.write_str(&self.name)?;
+        if let Some(req) = &self.version {
+            f.write_str(&req.raw)?;
+        }
+        Ok(())
+    }
+}
+
 /// A single predicate node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Predicate {
-    /// `depends-on(<name>)` / `depends-on(<name><req>)` — a workspace dep matches.
-    DependsOn(String, Option<semver::VersionReq>),
+    /// `depends-on(<atom>)`: a workspace dependency matches.
+    DependsOn(Dependency),
     /// `depends-on(*)` / bare `*` — matches any workspace (even with zero deps).
     DependsOnWildcard,
     /// `shell(<command>)` — passes when `sh -c <command>` exits 0.
@@ -94,7 +183,7 @@ impl Predicate {
 
     /// True if this predicate references the given dependency anywhere.
     pub fn references_dep(&self, name: &str) -> bool {
-        self.any_leaf(|p| matches!(p, Self::DependsOn(n, _) if n == name))
+        self.any_leaf(|p| matches!(p, Self::DependsOn(dep) if dep.name == name))
     }
 
     /// Includes `depends-on(*)`, which requires no dependency resolution.
@@ -107,23 +196,17 @@ impl Predicate {
         self.any_leaf(|p| matches!(p, Self::DependsOn(..)))
     }
 
-    /// Collect every dependency name referenced anywhere in this predicate.
-    ///
-    /// Used for crates.io existence validation, so it ignores tree position
-    /// (a dependency named under `not(...)` is still validated). Custom
-    /// predicates are a no-op — their names are dynamic.
-    pub fn collect_dep_names(&self, out: &mut std::collections::BTreeSet<String>) {
+    /// Visit every concrete dependency, including those under `not(...)`.
+    /// Callers decide whether to filter by PM or show the full atom.
+    pub fn visit_dependencies(&self, visit: &mut impl FnMut(&Dependency)) {
         match self {
-            Predicate::DependsOn(name, _) => {
-                out.insert(name.clone());
-            }
-            Predicate::Not(p) => p.collect_dep_names(out),
-            Predicate::Any(v) | Predicate::All(v) => {
-                for p in v {
-                    p.collect_dep_names(out);
+            Self::DependsOn(dep) => visit(dep),
+            Self::Not(p) => p.visit_dependencies(visit),
+            Self::Any(children) | Self::All(children) => {
+                for child in children {
+                    child.visit_dependencies(visit);
                 }
             }
-            Predicate::Custom { .. } => {}
             _ => {}
         }
     }
@@ -170,9 +253,10 @@ impl PredicateSet {
         self.predicates.is_empty()
     }
 
-    pub fn collect_dep_names(&self, out: &mut std::collections::BTreeSet<String>) {
+    /// Visit the dependencies named by any predicate in this set.
+    pub fn visit_dependencies(&self, mut visit: impl FnMut(&Dependency)) {
         for p in &self.predicates {
-            p.collect_dep_names(out);
+            p.visit_dependencies(&mut visit);
         }
     }
 
@@ -204,7 +288,7 @@ impl PredicateSet {
 
 // --- the `depends-on` field: a list of dependency atoms, OR-combined ---
 
-/// The parsed `depends-on = [...]` field — a list of crate atoms. Lowers to a
+/// The parsed `depends-on = [...]` field — a list of dependency atoms. Lowers to a
 /// single `any(...)` predicate appended to the enclosing predicate list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DependsOnList(pub Vec<Predicate>);
@@ -217,15 +301,23 @@ enum RawDependsOnList {
 }
 
 impl DependsOnList {
-    /// Parse comma-separated dependency atoms (`serde, tokio>=1.0, *`).
+    /// Parse comma-separated dependency atoms (`serde, tokio>=1.0, npm:react, *`).
     ///
-    /// Commas inside balanced parentheses are preserved so that custom
-    /// predicates like `battery_pack(a, b)` are not split incorrectly.
+    /// A comparator after a comma continues a range on the same dependency.
     pub fn parse(input: &str) -> Result<Self> {
-        let atoms = split_top_level(input)
+        let mut atoms: Vec<String> = Vec::new();
+        for part in input.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if part.starts_with(COMPARATORS)
+                && let Some(atom) = atoms.last_mut()
+            {
+                atom.push(',');
+                atom.push_str(part);
+            } else {
+                atoms.push(part.to_owned());
+            }
+        }
+        let atoms = atoms
             .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
             .map(|s| {
                 parse_dep_atom(s)
                     .with_context(|| format!("failed to parse depends-on predicate: {s:?}"))
@@ -263,8 +355,7 @@ impl serde::Serialize for DependsOnList {
 /// panicking.
 fn dep_atom_string(p: &Predicate) -> String {
     match p {
-        Predicate::DependsOn(name, None) => name.clone(),
-        Predicate::DependsOn(name, Some(req)) => format!("{name}{req}"),
+        Predicate::DependsOn(dep) => dep.to_string(),
         Predicate::DependsOnWildcard => "*".to_string(),
         other => other.to_string(),
     }
@@ -424,116 +515,51 @@ fn split_top_level(input: &str) -> Vec<String> {
     out
 }
 
-// --- dependency-atom parsing (`serde`, `serde>=1.0`, `*`) ---
+// --- dependency-atom parsing (`serde`, `serde>=1.0`, `npm:react`, `*`) ---
 
-/// Parse a single dependency atom into a `DependsOn` / `DependsOnWildcard`
-/// predicate.
+const COMPARATORS: [char; 6] = ['<', '>', '=', '^', '~', '!'];
+
+/// Parse a single dependency atom into a `DependsOn` or `DependsOnWildcard`.
 pub fn parse_dep_atom(input: &str) -> Result<Predicate> {
     let input = input.trim();
-    if input.is_empty() {
-        bail!("empty depends-on predicate");
-    }
     if input == "*" {
         return Ok(Predicate::DependsOnWildcard);
     }
-    let mut parser = AtomParser::new(input);
-    let pred = parser.parse_atom()?;
-    parser.skip_whitespace();
-    if parser.pos < parser.input.len() {
+    if let Some((name, _)) = input.split_once('(') {
         bail!(
-            "unexpected trailing input at position {}: {:?}",
-            parser.pos,
-            &parser.input[parser.pos..]
+            "function-call syntax `{name}(...)` is not valid in the `depends-on` field; \
+             use the `predicates` field instead"
         );
     }
-    Ok(pred)
-}
-
-struct AtomParser<'a> {
-    input: &'a str,
-    pos: usize,
-}
-
-impl<'a> AtomParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, pos: 0 }
-    }
-
-    fn skip_whitespace(&mut self) {
-        while self.pos < self.input.len() && self.input.as_bytes()[self.pos].is_ascii_whitespace() {
-            self.pos += 1;
-        }
-    }
-
-    fn remaining(&self) -> &'a str {
-        &self.input[self.pos..]
-    }
-
-    fn parse_atom(&mut self) -> Result<Predicate> {
-        self.skip_whitespace();
-        let start = self.pos;
-
-        // Consume dependency name: [a-zA-Z0-9_-]+
-        while self.pos < self.input.len() {
-            let c = self.input.as_bytes()[self.pos];
-            if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' {
-                self.pos += 1;
-            } else {
-                break;
+    let (package, requirement) = input.split_at(input.find(COMPARATORS).unwrap_or(input.len()));
+    let (pm, name) = match package.split_once(':') {
+        Some((pm, name)) => {
+            if !crate::pm::is_valid_pm_name(pm) {
+                bail!("{pm:?} in {package:?} is not a package manager name");
             }
+            (Some(pm.to_owned()), name)
         }
-
-        let name = &self.input[start..self.pos];
-        if name.is_empty() {
-            bail!(
-                "expected dependency name at position {}: {:?}",
-                start,
-                self.remaining()
-            );
-        }
-
-        // Function-call syntax is NOT valid in dependency-atom position. The
-        // `depends-on` field accepts only bare names + optional version
-        // constraints. Full predicate expressions (including custom
-        // predicates) belong in the `predicates` field.
-        if self.pos < self.input.len() && self.input.as_bytes()[self.pos] == b'(' {
-            bail!(
-                "function-call syntax `{name}(...)` is not valid in the `depends-on` field; \
-                 use the `predicates` field instead"
-            );
-        }
-
-        // Version constraint (starts with >=, <=, >, <, =, ^, ~). Bare `=` is
-        // treated as `^` (compatible), matching Cargo's default.
-        let version_req = if self.pos < self.input.len() {
-            let next = self.input.as_bytes()[self.pos];
-            if matches!(next, b'>' | b'<' | b'=' | b'^' | b'~') {
-                let vstart = self.pos;
-                while self.pos < self.input.len() {
-                    let c = self.input.as_bytes()[self.pos];
-                    if c.is_ascii_whitespace() {
-                        break;
-                    }
-                    self.pos += 1;
-                }
-                let raw = self.input[vstart..self.pos].trim();
-                let constraint = if let Some(rest) = raw.strip_prefix("==") {
-                    std::borrow::Cow::Owned(format!("={rest}"))
-                } else if let Some(rest) = raw.strip_prefix('=') {
-                    std::borrow::Cow::Owned(format!("^{rest}"))
-                } else {
-                    std::borrow::Cow::Borrowed(raw)
-                };
-                Some(semver::VersionReq::parse(&constraint)?)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        Ok(Predicate::DependsOn(name.to_string(), version_req))
+        None => (None, package),
+    };
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with('.')
+        || !name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+    {
+        bail!("invalid dependency name {name:?}");
     }
+    let version = if requirement.is_empty() {
+        None
+    } else {
+        Some(requirement.parse()?)
+    };
+    Ok(Predicate::DependsOn(Dependency {
+        pm,
+        name: name.to_owned(),
+        version,
+    }))
 }
 
 // --- serde + Display ---
@@ -568,8 +594,7 @@ impl<'de> serde::Deserialize<'de> for PredicateSet {
 impl std::fmt::Display for Predicate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Predicate::DependsOn(name, None) => write!(f, "depends-on({name})"),
-            Predicate::DependsOn(name, Some(req)) => write!(f, "depends-on({name}{req})"),
+            Predicate::DependsOn(dep) => write!(f, "depends-on({dep})"),
             Predicate::DependsOnWildcard => write!(f, "depends-on(*)"),
             Predicate::Shell(cmd) => write!(f, "shell({cmd})"),
             Predicate::PathExists(arg) => write!(f, "path_exists({arg})"),
@@ -615,6 +640,9 @@ mod tests {
         for input in [
             "depends-on(serde)",
             "depends-on(serde>=1.0.0)",
+            "depends-on(npm:react^18)",
+            "depends-on(serde==1.0.219)",
+            "depends-on(pypi:pydantic>=2,<3)",
             "depends-on(*)",
             "shell(which cargo-nextest)",
             "path_exists(build.rs)",
@@ -638,16 +666,79 @@ mod tests {
 
     #[test]
     fn depends_on_list_round_trips_through_json() {
-        let list: DependsOnList =
-            serde_json::from_str(r#"["serde", "tokio>=1.0.0", "*"]"#).unwrap();
+        // A PM can forward a manifest before it knows which ecosystem
+        // will interpret each atom. Keep `==` and comma-separated bounds intact.
+        let input =
+            r#"["serde","tokio>=1.0.0","*","cargo:uuid==1.4.2","pypi:zope.interface>=5,!=6.0"]"#;
+        let list: DependsOnList = serde_json::from_str(input).unwrap();
         let json = serde_json::to_string(&list).unwrap();
+        assert_eq!(json, input);
         let back: DependsOnList = serde_json::from_str(&json).unwrap();
         assert_eq!(back, list);
+    }
+
+    /// Short releases are zero-padded for wildcard matches. An upper
+    /// bound on a release candidate can admit an earlier candidate even
+    /// though a bound on the final release would exclude it.
+    #[test]
+    fn python_prefixes_and_prerelease_bounds() {
+        for (version, requirement, expected) in [
+            ("1.2", "==1.2.1.*", false),
+            ("1.2", "!=1.2.1.*", true),
+            ("1.2", "==1.2.0.*", true),
+            ("1.2", "!=1.2.0.*", false),
+            ("1.0rc1", "<1.0rc2", true),
+            ("1.0rc1", "<1.0", false),
+        ] {
+            let req: VersionRequirement = requirement.parse().unwrap();
+            assert_eq!(
+                req.pep440().unwrap().contains(&version.parse().unwrap()),
+                expected,
+                "{requirement} at {version}"
+            );
+        }
+    }
+
+    /// Bad syntax should fail when the manifest loads, even if the
+    /// dependency is absent and its version will never be checked.
+    #[test]
+    fn malformed_dependency_requirements_are_rejected() {
+        for atom in [
+            "serde>=",
+            "serde==oops",
+            "serde >=1",
+            "serde>= 1",
+            "pypi:x~=1.2,no",
+        ] {
+            assert!(parse_dep_atom(atom).is_err(), "{atom}");
+        }
     }
 
     #[test]
     fn depends_on_accepts_a_bare_string() {
         let list: DependsOnList = serde_json::from_str(r#""serde""#).unwrap();
-        assert_eq!(list.0, vec![Predicate::DependsOn("serde".into(), None)]);
+        assert_eq!(
+            list.0,
+            vec![Predicate::DependsOn(Dependency::named("serde"))]
+        );
+    }
+
+    /// An atom may name its package manager, before a `:`.
+    #[test]
+    fn an_atom_may_name_its_package_manager() {
+        let dep = |atom: &str| match parse_dep_atom(atom).unwrap() {
+            Predicate::DependsOn(dep) => dep,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(dep("serde").pm, None);
+        let react = dep("npm:react>=18");
+        assert_eq!(react.pm.as_deref(), Some("npm"));
+        assert_eq!(react.name, "react");
+        assert!(react.version.is_some());
+
+        // A `:` with nothing on either side, or more than one.
+        assert!(parse_dep_atom(":serde").is_err());
+        assert!(parse_dep_atom("npm:").is_err());
+        assert!(parse_dep_atom("npm:a:b").is_err());
     }
 }

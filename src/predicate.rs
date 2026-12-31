@@ -20,7 +20,8 @@ use std::sync::Arc;
 use anyhow::Result;
 use symposium_sdk::predicate::CustomPredicateEvent;
 pub use symposium_sdk::predicate::syntax::{
-    DependsOnList, Predicate, PredicateSet, parse_dep_atom, validate_custom_predicate_name,
+    Dependency, DependsOnList, Predicate, PredicateSet, parse_dep_atom,
+    validate_custom_predicate_name,
 };
 
 use crate::pm::{PackageId, WorkspaceInfo};
@@ -42,10 +43,14 @@ impl PredicateEval for Predicate {
     /// false.
     fn evaluate(&self, ctx: &mut PredicateContext) -> bool {
         match self {
-            Predicate::DependsOn(name, version_req) => ctx
-                .deps
-                .iter()
-                .any(|dep| dep_matches(dep, name, version_req.as_ref())),
+            Predicate::DependsOn(wanted) => ctx.deps.iter().any(|dep| {
+                let format = ctx
+                    .workspace
+                    .and_then(|ws| ws.project_pms.get(&dep.pm))
+                    .copied()
+                    .unwrap_or_default();
+                format.matches(wanted, dep)
+            }),
             Predicate::DependsOnWildcard => true,
             Predicate::Shell(cmd) => run_shell(cmd, ctx.cwd.as_deref()),
             Predicate::PathExists(arg) => path_exists(arg, ctx.cwd.as_deref()),
@@ -53,7 +58,7 @@ impl PredicateEval for Predicate {
             Predicate::WorkspaceMember => ctx.workspace_member,
             Predicate::Project(pm) => ctx
                 .workspace
-                .is_some_and(|workspace| workspace.project_pms.contains(pm)),
+                .is_some_and(|workspace| workspace.project_pms.contains_key(pm)),
             Predicate::Not(inner) => !inner.evaluate(ctx),
             Predicate::Any(children) => children.iter().any(|p| p.evaluate(ctx)),
             Predicate::All(children) => children.iter().all(|p| p.evaluate(ctx)),
@@ -250,14 +255,6 @@ fn watch_set_from_entry(entry: &CacheEntry) -> WatchSet {
     }
 }
 
-/// A dependency id satisfies a `depends-on` atom when the name matches
-/// exactly and, when the atom carries a version requirement, the id's
-/// version component parses as semver and satisfies it.
-fn dep_matches(dep: &PackageId, name: &str, req: Option<&semver::VersionReq>) -> bool {
-    dep.name == name
-        && req.is_none_or(|req| semver::Version::parse(&dep.version).is_ok_and(|v| req.matches(&v)))
-}
-
 // --- environment evaluation ---
 
 fn env_matches(name: &str, expected: Option<&str>) -> bool {
@@ -436,7 +433,7 @@ fn parse_predicate_events(predicate_name: &str, stdout: &[u8]) -> Vec<CustomPred
 mod tests {
     // The parsing tests below exercise the SDK's parser directly.
     use super::*;
-    use crate::pm::CARGO_PM;
+    use crate::pm::{CARGO_PM, DependencyFormat};
     use symposium_sdk::predicate::syntax::parse_predicate as parse;
 
     fn ctx<'a>(deps: &'a [PackageId]) -> PredicateContext<'a> {
@@ -485,16 +482,89 @@ mod tests {
     fn parse_crate_atom_bare_and_versioned() {
         assert_eq!(
             parse_dep_atom("serde").unwrap(),
-            Predicate::DependsOn("serde".into(), None)
+            Predicate::DependsOn(Dependency::named("serde"))
         );
         assert_eq!(
             parse_dep_atom("serde>=1.0").unwrap(),
-            Predicate::DependsOn(
-                "serde".into(),
-                Some(semver::VersionReq::parse(">=1.0").unwrap())
-            )
+            Predicate::DependsOn(Dependency {
+                pm: None,
+                name: "serde".into(),
+                version: Some(">=1.0".parse().unwrap()),
+            })
         );
         assert_eq!(parse_dep_atom("*").unwrap(), Predicate::DependsOnWildcard);
+    }
+
+    /// An atom naming a package manager matches only that package manager's
+    /// dependency; one naming none matches any.
+    #[test]
+    fn depends_on_may_name_a_package_manager() {
+        let deps = [
+            PackageId::new(CARGO_PM, "widget", "1.2.0"),
+            PackageId::new("npm", "react", "18.2.0"),
+        ];
+        let holds = |input: &str| {
+            symposium_sdk::predicate::parse_predicate(input)
+                .unwrap()
+                .evaluate(&mut PredicateContext::new(&deps))
+        };
+        assert!(holds("depends-on(widget)"));
+        assert!(holds("depends-on(cargo:widget)"));
+        assert!(!holds("depends-on(npm:widget)"));
+        assert!(!holds("depends-on(cargo:react)"));
+        assert!(holds("depends-on(npm:react>=18)"));
+        assert!(!holds("depends-on(npm:react<18)"));
+        assert!(holds("depends-on(react)"));
+    }
+
+    /// In a Cargo range, `=` means compatible and `==` means exact
+    /// regardless of which constraint the author wrote first.
+    #[test]
+    fn cargo_range_comparators_are_order_independent() {
+        let deps = ws(&[("serde", "1.2.3")]);
+        for (constraint, expected) in [("=1.1.0", true), ("==1.2.3", true), ("==1.1.0", false)] {
+            for range in [format!(">=1,{constraint}"), format!("{constraint},>=1")] {
+                let input = format!("depends-on(cargo:serde{range})");
+                let predicate = parse(&input).unwrap();
+                assert_eq!(predicate.to_string(), input);
+                assert_eq!(predicate.evaluate(&mut ctx(&deps)), expected, "{input}");
+            }
+        }
+    }
+
+    /// An unqualified atom uses the rules of each candidate. A Python
+    /// alias must not change which names or versions match Cargo packages.
+    #[test]
+    fn dependency_matching_uses_the_reporting_pm_format() {
+        let workspace = WorkspaceInfo {
+            root: "workspace".into(),
+            members: vec![],
+            inputs: vec![],
+            project_pms: [
+                ("cargo".into(), DependencyFormat::default()),
+                ("mirror".into(), DependencyFormat::PYTHON),
+            ]
+            .into(),
+        };
+        let deps = [
+            PackageId::new("cargo", "some_lib", "1.4.1"),
+            PackageId::new("mirror", "some-lib", "1.4.post1"),
+        ];
+        let holds = |input: &str| {
+            PredicateSet::from_depends_on(input)
+                .unwrap()
+                .evaluate(&mut ctx(&deps).with_workspace(Some(&workspace)))
+        };
+
+        assert!(holds("Some._-Lib~=1.4"));
+        assert!(holds("mirror:Some.Lib==1.4.post1"));
+        assert!(holds("mirror:some_lib>=1.4,!=1.4.1"));
+        assert!(!holds("mirror:some_lib>=1.4,!=1.4.post1"));
+        assert!(!holds("mirror:some_lib^1.4"));
+        assert!(!holds("cargo:some-lib"));
+        assert!(!holds("cargo:some_lib!=1.4.0"));
+        assert!(holds("cargo:some_lib=1.4.0"));
+        assert!(!holds("cargo:some_lib==1.4.0"));
     }
 
     #[test]
@@ -502,15 +572,15 @@ mod tests {
         assert_eq!(DependsOnList::parse("").unwrap().into_predicate(), None);
         assert_eq!(
             DependsOnList::parse("serde").unwrap().into_predicate(),
-            Some(Predicate::DependsOn("serde".into(), None))
+            Some(Predicate::DependsOn(Dependency::named("serde")))
         );
         assert_eq!(
             DependsOnList::parse("serde, tokio")
                 .unwrap()
                 .into_predicate(),
             Some(Predicate::Any(vec![
-                Predicate::DependsOn("serde".into(), None),
-                Predicate::DependsOn("tokio".into(), None),
+                Predicate::DependsOn(Dependency::named("serde")),
+                Predicate::DependsOn(Dependency::named("tokio")),
             ]))
         );
         // Function-call syntax is rejected in the `depends-on` field.
@@ -545,7 +615,7 @@ mod tests {
     fn parse_function_calls() {
         assert_eq!(
             parse("depends-on(serde)").unwrap(),
-            Predicate::DependsOn("serde".into(), None)
+            Predicate::DependsOn(Dependency::named("serde"))
         );
         assert_eq!(
             parse("depends-on(*)").unwrap(),
@@ -558,12 +628,12 @@ mod tests {
         assert_eq!(parse("env(CI)").unwrap(), Predicate::Env("CI".into(), None));
         assert_eq!(
             parse("not(depends-on(serde))").unwrap(),
-            Predicate::Not(Box::new(Predicate::DependsOn("serde".into(), None)))
+            Predicate::Not(Box::new(Predicate::DependsOn(Dependency::named("serde"))))
         );
         assert_eq!(
             parse("any(depends-on(a), path_exists(rg))").unwrap(),
             Predicate::Any(vec![
-                Predicate::DependsOn("a".into(), None),
+                Predicate::DependsOn(Dependency::named("a")),
                 Predicate::PathExists("rg".into()),
             ])
         );
@@ -586,6 +656,16 @@ mod tests {
         assert!(parse("depends-on(serde)").unwrap().evaluate(&mut ctx(&w)));
         assert!(!parse("depends-on(tokio)").unwrap().evaluate(&mut ctx(&w)));
         assert!(parse("depends-on(*)").unwrap().evaluate(&mut ctx(&[])));
+    }
+
+    /// In skill frontmatter, one dependency must satisfy both bounds.
+    /// A different package following the range is a separate alternative.
+    #[test]
+    fn a_version_range_in_frontmatter_matches_one_dependency() {
+        let gate = PredicateSet::from_depends_on("serde>=1,<2, tokio").unwrap();
+        assert!(gate.evaluate(&mut ctx(&ws(&[("serde", "1.5.0")]))));
+        assert!(gate.evaluate(&mut ctx(&ws(&[("tokio", "2.0.0")]))));
+        assert!(!gate.evaluate(&mut ctx(&ws(&[("serde", "0.9.0"), ("serde", "2.0.0")]))));
     }
 
     #[test]
@@ -636,7 +716,9 @@ mod tests {
     fn collect_and_references_walk_the_tree() {
         let p = parse("any(depends-on(serde), not(depends-on(tokio)))").unwrap();
         let mut names = std::collections::BTreeSet::new();
-        p.collect_dep_names(&mut names);
+        p.visit_dependencies(&mut |dep| {
+            names.insert(dep.name.clone());
+        });
         assert_eq!(
             names.into_iter().collect::<Vec<_>>(),
             vec!["serde", "tokio"]
@@ -710,7 +792,7 @@ mod tests {
         let c2: Container = toml::from_str(r#"depends-on = "serde""#).unwrap();
         assert_eq!(
             c2.depends_on.0,
-            vec![Predicate::DependsOn("serde".into(), None)]
+            vec![Predicate::DependsOn(Dependency::named("serde"))]
         );
     }
 
@@ -782,7 +864,7 @@ mod tests {
     #[test]
     fn custom_not_confused_with_builtin() {
         let p = parse("depends-on(serde)").unwrap();
-        assert_eq!(p, Predicate::DependsOn("serde".into(), None));
+        assert_eq!(p, Predicate::DependsOn(Dependency::named("serde")));
     }
 
     #[test]
@@ -820,7 +902,9 @@ mod tests {
             arg: "x".into(),
         };
         let mut names = std::collections::BTreeSet::new();
-        p.collect_dep_names(&mut names);
+        p.visit_dependencies(&mut |dep| {
+            names.insert(dep.name.clone());
+        });
         assert!(names.is_empty());
     }
 

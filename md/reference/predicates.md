@@ -17,7 +17,7 @@ The available predicate functions are:
 
 | Predicate | Holds when |
 |-----------|------------|
-| `depends-on(<name>)` / `depends-on(<name><req>)` | A workspace dependency named `<name>` is present (and its version satisfies `<req>`, e.g. `depends-on(serde>=1.0)`). |
+| `depends-on(<name>)` / `depends-on(<name><req>)` | A workspace dependency named `<name>` is present (and its version satisfies `<req>`, e.g. `depends-on(serde>=1.0)`). `depends-on(<pm>:<name>)` matches only that package manager's dependency. |
 | `project(<pm>)` | The named package manager found the workspace, even if it has no dependencies. |
 | `depends-on(*)` | Any workspace matches (even one with zero dependencies). The lowered form of `*`. |
 | `shell(<command>)` | `<command>` run via `sh -c` exits `0`. Any other exit (including spawn failure) fails. |

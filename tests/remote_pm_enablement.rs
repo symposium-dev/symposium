@@ -31,6 +31,10 @@ while IFS= read -r line; do
       params=$(printf '%s' "$line" | sed 's/^.*"params"://; s/}$//')
       printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$params" ;;
     *'"project_info"'*)
+      if [ "$mode" = python ]; then
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"project":{"root":"%s","dependency_format":{"names":"pep503","versions":"pep440"}}}}\n' "$id" "$root"
+        continue
+      fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"project":{"root":"%s","inputs":[],"local_packages":[]}}}\n' "$id" "$root" ;;
     *'"list_deps"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"deps":[{"pm":"%s","name":"widget_lib","version":"1.0.0"}]}}\n' "$id" "$name" ;;
@@ -148,6 +152,35 @@ async fn a_timeout_during_load_preserves_installed_skills_and_mcp() {
 #[tokio::test]
 async fn a_package_error_does_not_disable_cleanup() {
     check_load_error_cleanup("error", false).await;
+}
+
+/// The same PM name can serve different ecosystems. Sync must follow
+/// the project's declared format and preserve the default for older PMs.
+#[tokio::test]
+async fn a_remote_pm_selects_python_dependency_matching() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.plugins.auto_enable = vec!["widget_lib".to_string()];
+            let root = ctx.workspace_root.clone().unwrap();
+            let content = content(&root)?;
+            std::fs::write(
+                content.join("skills/widget-usage/SKILL.md"),
+                "---\nname: widget-usage\ndescription: Widget guidance\ndepends-on: demo:Widget.Lib~=1.0\n---\nBody.\n",
+            )?;
+            let skill = root.join(".claude/skills/widget-lib/skills/widget-usage/SKILL.md");
+            for (mode, active) in [("python", true), ("ok", false)] {
+                let ws = workspace(&root, &content, mode, "demo")?;
+                symposium::sync::sync(&ctx.sym, &ws, UpdateLevel::None).await?;
+                assert_eq!(skill.is_file(), active, "{mode}");
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

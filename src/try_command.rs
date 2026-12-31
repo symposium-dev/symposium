@@ -11,6 +11,7 @@ use crate::agents::Agent;
 use crate::config::{Symposium, UseEntry};
 use crate::plugins::Plugin;
 use crate::pm::{PackageId, PluginKind};
+use crate::predicate::{Predicate, PredicateSet};
 use crate::report::ReportEvent;
 use crate::sync::Synced;
 
@@ -286,19 +287,32 @@ fn load_plugin_dir(dir: &Path) -> Result<Plugin> {
 
 fn report_gate(plugin: &Plugin) {
     let name = &plugin.manifest.name;
-    let mut deps = BTreeSet::new();
-    plugin.manifest.predicates.collect_dep_names(&mut deps);
-    let deps: Vec<String> = deps.iter().map(|dep| format!("`{dep}`")).collect();
-    if deps.is_empty() {
+    if let Some(deps) = dependency_alternatives(&plugin.manifest.predicates) {
         info(format!(
-            "`{name}` activates only where its predicates hold, as it does for its users"
+            "`{name}` activates only in workspaces that depend on {deps}, as it does for its users"
         ));
     } else {
         info(format!(
-            "`{name}` activates only in workspaces that depend on {}, as it does for its users",
-            deps.join(" or ")
+            "`{name}` activates only where its predicates hold, as it does for its users"
         ));
     }
+}
+
+/// Only say "depends on X or Y" if either dependency is sufficient.
+fn dependency_alternatives(gates: &PredicateSet) -> Option<String> {
+    let choices = match gates.predicates.as_slice() {
+        [Predicate::Any(choices)] => choices.as_slice(),
+        [one] => std::slice::from_ref(one),
+        _ => return None,
+    };
+    let mut deps = BTreeSet::new();
+    for choice in choices {
+        let Predicate::DependsOn(dep) = choice else {
+            return None;
+        };
+        deps.insert(format!("`{dep}`"));
+    }
+    Some(deps.into_iter().collect::<Vec<_>>().join(" or "))
 }
 
 fn user_plugins_dir(sym: &Symposium) -> PathBuf {
@@ -367,6 +381,21 @@ fn remove_symlink_dir(link: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A negated dependency can prevent activation. A conjunction can
+    /// require more than one match. Neither describes a list of alternatives.
+    #[test]
+    fn try_only_lists_dependencies_that_can_activate_the_plugin_on_their_own() {
+        for gate in [
+            "not(depends-on(pypi:widget>=2))",
+            "all(depends-on(serde), depends-on(tokio))",
+            "any(depends-on(serde), not(depends-on(tokio)))",
+            "depends-on(serde), env(CI)",
+        ] {
+            let predicates = PredicateSet::parse(gate).unwrap();
+            assert_eq!(dependency_alternatives(&predicates), None, "{gate}");
+        }
+    }
 
     #[test]
     fn listed_reads_each_agent_listing() {
