@@ -99,7 +99,9 @@ then workspace dependencies, then through configured ecosystem package
 managers. Each package manager interprets its own names. For example, Cargo
 treats `widget-lib` and `widget_lib` as the same crate. If more than one
 package manager offers the name at the first matching step, use `--pm <PM>` to
-choose one. For both global and workspace grants, the command writes the selected
+choose one. Also specify `--pm` if a registry or a competing package manager
+cannot be read. Otherwise a failed lookup could route approval to a different
+package of the same name. For both global and workspace grants, the command writes the selected
 `pm` and the `name` it reports. See [`[plugins]`](./configuration.md#plugins)
 for how to update entries saved by older releases.
 

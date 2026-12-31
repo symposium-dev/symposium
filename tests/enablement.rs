@@ -1127,6 +1127,50 @@ async fn use_remove_with_pm_leaves_other_pms_entries() {
     .unwrap();
 }
 
+/// A failed lookup can hide a registry match or an ambiguous dependency.
+/// Never grant the remaining package consent unless the user selects its PM.
+#[tokio::test]
+async fn use_does_not_redirect_a_grant_when_a_source_fails() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym
+                .config
+                .registries
+                .push(symposium::config::RegistryConfig {
+                    name: "other".into(),
+                    git: None,
+                    path: Some("missing-registry".into()),
+                    auto_update: false,
+                });
+            let error = ctx.symposium(&["use", "crate-a"]).await.unwrap_err();
+            assert!(error.to_string().contains("--pm"), "{error:#}");
+            assert!(used_names(&ctx).is_empty());
+
+            ctx.sym.config.registries.clear();
+            ctx.sym
+                .config
+                .package_managers
+                .push(symposium::config::PackageManagerConfig {
+                    name: "other".into(),
+                    command: "symposium-test-missing-pm".into(),
+                    args: vec![],
+                });
+            let error = ctx.symposium(&["use", "crate-a"]).await.unwrap_err();
+            assert!(error.to_string().contains("--pm"), "{error:#}");
+            assert!(used_names(&ctx).is_empty());
+
+            ctx.symposium(&["use", "crate-a", "--pm", "cargo"]).await?;
+            assert_eq!(used_names(&ctx), vec!["cargo:crate-a"]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// An ambiguous CLI query must leave both plugins dormant. Selecting a
 /// registry records the full name and enables just that registry's plugin.
 #[tokio::test]
@@ -2574,6 +2618,30 @@ async fn disable_naming_an_unknown_pm_does_not_leave_the_plugin_on() {
                 "{error:#}"
             );
 
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// An enabled user registry may be empty after removing the last trial.
+/// Its disable entries must keep working when a plugin is added again.
+#[tokio::test]
+async fn an_empty_user_registry_is_a_valid_disable_target() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(PluginRef::new("user-plugins", "advice"));
+            assert!(!ctx.sym.config_dir().join("plugins").exists());
+            ctx.symposium(&["sync"]).await?;
             Ok(())
         },
     )

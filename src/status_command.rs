@@ -94,7 +94,7 @@ pub async fn workspace_status(
     workspace: &Arc<Workspace>,
 ) -> Result<Vec<StatusEntry>> {
     let pms = workspace.pms();
-    sym.config.plugins.validate_disable_managers(pms)?;
+    sym.validate_disable_managers(pms)?;
     let ws = workspace.require_info().await?.clone();
 
     let mut entries = Vec::new();

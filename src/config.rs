@@ -183,24 +183,6 @@ impl PluginsConfig {
         Ok(())
     }
 
-    /// A misspelled or removed PM must not silently discard a disable decision.
-    /// Validate against the effective instances without starting their processes.
-    pub fn validate_disable_managers(&self, pms: &crate::pm::PmRegistry) -> anyhow::Result<()> {
-        for entry in &self.disable {
-            if let Some(pm) = &entry.pm
-                && pm != WORKSPACE_PM
-                && !pms.instances().any(|instance| instance.name == *pm)
-            {
-                anyhow::bail!(
-                    "unknown package manager or registry `{pm}` in `[plugins] disable` for `{}`; \
-                     correct the PM name or restore its configuration",
-                    entry.name
-                );
-            }
-        }
-        Ok(())
-    }
-
     /// The plugins `use` entries enable while working in `workspace_root`.
     pub fn used_in(&self, workspace_root: &Path) -> Vec<&PluginRef> {
         let here = RepoPath::of(workspace_root);
@@ -797,6 +779,26 @@ pub struct Symposium {
 type EnvLookup = Arc<dyn Fn(&str) -> Option<std::ffi::OsString> + Send + Sync>;
 
 impl Symposium {
+    /// A misspelled or removed PM must not silently discard a disable decision.
+    /// Validate against the effective instances without starting their processes.
+    pub fn validate_disable_managers(&self, pms: &crate::pm::PmRegistry) -> anyhow::Result<()> {
+        for entry in &self.config.plugins.disable {
+            if let Some(pm) = &entry.pm
+                && pm != WORKSPACE_PM
+                // The registry is configured even before its directory exists.
+                && !(pm == "user-plugins" && self.config.defaults.user_plugins)
+                && !pms.instances().any(|instance| instance.name == *pm)
+            {
+                anyhow::bail!(
+                    "unknown package manager or registry `{pm}` in `[plugins] disable` for `{}`; \
+                     correct the PM name or restore its configuration",
+                    entry.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Production constructor: resolves paths from environment.
     ///
     /// Resolution order for config dir:

@@ -105,7 +105,17 @@ async fn use_in(
     update: UpdateLevel,
 ) -> Result<()> {
     let pms = deps.pms();
+    sym.validate_disable_managers(pms)?;
     let registry = crate::plugins::load_registry(sym).await;
+    // A missing registry must never turn a bare query into consent for
+    // an identically named dependency.
+    if pm.is_none()
+        && let Some(source) = registry.unreadable_registries.first()
+    {
+        bail!(
+            "could not read all of registry `{source}`; select the source of `{name}` with `--pm`"
+        );
+    }
     let names = Names::new(&registry.plugins, deps.dep_ids().await, pms);
     let mut found = candidates(&names, &registry.plugins, pms, name, pm).await?;
 
@@ -124,6 +134,16 @@ async fn use_in(
             bail!(msg);
         }
     };
+
+    if pm.is_none()
+        && !chosen.trusted
+        && let Some(failed) = pms.instances().find(|i| !i.trusted && i.has_failed())
+    {
+        bail!(
+            "could not check `{}` for `{name}`; select its package manager with `--pm`",
+            failed.name
+        );
+    }
 
     // `disable` outranks every way of enabling a plugin, `use` included, so
     // recording an entry here would report success and then install nothing.

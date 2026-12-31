@@ -1365,7 +1365,7 @@ pub async fn resolve_active_plugins(
     update: UpdateLevel,
 ) -> ActivePlugins {
     let mut resolved = ActivePlugins::default();
-    if let Err(error) = sym.config.plugins.validate_disable_managers(pms) {
+    if let Err(error) = sym.validate_disable_managers(pms) {
         tracing::warn!(
             report = %crate::report::ReportEvent::Warning {
                 message: format!("not activating plugins: {error}"),
