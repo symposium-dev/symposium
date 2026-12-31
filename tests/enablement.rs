@@ -1970,6 +1970,16 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
                 .used
                 .push(symposium::config::UseEntry::global("not-a-dep".into()));
 
+            for pm in ["cargo", "missing-pm"] {
+                ctx.sym
+                    .config
+                    .plugins
+                    .used
+                    .push(symposium::config::UseEntry::global(
+                        symposium::config::PluginRef::new(pm, format!("unavailable-{pm}")),
+                    ));
+            }
+
             let deps = ctx.sym.workspace(&workspace_root);
             let entries = symposium::status_command::workspace_status(&ctx.sym, &deps).await?;
             assert!(
@@ -1982,6 +1992,16 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
                 .expect("crate-a present");
             assert_eq!(crate_a.state, StatusState::Active);
             assert_eq!(crate_a.root, "`[plugins] auto-enable`");
+            // A configured grant alone does not show that a package was
+            // available to the agent, even when the grant names a PM.
+            for name in ["unavailable-cargo", "unavailable-missing-pm"] {
+                assert!(
+                    entries
+                        .iter()
+                        .any(|e| e.name == name && e.state == StatusState::Dormant),
+                    "{entries:?}"
+                );
+            }
             let not_a_dep = entries
                 .iter()
                 .find(|e| e.name == "not-a-dep")

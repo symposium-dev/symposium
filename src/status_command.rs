@@ -104,7 +104,7 @@ pub async fn workspace_status(
     let dep_ids = workspace.dep_ids().await.to_vec();
     let pms = workspace.pms();
     let names = crate::discovery::Names::new(&registry.plugins, &dep_ids, pms);
-    let used = crate::discovery::used(sym, &ws.root, &names).await;
+    let mut used = crate::discovery::used(sym, &ws.root, &names).await;
     let spellings = names.spellings(&sym.config.plugins).await;
     let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used.plugins);
     for parsed in &registry.plugins {
@@ -169,6 +169,30 @@ pub async fn workspace_status(
                 .map(|d| pms.identity(&d.id)),
         )
         .collect();
+    // Resolve cache-only grants once, retaining the reason when they
+    // cannot be used. An ambiguous package must still appear in status.
+    for entry in std::mem::take(&mut used.unknown) {
+        match crate::discovery::find_unknown(pms, &entry, UpdateLevel::None).await {
+            Ok(Some(plugin)) => used.plugins.push(plugin),
+            Ok(None) => used.unresolved.push((
+                entry,
+                "is not a registry plugin, dependency or cached crate".into(),
+            )),
+            Err(reason) => used.unresolved.push((entry, reason)),
+        }
+    }
+    for entry in &used.plugins {
+        if let Some(pm) = &entry.pm
+            && entry.name != "*"
+            && !pms.instances().any(|inst| inst.name == *pm)
+            && !registry.plugins.iter().any(|p| entry.matches(&p.canonical))
+        {
+            used.unresolved.push((
+                entry.clone(),
+                format!("has no configured package manager or registry `{pm}`"),
+            ));
+        }
+    }
     let enabled = crate::discovery::enabled_dependencies(
         sym,
         pms,
@@ -194,7 +218,14 @@ pub async fn workspace_status(
         // cargo's cache, so its release is known without fetching: the audits
         // apply to it like to any other dependency plugin.
         let mut audit = None;
-        if !dependency && let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await {
+        if !dependency {
+            let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await else {
+                used.unresolved.push((
+                    crate::config::PluginRef::new(id.pm, id.name),
+                    "is not available in the local cache".into(),
+                ));
+                continue;
+            };
             let audits = AuditIndex::configured(sym);
             match audits.answer(pms, &fetched.id).await {
                 Answer::Revoked(revocation) => {
@@ -230,31 +261,6 @@ pub async fn workspace_status(
             audit,
         });
     }
-    // Bare `use` names nothing here has: no registry plugin, dependency, or
-    // package on disk.
-    let mut missing = std::collections::HashSet::new();
-    for entry in &used.unknown {
-        if !missing.insert(&entry.name) {
-            continue;
-        }
-        let mut found = false;
-        for inst in pms.instances() {
-            found |= inst.find(&entry.name, UpdateLevel::None).await.is_some();
-        }
-        if found {
-            continue;
-        }
-        entries.push(StatusEntry {
-            name: entry.name.clone(),
-            version: None,
-            root: "`[plugins] use` (not a registry plugin, a dependency or a cached crate)"
-                .to_string(),
-            state: StatusState::Dormant,
-            format: None,
-            audit: None,
-        });
-    }
-
     for (entry, reason) in &used.unresolved {
         entries.push(StatusEntry {
             name: entry.name.clone(),
