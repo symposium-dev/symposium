@@ -102,6 +102,7 @@ Validate the entry, or every entry from the root of a checkout:
 ```bash
 symposium plugin validate widgetlib/
 symposium plugin validate .
+symposium plugin validate . --require-qualified-dependencies   # require PM prefixes in registry entries
 symposium plugin validate . --no-check-crates   # skip the crates.io name check
 ```
 

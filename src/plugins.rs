@@ -1607,7 +1607,7 @@ fn workspace_plugin_for_dir(
     }))
 }
 
-/// Scan a directory laid out like a plugin source, loading its plugin
+/// Scan a single manifest or a plugin source directory, loading its
 /// manifests and collecting its standalone skills.
 ///
 /// This is the *offline* form used by the `plugin validate` CLI, which
@@ -1617,6 +1617,12 @@ fn workspace_plugin_for_dir(
 /// canonical `pm` tag; callers that don't care pass `""`.
 fn scan_source_dir<P: AsRef<Path>>(dir: P, source_name: &str) -> Result<SourceDirContents> {
     let dir = dir.as_ref();
+    if dir.is_file() {
+        let plugin = load_plugin(dir, source_name, dir.parent().unwrap_or(dir));
+        return Ok(SourceDirContents {
+            plugins: vec![(PathBuf::new(), plugin)],
+        });
+    }
     if let Some(plugin) = crate_entry(dir, source_name) {
         return Ok(SourceDirContents {
             plugins: vec![(PathBuf::new(), plugin)],
@@ -1724,12 +1730,52 @@ impl std::fmt::Display for ValidationKind {
     }
 }
 
+/// Check the parsed predicates so both manifest spellings and nested
+/// conditions follow the same rule. Wildcards do not name a package.
+fn check_dependency_pms(set: &crate::predicate::PredicateSet) -> Result<()> {
+    use crate::predicate::Predicate;
+    fn check(predicate: &Predicate) -> Result<()> {
+        match predicate {
+            Predicate::DependsOn(dep) if dep.pm.is_none() => {
+                bail!(
+                    "dependency `{}` needs a package manager prefix such as `cargo:`",
+                    dep.name
+                )
+            }
+            Predicate::Not(p) => check(p),
+            Predicate::Any(ps) | Predicate::All(ps) => ps.iter().try_for_each(check),
+            _ => Ok(()),
+        }
+    }
+    set.predicates.iter().try_for_each(check)
+}
+
+impl Plugin {
+    fn check_dependency_pms(&self) -> Result<()> {
+        let m = &self.manifest;
+        std::iter::once(&m.predicates)
+            .chain(m.skills.iter().map(|s| &s.predicates))
+            .chain(m.hooks.iter().map(|h| &h.predicates))
+            .chain(m.mcp_servers.iter().map(|s| &s.predicates))
+            .chain(m.subcommands.values().map(|s| &s.predicates))
+            .chain(m.chained.iter().map(|c| &c.predicates))
+            .try_for_each(check_dependency_pms)
+    }
+}
+
 pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
+    validate_source(dir, false)
+}
+
+pub(crate) fn validate_source(
+    dir: &Path,
+    require_qualified_dependencies: bool,
+) -> Result<Vec<ValidationResult>> {
     let contents = scan_source_dir(dir, "")?;
     let mut results = Vec::new();
 
     for (subpath, plugin_result) in contents.plugins {
-        let (id, plugin, result) = match plugin_result {
+        let (id, plugin, mut result) = match plugin_result {
             Ok(parsed) => (parsed.canonical.name.clone(), Some(parsed), Ok(())),
             Err(e) => (entry_location(dir, &subpath), None, Err(e)),
         };
@@ -1738,6 +1784,11 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
 
         // Validate that local skill groups contain discoverable skills.
         if let Some(parsed) = &plugin {
+            let require_prefix =
+                require_qualified_dependencies && parsed.origin == PluginOrigin::Registry;
+            if require_prefix {
+                result = parsed.check_dependency_pms();
+            }
             let mut listed_groups = std::collections::HashSet::new();
             let mut listed_skills = std::collections::HashSet::new();
             for group in &parsed.manifest.skills {
@@ -1792,7 +1843,11 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                         let (skill_id, result, warnings) = match skill_result {
                             Ok(skill) => (
                                 skill.name().to_string(),
-                                Ok(()),
+                                if require_prefix {
+                                    check_dependency_pms(&skill.predicates)
+                                } else {
+                                    Ok(())
+                                },
                                 skill.path.parent().map_or_else(Vec::new, |dir| {
                                     crate::sync::unfollowed_entries(
                                         dir,
@@ -3101,6 +3156,53 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, vec!["baz-skill", "foo-plugin"]);
+    }
+
+    /// A registry can require explicit PMs even in nested conditions and
+    /// skill frontmatter. Normal validation still accepts cross-PM matches.
+    #[test]
+    fn registry_can_require_qualified_dependencies() {
+        use crate::test_utils::{File, instantiate_fixture};
+        let tmp = instantiate_fixture(&[
+            File(
+                "guide/Symposium.toml",
+                indoc! {r#"
+                name = "guide"
+                depends-on = ["cargo:uuid", "*"]
+                [[skills]]
+                source.path = "skills"
+                [[plugins]]
+                source.cargo = "extras"
+                predicates = ["not(any(depends-on(serde==1.0.219), depends-on(npm:uuid)))"]
+            "#},
+            ),
+            File(
+                "guide/skills/widget/SKILL.md",
+                indoc! {"
+                ---
+                name: widget
+                description: A guide
+                depends-on: widget
+                ---
+                Body.
+            "},
+            ),
+        ]);
+        let normal = validate_source_dir(tmp.path()).unwrap();
+        assert!(normal[0].result.is_ok());
+        assert!(normal[0].children[0].result.is_ok());
+
+        let strict = validate_source(tmp.path(), true).unwrap();
+        let entry = &strict[0];
+        let error = |item: &ValidationResult| item.result.as_ref().unwrap_err().to_string();
+        assert!(error(entry).contains("`serde`"));
+        assert!(error(&entry.children[0]).contains("`widget`"));
+
+        // Naming a single manifest must still check its local skills.
+        let file = tmp.path().join("guide/custom.toml");
+        fs::rename(tmp.path().join("guide/Symposium.toml"), &file).unwrap();
+        let single = validate_source(&file, true).unwrap();
+        assert!(error(&single[0].children[0]).contains("`widget`"));
     }
 
     #[test]
