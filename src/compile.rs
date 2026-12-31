@@ -43,7 +43,7 @@ async fn globally_used(
 }
 
 async fn installs_globally(pms: &PmRegistry, used: &[PackageId], plugin: &Plugin) -> bool {
-    !plugin.workspace_member
+    plugin.origin != crate::plugins::PluginOrigin::Workspace
         && pms
             .identity(&plugin.canonical)
             .await

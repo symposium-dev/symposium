@@ -1,6 +1,13 @@
 # Dependency predicates (`depends-on`)
 
-Dependency predicates control when plugins and their components are active. A predicate matches against a **workspace's direct dependency set**, not against individual packages in isolation. Today the dependency set is the workspace's cargo dependency graph; a `depends-on` atom matches a direct dependency by name.
+Dependency predicates check the workspace's **direct dependencies**. Which package manager supplies a bare name depends on where the plugin came from.
+
+- In a plugin loaded from a package, `depends-on = ["uuid"]` uses the package's own manager. In a Cargo crate, only the Rust crate `uuid` matches, even if npm also reports a package named `uuid`.
+- In a registry entry or workspace-local plugin, a bare name matches across package managers. Use `cargo:uuid` for advice specific to the Rust crate.
+
+An explicit prefix always wins. A Cargo plugin can use `depends-on = ["npm:uuid"]` to gate a skill on the npm dependency. The user must [configure the npm package manager](./configuration.md#package-manager) for that to match. The predicate neither registers a manager nor loads a plugin.
+
+The same rule applies to components inside the plugin, including skill frontmatter and conditions on chained references. A plugin loaded through a reference gets its own default.
 
 The `depends-on` field is accepted on the plugin itself, on `[[skills]]` groups, `[[mcp_servers]]` entries, `[[plugins]]` edges, and `[subcommand.<name>]` tables (see [Plugin definitions](./plugin-definition.md)), and in [SKILL.md frontmatter](./skill-definition.md). `[[hooks]]` and `[[predicate]]` entries have no `depends-on` field; gate a hook on a dependency with `predicates = ["depends-on(serde)"]`.
 
@@ -8,12 +15,14 @@ The `depends-on` field is shorthand: `depends-on = ["serde", "tokio"]` lowers to
 
 ## Predicate syntax
 
-A dependency atom is a package name with an optional version requirement.
+A dependency atom is a package name, optionally preceded by the package manager it comes from, with an optional version requirement: `[<pm>:]<name>[<req>]`.
 
 Examples:
 
 - `serde`
 - `serde>=1.0`
+- `cargo:serde`
+- `npm:react>=18`
 - `tokio^1.40`
 - `regex<2.0`
 - `serde=1.0`
@@ -22,7 +31,8 @@ Examples:
 
 Semantics:
 
-- bare name: matches if the workspace has this package as a direct dependency (any version)
+- A name without a version requirement matches any version from the selected package manager.
+- A `<pm>:` prefix limits the match to that package manager.
 - `>=`, `<=`, `>`, `<`, `^`, `~`: standard semver operators applied to the workspace's version of the package
 - `=1.0`: compatible-version matching, equivalent to `^1.0`
 - `==1.0.219`: exact-version matching
@@ -32,8 +42,9 @@ Semantics:
 
 Further rules:
 
+- The package manager and package name can each contain ASCII letters, digits, underscores and hyphens. Scoped npm names and names with dots are not yet supported.
 - Write the atom without spaces. `serde >=1.0` is rejected; write `serde>=1.0`.
-- Names match exactly, as the crate is published: a `serde-json` atom does not match the `serde_json` crate.
+- Names match exactly, as the package is published: a `serde-json` atom does not match the `serde_json` crate.
 - In TOML, an atom may carry a comma-separated range, every part of which must hold: `"serde>=1.0,<2.0"`. SKILL.md frontmatter splits `depends-on` on commas, so a range cannot be written there; use `predicates: depends-on(serde>=1.0,<2.0)` instead.
 
 Predicates match against **direct** workspace dependencies only, not transitive ones.

@@ -166,6 +166,8 @@ name = "cargo"
 command = "symposium-pm-cargo"   # installed alongside `symposium`
 ```
 
+Keep both binaries from the same installation. An older Cargo PM can discard a manifest containing a dependency like `npm:uuid` and load the crate's default skills without that condition.
+
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `name` | string | *(required)* | The ecosystem this package manager owns. The binary must report the same name when it starts, or it is refused: package ids are routed by this name, so a mismatch would send them to the wrong place. It must be letters, digits, `_` and `-`, and no other package manager or registry may have it, for the same reason; a config that breaks either rule is not used, like one that does not parse. `cargo` is allowed, and replaces the built-in cargo package manager. |

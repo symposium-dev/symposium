@@ -15,10 +15,10 @@ A recommendations entry is a `Symposium.toml` manifest declaring your plugin's n
 ```toml
 # `my-crate/Symposium.toml` on the symposium-dev/recommendations repository
 name = "my-crate"
-depends-on = ["my-crate"]
+depends-on = ["cargo:my-crate"]
 ```
 
-The `depends-on` field controls when the plugin is active: `depends-on=["foo"]` means that your plugin will load if the current workspace directly depends on `"foo"`. Use `["*"]` to apply to all projects.
+In the recommendations repository, prefix each named dependency with its package manager so a package of the same name in another ecosystem cannot activate your plugin. The example above activates when the workspace directly depends on the Rust crate `my-crate`. Use `["*"]` to apply to all projects.
 
 See the [plugin definition reference](../reference/plugin-definition.md) for the full manifest schema.
 
@@ -121,7 +121,7 @@ And point the manifest at the local directory:
 
 ```toml
 name = "my-crate"
-depends-on = ["my-crate"]
+depends-on = ["cargo:my-crate"]
 
 [[skills]]
 source.path = "."
@@ -135,7 +135,7 @@ A skill can also be an entry on its own: a directory in the recommendations repo
 ---
 name: widgetlib-basics
 description: Basics of widgetlib. Use when building or configuring widgets with widgetlib.
-depends-on: widgetlib=1.0
+depends-on: cargo:widgetlib=1.0
 ---
 
 Guidance body here.
@@ -265,8 +265,8 @@ Symposium's tools for plugin authors live under `symposium plugin`:
 symposium plugin validate .
 
 # A recommendations entry, or every entry from the root of the checkout
-symposium plugin validate my-crate/
-symposium plugin validate .
+symposium plugin validate my-crate/ --require-qualified-dependencies
+symposium plugin validate . --require-qualified-dependencies
 
 # Skip the crates.io name check (e.g., for private crates)
 symposium plugin validate . --no-check-crates

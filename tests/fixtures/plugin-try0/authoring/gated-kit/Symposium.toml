@@ -1,5 +1,5 @@
 name = "gated-kit"
-depends-on = ["serde"]
+depends-on = ["cargo:serde", "npm:react"]
 
 [[skills]]
 source.path = "skills"

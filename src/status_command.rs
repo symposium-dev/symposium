@@ -106,7 +106,7 @@ pub async fn workspace_status(
     let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await;
     let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
     for parsed in &registry.plugins {
-        let root = if parsed.workspace_member {
+        let root = if parsed.origin == crate::plugins::PluginOrigin::Workspace {
             "workspace member".to_string()
         } else if parsed.manifest.requires_use && ctx.is_used(&parsed.canonical) {
             "`[plugins] use`".to_string()

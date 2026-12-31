@@ -265,6 +265,7 @@ async fn handle_plugin_command(
         PluginCommand::Validate {
             path,
             no_check_crates,
+            require_qualified_dependencies,
         } => {
             let manifest_file = matches!(
                 path.file_name().and_then(|name| name.to_str()),
@@ -280,10 +281,12 @@ async fn handle_plugin_command(
                 }
                 _ => path,
             };
-            if path.is_dir() {
+            // Strict validation also follows local skill groups in a
+            // standalone TOML manifest, just as it does in a directory.
+            if path.is_dir() || require_qualified_dependencies {
                 let mut errors = 0;
 
-                match plugins::validate_source_dir(&path) {
+                match plugins::validate_source(&path, require_qualified_dependencies) {
                     Ok(results) => {
                         if results.is_empty() {
                             eprintln!("No plugins or skills found in {}", path.display());

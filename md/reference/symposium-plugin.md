@@ -51,7 +51,7 @@ Use it to check a crate before adding it to an audits file, or from tooling that
 ### `symposium plugin validate`
 
 ```bash
-symposium plugin validate <PATH> [--no-check-crates]
+symposium plugin validate <PATH> [--no-check-crates] [--require-qualified-dependencies]
 ```
 
 Validate plugins without installing anything. Useful when authoring plugins. Each item is reported with its kind: `plugin`, `agent plugin` or `skill`. `<PATH>` is one of:
@@ -67,6 +67,7 @@ Each skill is listed once, even when several skill groups reach it (a crate whos
 |------|-------------|
 | `<PATH>` | Path to a directory or a manifest file |
 | `--no-check-crates` | Skip checking that crate names in predicates exist on crates.io |
+| `--require-qualified-dependencies` | Require a PM prefix such as `cargo:uuid` on named dependencies in registry manifests and local skills. Includes nested predicates. Wildcards and plugins validated as crates are exempt. |
 
 Besides errors, it warns about a plugin that loads but does not work the same on every agent:
 

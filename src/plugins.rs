@@ -208,14 +208,20 @@ fn validate_chained_plugin(raw: RawChainedPlugin) -> Result<ChainedPlugin> {
         };
         let (name, version) = match cargo {
             RawChainedCargo::Atom(atom) => match crate::predicate::parse_dep_atom(&atom)? {
-                crate::predicate::Predicate::DependsOn(name, req) => {
-                    (name, req.map(|r| r.to_string()))
+                crate::predicate::Predicate::DependsOn(dep) => {
+                    if dep.pm.is_some() {
+                        bail!("[[plugins]] source.cargo needs a crate name without a PM prefix");
+                    }
+                    (dep.name, dep.version.map(|r| r.to_string()))
                 }
                 _ => bail!("[[plugins]] source.cargo needs a crate name, not `*`"),
             },
             RawChainedCargo::Table(t) => {
                 if t.name.is_empty() {
                     bail!("[[plugins]] source.cargo `name` is empty");
+                }
+                if t.name.contains(':') {
+                    bail!("[[plugins]] source.cargo needs a crate name without a PM prefix");
                 }
                 let version = t.version.filter(|v| !v.is_empty() && v.as_str() != "*");
                 if let Some(req) = &version {
@@ -300,6 +306,15 @@ pub struct CustomPredicate {
     pub args: Vec<String>,
 }
 
+/// Where a plugin was loaded from. A package uses its owning PM for bare
+/// dependency predicates. Registries and workspace members have no default PM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginOrigin {
+    Registry,
+    Workspace,
+    Package,
+}
+
 /// A validated plugin: its manifest, identity, and provenance.
 #[derive(Debug, Clone)]
 pub struct Plugin {
@@ -307,11 +322,7 @@ pub struct Plugin {
     /// absolute directory.
     pub manifest: PluginManifest,
 
-    /// Whether this plugin is defined by a member of the active workspace.
-    /// Provenance, stamped by the loader: registry sources stamp `false`;
-    /// the workspace-plugin loader (workspace-local extensions) will stamp
-    /// `true`. Backs the `workspace-member()` predicate.
-    pub workspace_member: bool,
+    pub origin: PluginOrigin,
 
     pub agent_plugin_root: Option<PathBuf>,
 
@@ -341,7 +352,7 @@ impl Plugin {
     /// ([`requires_use`](PluginManifest::requires_use)) applies only when an
     /// applicable `[plugins] use` entry names it.
     pub fn applies(&self, ctx: &mut crate::predicate::PredicateContext) -> bool {
-        ctx.set_workspace_member(self.workspace_member);
+        ctx.set_plugin(self);
         if self.manifest.requires_use && !ctx.is_used(&self.canonical) {
             return false;
         }
@@ -1084,9 +1095,10 @@ pub(crate) fn validate_plugin(plugin: UnvalidatedPlugin, kind: PluginKind) -> Re
     Ok(Plugin {
         canonical: id,
         manifest: plugin,
-        // Only the workspace-plugin loader stamps true; nothing a PM offers is
-        // a workspace member.
-        workspace_member: false,
+        origin: match kind {
+            PluginKind::Registry => PluginOrigin::Registry,
+            PluginKind::Package => PluginOrigin::Package,
+        },
         agent_plugin_root: agent_plugin.then(|| fs::canonicalize(&root).unwrap_or(root.clone())),
         root,
     })
@@ -1459,7 +1471,7 @@ pub(crate) fn chained_references(
     plugin: &Plugin,
     ctx: &mut crate::predicate::PredicateContext<'_>,
 ) -> Vec<crate::pm::PackageId> {
-    ctx.set_workspace_member(plugin.workspace_member);
+    ctx.set_plugin(plugin);
     plugin
         .manifest
         .chained
@@ -1489,7 +1501,7 @@ fn warn_undispatched_crate_features(parsed: &Plugin) {
 /// Load the plugins defined by the active workspace: the workspace root
 /// plus every member package directory.
 ///
-/// Workspace plugins are stamped `workspace_member = true` (the producer of
+/// Workspace plugins are stamped `PluginOrigin::Workspace` (the producer of
 /// the `workspace-member()` predicate) and attributed to the
 /// `"(workspace)"` source with skill paths relative to the workspace root,
 /// so equal-named skills in different members stay distinct.
@@ -1589,13 +1601,13 @@ fn workspace_plugin_for_dir(
     Ok(Some(Plugin {
         canonical: PackageId::new("local", &plugin.name, ANY_VERSION),
         manifest: plugin,
-        workspace_member: true,
+        origin: PluginOrigin::Workspace,
         agent_plugin_root,
         root: dir.to_path_buf(),
     }))
 }
 
-/// Scan a directory laid out like a plugin source, loading its plugin
+/// Scan a single manifest or a plugin source directory, loading its
 /// manifests and collecting its standalone skills.
 ///
 /// This is the *offline* form used by the `plugin validate` CLI, which
@@ -1605,6 +1617,12 @@ fn workspace_plugin_for_dir(
 /// canonical `pm` tag; callers that don't care pass `""`.
 fn scan_source_dir<P: AsRef<Path>>(dir: P, source_name: &str) -> Result<SourceDirContents> {
     let dir = dir.as_ref();
+    if dir.is_file() {
+        let plugin = load_plugin(dir, source_name, dir.parent().unwrap_or(dir));
+        return Ok(SourceDirContents {
+            plugins: vec![(PathBuf::new(), plugin)],
+        });
+    }
     if let Some(plugin) = crate_entry(dir, source_name) {
         return Ok(SourceDirContents {
             plugins: vec![(PathBuf::new(), plugin)],
@@ -1712,12 +1730,52 @@ impl std::fmt::Display for ValidationKind {
     }
 }
 
+/// Check the parsed predicates so both manifest spellings and nested
+/// conditions follow the same rule. Wildcards do not name a package.
+fn check_dependency_pms(set: &crate::predicate::PredicateSet) -> Result<()> {
+    use crate::predicate::Predicate;
+    fn check(predicate: &Predicate) -> Result<()> {
+        match predicate {
+            Predicate::DependsOn(dep) if dep.pm.is_none() => {
+                bail!(
+                    "dependency `{}` needs a package manager prefix such as `cargo:`",
+                    dep.name
+                )
+            }
+            Predicate::Not(p) => check(p),
+            Predicate::Any(ps) | Predicate::All(ps) => ps.iter().try_for_each(check),
+            _ => Ok(()),
+        }
+    }
+    set.predicates.iter().try_for_each(check)
+}
+
+impl Plugin {
+    fn check_dependency_pms(&self) -> Result<()> {
+        let m = &self.manifest;
+        std::iter::once(&m.predicates)
+            .chain(m.skills.iter().map(|s| &s.predicates))
+            .chain(m.hooks.iter().map(|h| &h.predicates))
+            .chain(m.mcp_servers.iter().map(|s| &s.predicates))
+            .chain(m.subcommands.values().map(|s| &s.predicates))
+            .chain(m.chained.iter().map(|c| &c.predicates))
+            .try_for_each(check_dependency_pms)
+    }
+}
+
 pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
+    validate_source(dir, false)
+}
+
+pub(crate) fn validate_source(
+    dir: &Path,
+    require_qualified_dependencies: bool,
+) -> Result<Vec<ValidationResult>> {
     let contents = scan_source_dir(dir, "")?;
     let mut results = Vec::new();
 
     for (subpath, plugin_result) in contents.plugins {
-        let (id, plugin, result) = match plugin_result {
+        let (id, plugin, mut result) = match plugin_result {
             Ok(parsed) => (parsed.canonical.name.clone(), Some(parsed), Ok(())),
             Err(e) => (entry_location(dir, &subpath), None, Err(e)),
         };
@@ -1726,6 +1784,11 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
 
         // Validate that local skill groups contain discoverable skills.
         if let Some(parsed) = &plugin {
+            let require_prefix =
+                require_qualified_dependencies && parsed.origin == PluginOrigin::Registry;
+            if require_prefix {
+                result = parsed.check_dependency_pms();
+            }
             let mut listed_groups = std::collections::HashSet::new();
             let mut listed_skills = std::collections::HashSet::new();
             for group in &parsed.manifest.skills {
@@ -1780,7 +1843,11 @@ pub fn validate_source_dir(dir: &Path) -> Result<Vec<ValidationResult>> {
                         let (skill_id, result, warnings) = match skill_result {
                             Ok(skill) => (
                                 skill.name().to_string(),
-                                Ok(()),
+                                if require_prefix {
+                                    check_dependency_pms(&skill.predicates)
+                                } else {
+                                    Ok(())
+                                },
                                 skill.path.parent().map_or_else(Vec::new, |dir| {
                                     crate::sync::unfollowed_entries(
                                         dir,
@@ -1884,6 +1951,9 @@ fn portability_warnings(plugin: &Plugin) -> Vec<String> {
 
 /// Collect all crate names referenced in predicates across a plugin source directory.
 ///
+/// Scans TOML plugin manifests (skill group `depends-on`) and
+/// standalone SKILL.md files, returning deduplicated crate names: atoms naming
+/// cargo or no package manager, since another's package is no crate.
 /// Items that fail to load are silently skipped.
 pub fn collect_crate_names_in_source_dir(dir: &Path) -> Result<Vec<String>> {
     let contents = scan_source_dir(dir, "")?;
@@ -1897,12 +1967,15 @@ pub fn collect_crate_names_in_source_dir(dir: &Path) -> Result<Vec<String>> {
         plugin_result
             .manifest
             .predicates
-            .collect_dep_names(&mut names);
+            .collect_dep_names(crate::pm::CARGO_PM, &mut names);
         for group in &plugin_result.manifest.skills {
-            group.predicates.collect_dep_names(&mut names);
+            group
+                .predicates
+                .collect_dep_names(crate::pm::CARGO_PM, &mut names);
         }
         for mcp in &plugin_result.manifest.mcp_servers {
-            mcp.predicates.collect_dep_names(&mut names);
+            mcp.predicates
+                .collect_dep_names(crate::pm::CARGO_PM, &mut names);
         }
     }
 
@@ -1960,9 +2033,7 @@ fn load_plugin_as(
     Ok(Plugin {
         canonical: PackageId::new(source_name, &plugin.name, ANY_VERSION),
         manifest: plugin,
-        // Registry sources are never workspace members; the workspace-plugin
-        // loader is the only place that stamps true.
-        workspace_member: false,
+        origin: PluginOrigin::Registry,
         agent_plugin_root: None,
         root: base.to_path_buf(),
     })
@@ -2398,6 +2469,22 @@ mod tests {
         assert!(!plugin.chained[1].predicates.is_empty());
     }
 
+    /// A condition may select another PM, but source.cargo always names a crate.
+    #[test]
+    fn chained_cargo_source_rejects_pm_prefixes() {
+        for source in [r#""npm:uuid""#, r#"{ name = "npm:uuid" }"#] {
+            let manifest = format!(
+                r#"
+                name = "recs"
+                [[plugins]]
+                source.cargo = {source}
+            "#
+            );
+            let err = from_str(&manifest).unwrap_err();
+            assert!(err.to_string().contains("source.cargo"), "{err}");
+        }
+    }
+
     #[test]
     fn chained_plugin_git_and_path_are_not_yet_implemented() {
         let err = from_str(
@@ -2721,7 +2808,7 @@ mod tests {
         assert_eq!(
             plugin.skills[0].predicates.predicates,
             vec![
-                Predicate::DependsOn("serde".into(), None),
+                Predicate::DependsOn(crate::predicate::Dependency::named("serde")),
                 Predicate::Shell("command -v jq".into()),
             ]
         );
@@ -3071,6 +3158,53 @@ mod tests {
         assert_eq!(names, vec!["baz-skill", "foo-plugin"]);
     }
 
+    /// A registry can require explicit PMs even in nested conditions and
+    /// skill frontmatter. Normal validation still accepts cross-PM matches.
+    #[test]
+    fn registry_can_require_qualified_dependencies() {
+        use crate::test_utils::{File, instantiate_fixture};
+        let tmp = instantiate_fixture(&[
+            File(
+                "guide/Symposium.toml",
+                indoc! {r#"
+                name = "guide"
+                depends-on = ["cargo:uuid", "*"]
+                [[skills]]
+                source.path = "skills"
+                [[plugins]]
+                source.cargo = "extras"
+                predicates = ["not(any(depends-on(serde==1.0.219), depends-on(npm:uuid)))"]
+            "#},
+            ),
+            File(
+                "guide/skills/widget/SKILL.md",
+                indoc! {"
+                ---
+                name: widget
+                description: A guide
+                depends-on: widget
+                ---
+                Body.
+            "},
+            ),
+        ]);
+        let normal = validate_source_dir(tmp.path()).unwrap();
+        assert!(normal[0].result.is_ok());
+        assert!(normal[0].children[0].result.is_ok());
+
+        let strict = validate_source(tmp.path(), true).unwrap();
+        let entry = &strict[0];
+        let error = |item: &ValidationResult| item.result.as_ref().unwrap_err().to_string();
+        assert!(error(entry).contains("`serde`"));
+        assert!(error(&entry.children[0]).contains("`widget`"));
+
+        // Naming a single manifest must still check its local skills.
+        let file = tmp.path().join("guide/custom.toml");
+        fs::rename(tmp.path().join("guide/Symposium.toml"), &file).unwrap();
+        let single = validate_source(&file, true).unwrap();
+        assert!(error(&single[0].children[0]).contains("`widget`"));
+    }
+
     #[test]
     fn validate_source_dir_mixed() {
         use crate::test_utils::{File, instantiate_fixture};
@@ -3191,7 +3325,10 @@ mod tests {
         assert_eq!(plugin.manifest.name, "my-crate");
         assert!(!plugin.manifest.requires_use);
         let mut deps = std::collections::BTreeSet::new();
-        plugin.manifest.predicates.collect_dep_names(&mut deps);
+        plugin
+            .manifest
+            .predicates
+            .collect_dep_names("cargo", &mut deps);
         assert_eq!(deps.into_iter().collect::<Vec<_>>(), ["serde", "tokio"]);
         assert_eq!(plugin.manifest.skills.len(), 1);
     }
@@ -3276,7 +3413,7 @@ mod tests {
                 depends-on = ["*"]
 
                 [[skills]]
-                depends-on = ["serde", "serde_json>=1.0"]
+                depends-on = ["serde", "cargo:serde_json>=1.0", "npm:react"]
                 source.path = "skills"
             "#},
             ),
@@ -3295,7 +3432,8 @@ mod tests {
         ]);
 
         let names = collect_crate_names_in_source_dir(tmp.path()).unwrap();
-        // BTreeSet means sorted output
+        // BTreeSet means sorted output. Another package manager's package is
+        // not looked up on crates.io.
         assert_eq!(names, vec!["anyhow", "serde", "serde_json"]);
     }
 
@@ -3508,7 +3646,7 @@ mod tests {
         assert_eq!(names, vec![root_name, "member-bare", "explicit-name"]);
 
         for parsed in &plugins {
-            assert!(parsed.workspace_member);
+            assert_eq!(parsed.origin, PluginOrigin::Workspace);
             // Groups carry the provenance too: workspace skills load with
             // lenient frontmatter rules.
             assert!(parsed.manifest.skills.iter().all(|g| g.workspace_member));
@@ -3629,7 +3767,7 @@ mod tests {
         let manifest: RawPluginManifest = toml::from_str(r#"name = "gate-less""#).unwrap();
         let plugin = Plugin {
             manifest: validate_manifest(manifest, ManifestOrigin::Registry).unwrap(),
-            workspace_member: false,
+            origin: PluginOrigin::Registry,
             agent_plugin_root: None,
             root: PathBuf::new(),
             canonical: PackageId::any_version("reg", "gate-less"),
@@ -3657,6 +3795,61 @@ mod tests {
         assert!(err.to_string().contains("[defaults]"));
     }
 
+    /// A package can assume its own ecosystem for a bare dependency. A
+    /// registry has no such default, even when it follows a package in the
+    /// same workspace. An explicit PM always takes precedence.
+    #[test]
+    fn bare_dependencies_follow_the_package_that_supplied_the_plugin() {
+        let plugin = |kind, pm: &str, dependency: &str| {
+            let raw = RawPluginManifest::parse(&format!(
+                r#"name = "guide"
+                   depends-on = ["{dependency}"]"#
+            ))
+            .unwrap();
+            validate_plugin(
+                UnvalidatedPlugin::new(PackageId::any_version(pm, "guide"), "/guide", raw),
+                kind,
+            )
+            .unwrap()
+        };
+        let deps = [
+            PackageId::new("npm", "uuid", "9.0.0"),
+            PackageId::new("cargo", "uuid", "1.0.0"),
+        ];
+        let mut mixed = ctx(&deps);
+        let cargo = plugin(PluginKind::Package, "cargo", "uuid>=9");
+        assert!(!cargo.applies(&mut mixed));
+        assert!(plugin(PluginKind::Package, "npm", "uuid>=9").applies(&mut mixed));
+        assert!(plugin(PluginKind::Package, "cargo", "npm:uuid").applies(&mut mixed));
+        assert!(!plugin(PluginKind::Package, "cargo", "npm:uuid").applies(&mut ctx(&deps[1..])));
+
+        let mut npm_only = ctx(&deps[..1]);
+        assert!(!plugin(PluginKind::Package, "cargo", "uuid").applies(&mut npm_only));
+        assert!(plugin(PluginKind::Registry, "recs", "uuid").applies(&mut npm_only));
+    }
+
+    /// A chained reference is gated by the package declaring it, even
+    /// when the target comes from a different package manager.
+    #[test]
+    fn chained_predicates_use_the_referring_package_manager() {
+        let raw = RawPluginManifest::parse(
+            r#"
+            name = "guide"
+            [[plugins]]
+            source.cargo = "extras"
+            predicates = ["not(depends-on(uuid))"]
+        "#,
+        )
+        .unwrap();
+        let plugin = validate_plugin(
+            UnvalidatedPlugin::new(PackageId::any_version("npm", "guide"), "/guide", raw),
+            PluginKind::Package,
+        )
+        .unwrap();
+        let deps = [PackageId::any_version("cargo", "uuid")];
+        assert_eq!(chained_references(&plugin, &mut ctx(&deps)).len(), 1);
+    }
+
     #[test]
     fn parsed_plugin_applies_stamps_workspace_member() {
         let plugin = PluginManifest {
@@ -3677,7 +3870,7 @@ mod tests {
         };
         let mut parsed = Plugin {
             manifest: plugin,
-            workspace_member: false,
+            origin: PluginOrigin::Registry,
             agent_plugin_root: None,
             root: PathBuf::new(),
             canonical: PackageId::new("test", "test", ANY_VERSION),
@@ -3685,7 +3878,7 @@ mod tests {
         let deps: Vec<crate::pm::PackageId> = Vec::new();
         let mut c = ctx(&deps);
         assert!(!parsed.applies(&mut c));
-        parsed.workspace_member = true;
+        parsed.origin = PluginOrigin::Workspace;
         assert!(parsed.applies(&mut c));
     }
 
@@ -5435,7 +5628,7 @@ mod tests {
                 chained: vec![],
                 requires_use: false,
             },
-            workspace_member: false,
+            origin: PluginOrigin::Registry,
             agent_plugin_root: None,
             root: PathBuf::new(),
             canonical: PackageId::new("test", plugin_name, ANY_VERSION),

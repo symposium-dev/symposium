@@ -237,7 +237,7 @@ mod tests {
                 chained: vec![],
                 requires_use: false,
             },
-            workspace_member: false,
+            origin: crate::plugins::PluginOrigin::Registry,
             canonical: PackageId::new("test", name, ANY_VERSION),
             agent_plugin_root: None,
             root: std::path::PathBuf::new(),

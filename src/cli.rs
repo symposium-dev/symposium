@@ -237,6 +237,10 @@ pub enum PluginCommand {
         /// Skip checking that crate names in predicates exist on crates.io
         #[arg(long)]
         no_check_crates: bool,
+
+        /// Require a package manager prefix on named dependencies in registry plugins and skills
+        #[arg(long)]
+        require_qualified_dependencies: bool,
     },
 
     /// Turn a Claude Code plugin into an Agent Plugins package

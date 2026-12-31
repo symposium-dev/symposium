@@ -633,7 +633,7 @@ A `[subcommand.<name>]` table adds a command that users and agents run as `sympo
 ```toml
 # A recommendations entry; in a crate's own Symposium.toml, leave out name and depends-on.
 name = "widgetlib"
-depends-on = ["widgetlib"]
+depends-on = ["cargo:widgetlib"]
 
 [[installations]]
 name = "widgetlib-cli"
@@ -665,7 +665,7 @@ A subcommand is listed in `symposium --help`, and can be run, only while its plu
 ```toml
 # A recommendations entry; in a crate's own Symposium.toml, leave out name and depends-on.
 name = "widgetlib"
-depends-on = ["widgetlib"]
+depends-on = ["cargo:widgetlib"]
 
 # Skills shipped inside the widgetlib crate source (in skills/)
 [[plugins]]
@@ -673,7 +673,7 @@ source.cargo = "widgetlib"
 
 # Additional skills hosted in a git repo (the recommendations repository does not accept git sources)
 [[skills]]
-depends-on = ["widgetlib^1.0"]
+depends-on = ["cargo:widgetlib^1.0"]
 source.git = "https://github.com/org/widgetlib/tree/main/symposium/skills"
 
 [[hooks]]
