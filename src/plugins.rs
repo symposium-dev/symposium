@@ -332,14 +332,14 @@ pub struct Plugin {
     /// a plugin loaded through a `[[plugins]] source.cargo` chained reference (a
     /// crate carrying its own manifest). Registry and workspace plugins have no
     /// real package identity, so this is a placeholder id tagged with the source
-    /// name (registry) or `"local"` (workspace).
+    /// name (registry) or `"(workspace)"` (workspace).
     ///
     /// Keys chained-plugin cycle/diamond detection on its package identity
     /// ([`PmRegistry::identity`](crate::pm::PmRegistry::identity)). It does
     /// *not* affect skill identity, which is the `SKILL.md` path hash.
     ///
     /// FIXME: the registry/workspace placeholder `pm` tags (`"user-plugins"`,
-    /// `"local"`, …) should become real `path` PM ids once that PM lands.
+    /// `"(workspace)"`, …) should become real `path` PM ids once that PM lands.
     pub canonical: crate::pm::PackageId,
 }
 
@@ -1599,7 +1599,7 @@ fn workspace_plugin_for_dir(
         .with_context(|| format!("validating `{}`", manifest_path.display()))?;
 
     Ok(Some(Plugin {
-        canonical: PackageId::new("local", &plugin.name, ANY_VERSION),
+        canonical: PackageId::new(crate::config::WORKSPACE_PM, &plugin.name, ANY_VERSION),
         manifest: plugin,
         origin: PluginOrigin::Workspace,
         agent_plugin_root,

@@ -8,6 +8,10 @@ use tracing::Level;
 use crate::pm::{PackageId, PmRegistry};
 use crate::repository::RepoPath;
 
+/// Workspace plugins have no configured PM. Keep their identity outside
+/// the PM identifier syntax so that a registry called `local` still works.
+pub(crate) const WORKSPACE_PM: &str = "(workspace)";
+
 // ---------------------------------------------------------------------------
 // User configuration (~/.symposium/config.toml)
 // ---------------------------------------------------------------------------
@@ -410,19 +414,24 @@ impl RawConfig {
     /// registry may have it: the first would shadow the second silently.
     /// `cargo` is allowed, since it replaces the built-in cargo instance.
     fn check_package_manager_names(&self) -> Result<(), String> {
-        let mut builtin_registries = Vec::new();
+        let mut seen = std::collections::BTreeSet::from([WORKSPACE_PM]);
         if self.defaults.symposium_recommendations {
-            builtin_registries.push("symposium-recommendations");
+            seen.insert("symposium-recommendations");
         }
-        // Not a registry, but its name is in the revocation reports, so a
-        // package manager of that name would read as the list's issuer.
         if self.defaults.symposium_audits {
-            builtin_registries.push(BUILTIN_AUDITS_LIST);
+            seen.insert(BUILTIN_AUDITS_LIST);
         }
         if self.defaults.user_plugins {
-            builtin_registries.push("user-plugins");
+            seen.insert("user-plugins");
         }
-        let mut seen: Vec<&str> = Vec::new();
+        for registry in &self.registries {
+            let name = registry.name.as_str();
+            if name == crate::pm::CARGO_PM || !seen.insert(name) {
+                return Err(format!(
+                    "`[[registry]]` name `{name}` is already taken by another package manager or registry"
+                ));
+            }
+        }
         for pm in &self.package_managers {
             let name = pm.name.as_str();
             if name.is_empty()
@@ -434,17 +443,11 @@ impl RawConfig {
                     "`[[package-manager]]` name {name:?} must be letters, digits, `_` and `-`"
                 ));
             }
-            let registry = builtin_registries
-                .iter()
-                .copied()
-                .chain(self.registries.iter().map(|r| r.name.as_str()))
-                .any(|r| r == name);
-            if registry || seen.contains(&name) {
+            if !seen.insert(name) {
                 return Err(format!(
                     "`[[package-manager]]` name `{name}` is already taken by another package manager or registry"
                 ));
             }
-            seen.push(name);
         }
         Ok(())
     }
@@ -1582,6 +1585,18 @@ mod tests {
         };
         let pm = |name: &str| format!("[[package-manager]]\nname = {name:?}\ncommand = \"x\"\n");
 
+        // Consent for one registry must never enable a second source.
+        let registry = |name: &str| format!("[[registry]]\nname = {name:?}\npath = \"plugins\"\n");
+        for name in [
+            "cargo",
+            "user-plugins",
+            "symposium-recommendations",
+            WORKSPACE_PM,
+        ] {
+            assert!(check(&registry(name)).is_err(), "{name}");
+        }
+        assert!(check(&registry("local")).is_ok());
+        assert!(check(&registry("mine").repeat(2)).is_err());
         assert!(check(&format!("{}{}", pm("npm"), pm("pypi"))).is_ok());
         assert!(check(&pm("cargo")).is_ok(), "replaces the built-in cargo");
         assert!(check(&format!("{}{}", pm("npm"), pm("npm"))).is_err());

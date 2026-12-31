@@ -121,7 +121,7 @@ Defines additional registries: directories or repositories offering plugins. Eac
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `name` | string | *(required)* | A name for this registry. Used in logs and cache paths, and to attribute the plugins loaded from it. |
+| `name` | string | *(required)* | A unique name for this registry. Choose one distinct from other registries, package managers (including `cargo`) and the reserved workspace source `(workspace)`. |
 | `git` | string | — | Repository URL. Fetched and cached under `~/.symposium/cache/plugin-sources/`, then read as a local directory. |
 | `path` | string | — | Local directory containing plugins. Relative paths are resolved from `~/.symposium/`. |
 | `auto-update` | bool | `true` | Check for updates on startup. Only applies to `git` registries. |
