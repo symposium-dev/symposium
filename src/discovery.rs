@@ -632,6 +632,16 @@ fn shown(ids: &[PackageId]) -> String {
         .join(", ")
 }
 
+/// The `symposium use` command that enables `plugin`, which names its
+/// package manager: by name and `--pm`, since `use` takes the name a package
+/// manager knows a package by, not the `pm:name` it is shown as.
+pub fn use_command(plugin: &PluginRef) -> String {
+    match &plugin.pm {
+        Some(pm) => format!("symposium use {} --pm {pm}", plugin.name),
+        None => format!("symposium use {}", plugin.name),
+    }
+}
+
 /// Ask the user about each undecided offer, then record the answers.
 ///
 /// **Never prompts unless `out` is interactive** ([`Output::is_interactive`]):
@@ -692,7 +702,7 @@ pub async fn report_pending_candidates(sym: &Symposium, deps: &Arc<Workspace>) {
             message: format!(
                 "dependency plugins awaiting the user's consent: {}. They stay off until the \
                  user runs `symposium sync` in a terminal, which asks about each one, or \
-                 `symposium use <name>`.",
+                 `symposium use <name> --pm <pm>`.",
                 offers.join(", ")
             ),
         },

@@ -99,7 +99,7 @@ async fn a_revoked_crate_outside_the_workspace_is_refused_by_any_spelling() {
     .unwrap();
 
     for typed in ["widget_lib", "widget-lib"] {
-        let err = use_in(&mut sym, &workspace, typed, true, UpdateLevel::None)
+        let err = use_in(&mut sym, &workspace, typed, None, true, UpdateLevel::None)
             .await
             .expect_err("a revoked crate cannot be enabled");
 
@@ -113,9 +113,16 @@ async fn use_records_the_name_a_crate_is_published_as() {
     let tmp = tempfile::tempdir().unwrap();
     let (mut sym, workspace) = outside_a_workspace(tmp.path());
 
-    use_in(&mut sym, &workspace, "widget_lib", true, UpdateLevel::None)
-        .await
-        .unwrap();
+    use_in(
+        &mut sym,
+        &workspace,
+        "widget_lib",
+        None,
+        true,
+        UpdateLevel::None,
+    )
+    .await
+    .unwrap();
 
     assert_eq!(
         sym.config.plugins.used,
@@ -193,9 +200,16 @@ async fn a_revoked_crate_loses_its_mcp_servers_outside_a_workspace() {
     let registered =
         || std::fs::read_to_string(tmp.path().join(".claude.json")).unwrap_or_default();
 
-    use_in(&mut sym, &workspace, "revoked-kit", true, UpdateLevel::None)
-        .await
-        .unwrap();
+    use_in(
+        &mut sym,
+        &workspace,
+        "revoked-kit",
+        None,
+        true,
+        UpdateLevel::None,
+    )
+    .await
+    .unwrap();
     assert!(
         registered().contains("revoked-kit-server"),
         "{}",
@@ -208,9 +222,16 @@ async fn a_revoked_crate_loses_its_mcp_servers_outside_a_workspace() {
         "format = 1\n[[revoked]]\nversions = \"*\"\nreason = \"remote-exec\"\n",
     )
     .unwrap();
-    use_in(&mut sym, &workspace, "other-kit", true, UpdateLevel::None)
-        .await
-        .unwrap();
+    use_in(
+        &mut sym,
+        &workspace,
+        "other-kit",
+        None,
+        true,
+        UpdateLevel::None,
+    )
+    .await
+    .unwrap();
 
     let registered = registered();
     assert!(registered.contains("other-kit-server"), "{registered}");

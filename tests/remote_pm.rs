@@ -140,18 +140,18 @@ done
     // Exact identities need no normalization, even after many other candidates.
     assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 1);
 
-    let entry = symposium::config::PluginRef::new("demo", "item_127");
-    let mut spellings = symposium::config::Spellings::default();
-    spellings
-        .resolve(&pms, std::iter::once(&entry), deps.iter())
-        .await;
-    assert!(spellings.names(&entry, &deps[127]));
-    assert!(!spellings.names(&entry, &deps[0]));
+    let config = symposium::config::PluginsConfig {
+        disable: vec![symposium::config::PluginRef::new("demo", "item_127")],
+        ..Default::default()
+    };
+    let spellings = names.spellings(&config).await;
+    assert!(config.is_disabled(&deps[127], &spellings));
+    assert!(!config.is_disabled(&deps[0], &spellings));
     assert_eq!(
         names.nearest("item_127", Some("demo")).await.unwrap(),
         [deps[127].clone()]
     );
-    // Fallback comparisons share one additional request.
+    // All fallback dependency/config comparisons share one additional request.
     assert_eq!(std::fs::read_to_string(&asked).unwrap().lines().count(), 2);
 }
 

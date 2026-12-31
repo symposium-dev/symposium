@@ -70,7 +70,7 @@ undecided. You have three choices.
 Only explicit answers are recorded, so hitting Enter through the prompt never
 permanently declines anything. Escape leaves the remaining questions undecided.
 
-To change an answer later, [`symposium use <name> --remove`](./symposium-use.md#--remove)
+To change an answer later, [`symposium use <name> --pm <pm> --remove`](./symposium-use.md#--remove)
 drops it, and unless another entry still covers the package, the next
 interactive sync asks again.
 
@@ -99,7 +99,7 @@ how you decide. It speaks of "the user" so an agent that ran it leaves the
 decision to you:
 
 ```text
-dependency plugins awaiting the user's consent: `cargo:widget-lib` (1 skill group, 1 hook; not audited). They stay off until the user runs `symposium sync` in a terminal, which asks about each one, or `symposium use <name>`.
+dependency plugins awaiting the user's consent: `cargo:widget-lib` (1 skill group, 1 hook; not audited). They stay off until the user runs `symposium sync` in a terminal, which asks about each one, or `symposium use <name> --pm <pm>`.
 ```
 
 The prompt only runs in a real terminal session. The automatic sync below —
