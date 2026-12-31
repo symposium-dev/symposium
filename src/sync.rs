@@ -508,7 +508,7 @@ pub struct Synced {
 /// Run the full sync: discover applicable skills, install into agent dirs,
 /// clean up stale installations.
 pub async fn sync(sym: &Symposium, ws: &Arc<Workspace>, update: UpdateLevel) -> Result<Synced> {
-    sync_disabling(sym, ws, update, &BTreeSet::new()).await
+    sync_disabling(sym, ws, update, &BTreeSet::new(), &BTreeSet::new()).await
 }
 
 pub(crate) async fn sync_disabling(
@@ -516,6 +516,7 @@ pub(crate) async fn sync_disabling(
     ws: &Arc<Workspace>,
     update: UpdateLevel,
     withdrawn_mcp_servers: &BTreeSet<String>,
+    withdrawn_packages: &BTreeSet<crate::pm::PackageId>,
 ) -> Result<Synced> {
     ensure_config_readable(sym)?;
     sym.validate_disable_managers(ws.pms())?;
@@ -655,6 +656,7 @@ pub(crate) async fn sync_disabling(
             .filter_map(|&agent| skills_parent_dir(agent, &project_root).canonicalize().ok()),
     );
     let install_spellings = installed_disable_spellings(sym, pms, &install_roots).await;
+    let withdrawn_owners = withdrawn_mcp_owners(sym, pms, withdrawn_packages).await;
 
     let _lock = lock_sync(sym)?;
 
@@ -894,7 +896,8 @@ pub(crate) async fn sync_disabling(
     // still declares stays, since the entry may now be that plugin's.
     unregister_withdrawn_mcp_servers(
         sym,
-        &declared_mcp_servers(revoked),
+        Some(&declared_mcp_servers(revoked)),
+        None,
         active,
         |_, _| true,
         out,
@@ -903,9 +906,14 @@ pub(crate) async fn sync_disabling(
         file.starts_with(&project_root)
             || file == agent.mcp_config_path(crate::agents::McpScope::User, &project_root, sym)
     };
-    if !skip_cleanup {
-        unregister_withdrawn_mcp_servers(sym, withdrawn_mcp_servers, active, in_reach, out);
-    }
+    unregister_withdrawn_mcp_servers(
+        sym,
+        (!skip_cleanup).then_some(withdrawn_mcp_servers),
+        withdrawn_owners.as_ref(),
+        active,
+        in_reach,
+        out,
+    );
 
     // Stale-skill cleanup: scan every agent's skills parent directory (across
     // all known agents, so we also clean up after agents removed from config)
@@ -1016,6 +1024,7 @@ pub(crate) async fn sync_user_plugins(
     ws: &Arc<Workspace>,
     update: UpdateLevel,
     withdrawn_mcp_servers: &BTreeSet<String>,
+    withdrawn_packages: &BTreeSet<crate::pm::PackageId>,
 ) -> Result<()> {
     ensure_config_readable(sym)?;
     let here = ws.start().context("no directory to resolve from")?;
@@ -1049,6 +1058,7 @@ pub(crate) async fn sync_user_plugins(
     let plugins_root = sym.config_dir().join(INSTALLED_PLUGINS_SUBDIR);
     let install_roots = user_install_roots(sym, &plugins_root);
     let install_spellings = installed_disable_spellings(sym, pms, &install_roots).await;
+    let withdrawn_owners = withdrawn_mcp_owners(sym, pms, withdrawn_packages).await;
 
     let _lock = lock_sync(sym)?;
     let out = &Output::quiet();
@@ -1077,18 +1087,23 @@ pub(crate) async fn sync_user_plugins(
     }
     unregister_withdrawn_mcp_servers(
         sym,
-        &declared_mcp_servers(revoked),
+        Some(&declared_mcp_servers(revoked)),
+        None,
         active,
         |_, _| true,
         out,
     );
     if !skip_cleanup {
         unregister_user_plugins(sym);
-        let user_file = |agent: Agent, file: &Path| {
-            file == agent.mcp_config_path(crate::agents::McpScope::User, here, sym)
-        };
-        unregister_withdrawn_mcp_servers(sym, withdrawn_mcp_servers, active, user_file, out);
     }
+    unregister_withdrawn_mcp_servers(
+        sym,
+        (!skip_cleanup).then_some(withdrawn_mcp_servers),
+        withdrawn_owners.as_ref(),
+        active,
+        |agent, file| file == agent.mcp_config_path(crate::agents::McpScope::User, here, sym),
+        out,
+    );
     if !compiled.plugins.is_empty() && !left_out.is_empty() {
         tracing::info!(
             report = %crate::report::ReportEvent::Info {
@@ -1443,24 +1458,72 @@ pub(crate) fn declared_mcp_servers<'a>(
         .collect()
 }
 
+/// A user-level server can outlive the workspace that supplied its manifest.
+/// Match its recorded owner against the grants removed by `use --remove` and
+/// keep it while another grant (even in another workspace) still covers it.
+async fn withdrawn_mcp_owners(
+    sym: &Symposium,
+    pms: &crate::pm::PmRegistry,
+    withdrawn: &BTreeSet<crate::pm::PackageId>,
+) -> Option<BTreeSet<crate::pm::PackageId>> {
+    if withdrawn.is_empty() {
+        return None;
+    }
+    let removed: Vec<_> = withdrawn
+        .iter()
+        .map(|id| crate::config::PluginRef::new(&id.pm, &id.name))
+        .collect();
+    let registrations = crate::state::mcp_registrations(sym.config_dir());
+    let owners = registrations
+        .iter()
+        .filter_map(|entry| entry.owner.as_ref())
+        .filter(|owner| withdrawn.iter().any(|id| id.pm == owner.pm));
+    let plugins = &sym.config.plugins;
+    let remaining = plugins
+        .auto_enable
+        .iter()
+        .chain(plugins.used.iter().map(|entry| entry.plugin()));
+    let mut spellings = crate::config::Spellings::default();
+    spellings
+        .resolve(pms, removed.iter().chain(remaining.clone()), owners.clone())
+        .await;
+    let owners = owners
+        .filter(|owner| {
+            removed.iter().any(|entry| spellings.names(entry, owner))
+                && !remaining
+                    .clone()
+                    .any(|entry| spellings.might_name(entry, owner))
+        })
+        .cloned()
+        .collect();
+    Some(owners)
+}
+
 fn unregister_withdrawn_mcp_servers(
     sym: &Symposium,
-    withdrawn: &BTreeSet<String>,
+    withdrawn: Option<&BTreeSet<String>>,
+    owners: Option<&BTreeSet<crate::pm::PackageId>>,
     active: &[plugins::Plugin],
     in_reach: impl Fn(Agent, &Path) -> bool,
     out: &Output,
 ) {
-    let still_declared = declared_mcp_servers(active);
-    let withdrawn: BTreeSet<&String> = withdrawn.difference(&still_declared).collect();
-    if !withdrawn.is_empty() {
-        unregister_recorded_mcp_servers(
-            sym,
-            |agent, registration| {
-                withdrawn.contains(&registration.name) && in_reach(agent, &registration.file)
-            },
-            out,
-        );
+    if withdrawn.is_none_or(BTreeSet::is_empty) && owners.is_none_or(BTreeSet::is_empty) {
+        return;
     }
+    let still_declared = declared_mcp_servers(active);
+    unregister_recorded_mcp_servers(
+        sym,
+        |agent, registration| {
+            let removed = match (owners, &registration.owner) {
+                (Some(owners), Some(owner)) => owners.contains(owner),
+                _ => withdrawn.is_some_and(|names| names.contains(&registration.name)),
+            };
+            removed
+                && !still_declared.contains(&registration.name)
+                && in_reach(agent, &registration.file)
+        },
+        out,
+    );
 }
 
 /// An entry whose removal fails is reported and stays recorded. A sync retries it while it is

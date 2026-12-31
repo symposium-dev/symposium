@@ -2649,6 +2649,28 @@ async fn an_empty_user_registry_is_a_valid_disable_target() {
     .unwrap();
 }
 
+/// An approval outlives the workspace in which it was made. Either Cargo
+/// spelling must revoke it without touching another PM's entry.
+#[tokio::test]
+async fn remove_matches_a_saved_approval_after_the_dependency_is_gone() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let other = PluginRef::new("other", "widget-lib");
+            ctx.sym.config.plugins.auto_enable =
+                vec![PluginRef::new("cargo", "widget-lib"), other.clone()];
+            ctx.symposium(&["use", "widget_lib", "--remove", "--global", "--pm", "cargo"])
+                .await?;
+            assert_eq!(ctx.sym.config.plugins.auto_enable, vec![other]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn use_remove_drops_an_exact_entry_while_its_pm_is_broken() {
     with_fixture(

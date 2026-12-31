@@ -237,7 +237,8 @@ async fn use_in(
     if workspace_root.is_some() {
         crate::sync::sync(sym, deps, update).await?;
     } else {
-        crate::sync::sync_user_plugins(sym, deps, update, &BTreeSet::new()).await?;
+        crate::sync::sync_user_plugins(sym, deps, update, &BTreeSet::new(), &BTreeSet::new())
+            .await?;
     }
     Ok(())
 }
@@ -273,7 +274,22 @@ pub async fn remove_plugin(
         pm: pm.map(str::to_owned),
         name: name.to_owned(),
     };
-    let ids = registry.plugins.iter().map(|p| &p.canonical).chain(dep_ids);
+    // Compare against the saved decisions too. The dependency may have
+    // disappeared, or the user may be revoking it from another workspace.
+    let plugins = &sym.config.plugins;
+    let decisions: Vec<_> = plugins
+        .auto_enable
+        .iter()
+        .chain(&plugins.disable)
+        .filter(|entry| entry.name != "*")
+        .filter_map(|entry| Some(PackageId::any_version(entry.pm.as_ref()?, &entry.name)))
+        .collect();
+    let ids = registry
+        .plugins
+        .iter()
+        .map(|p| &p.canonical)
+        .chain(dep_ids)
+        .chain(&decisions);
     let mut spellings = crate::config::Spellings::default();
     spellings
         .resolve(pms, std::iter::once(&request), ids.clone())
@@ -286,6 +302,7 @@ pub async fn remove_plugin(
     let used = std::mem::take(&mut sym.config.plugins.used);
     let before = used.len();
     let mut removed_global = Vec::new();
+    let mut withdrawn = BTreeSet::new();
     for entry in used {
         let remove = in_scope(&entry, global, workspace_root.as_deref())
             && entry_names(pms, &entry, name, pm).await;
@@ -295,7 +312,9 @@ pub async fn remove_plugin(
         }
         let plugin = names.resolve(entry.plugin()).await;
         if let Some(pm) = plugin.pm {
-            answered.insert(PackageId::any_version(pm, plugin.name));
+            let id = PackageId::any_version(pm, plugin.name);
+            withdrawn.insert(id.clone());
+            answered.insert(id);
         }
         if entry.is_global() && entry.plugin.pm.as_deref() == Some("user-plugins") {
             removed_global.push(entry.plugin.name);
@@ -318,9 +337,16 @@ pub async fn remove_plugin(
     ] {
         let before = list.len();
         list.retain(|entry| {
-            entry.name == "*"
+            let keep = entry.name == "*"
                 || pm.is_some_and(|pm| entry.pm.as_deref() != Some(pm))
-                || (entry.name != name && !answered.iter().any(|id| spellings.names(entry, id)))
+                || (entry.name != name && !answered.iter().any(|id| spellings.names(entry, id)));
+            if !keep
+                && key == "auto-enable"
+                && let Some(owner) = &entry.pm
+            {
+                withdrawn.insert(PackageId::any_version(owner, &entry.name));
+            }
+            keep
         });
         if list.len() != before {
             forgotten.insert(key);
@@ -358,7 +384,7 @@ pub async fn remove_plugin(
     }
 
     let mut disabled = BTreeSet::new();
-    for id in &answered {
+    for id in &withdrawn {
         let local: Vec<_> = registry
             .plugins
             .iter()
@@ -373,9 +399,9 @@ pub async fn remove_plugin(
         }
     }
     if workspace_root.is_some() {
-        crate::sync::sync_disabling(sym, &deps, update, &disabled).await?;
+        crate::sync::sync_disabling(sym, &deps, update, &disabled, &withdrawn).await?;
     } else {
-        crate::sync::sync_user_plugins(sym, &deps, update, &disabled).await?;
+        crate::sync::sync_user_plugins(sym, &deps, update, &disabled, &withdrawn).await?;
     }
     Ok(())
 }

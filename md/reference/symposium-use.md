@@ -123,7 +123,8 @@ sync that follows reaps the plugin's installed skills and unregisters the MCP
 servers symposium registered for it, from your user-level agent files and this
 workspace's, unless a plugin still enabled declares a server of the same name.
 Outside a workspace, `--remove --global` removes what was installed for you,
-MCP servers included.
+MCP servers included. A user-level server stays while another grant covers
+its provider, even if that grant applies in a different workspace.
 
 It also forgets the answer the [consent prompt](./symposium-sync.md#consent-prompt)
 recorded for the name, its `[plugins] auto-enable` or `[plugins] disable`

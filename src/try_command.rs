@@ -135,11 +135,24 @@ async fn sync_here(
 ) -> Result<Option<Synced>> {
     let workspace = sym.workspace(cwd);
     if workspace.root().await.is_some() {
-        return crate::sync::sync_disabling(sym, &workspace, update, withdrawn_mcp_servers)
-            .await
-            .map(Some);
+        return crate::sync::sync_disabling(
+            sym,
+            &workspace,
+            update,
+            withdrawn_mcp_servers,
+            &BTreeSet::new(),
+        )
+        .await
+        .map(Some);
     }
-    crate::sync::sync_user_plugins(sym, &workspace, update, withdrawn_mcp_servers).await?;
+    crate::sync::sync_user_plugins(
+        sym,
+        &workspace,
+        update,
+        withdrawn_mcp_servers,
+        &BTreeSet::new(),
+    )
+    .await?;
     Ok(None)
 }
 

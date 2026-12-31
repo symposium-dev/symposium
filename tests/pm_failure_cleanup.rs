@@ -235,3 +235,98 @@ env = []
     .await
     .unwrap();
 }
+
+/// A user-level MCP server survives a sync in another workspace, but removing
+/// its last grant there must withdraw it even when its manifest is unavailable.
+#[tokio::test(flavor = "multi_thread")]
+async fn remove_in_another_workspace_withdraws_only_the_last_grant() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
+            ctx.symposium(&["init", "--add-agent", "claude", "--hook-scope", "global"])
+                .await?;
+            let root = ctx.workspace_root.clone().unwrap();
+            let other = ctx.tempdir.join("other");
+            fs::create_dir(&other)?;
+            fs::write(other.join("Cargo.toml"), "[workspace]\n")?;
+            let user_mcp = ctx.sym.home_dir().join(".claude.json");
+            let registered = || {
+                fs::read_to_string(&user_mcp)
+                    .unwrap_or_default()
+                    .contains("d-server")
+            };
+
+            for still_used in [false, true] {
+                ctx.workspace_root = Some(root.clone());
+                ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_d")];
+                if still_used {
+                    ctx.sym.config.plugins.used.push(UseEntry::scoped(
+                        PluginRef::new("cargo", "crate-d"),
+                        root.clone(),
+                    ));
+                }
+                ctx.symposium(&["sync"]).await?;
+                assert!(registered());
+
+                ctx.workspace_root = Some(other.clone());
+                ctx.symposium(&["use", "--remove", "--pm", "cargo", "crate-d"])
+                    .await?;
+                assert!(ctx.sym.config.plugins.auto_enable.is_empty());
+                assert_eq!(registered(), still_used);
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A registry failure holds back ordinary cleanup. An explicit removal can
+/// still identify the user's server by its recorded package owner.
+#[tokio::test]
+async fn remove_global_withdraws_the_server_when_its_manifest_is_unreadable() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["plugin-facets0"],
+        async |mut ctx| {
+            let manifest = ctx
+                .sym
+                .config_dir()
+                .join("plugins/facet-kit/Symposium.toml");
+            fs::write(
+                &manifest,
+                r#"
+name = "facet-kit"
+
+[[mcp_servers]]
+name = "facet-kit-server"
+command = "facet-kit-server"
+args = []
+env = []
+"#,
+            )?;
+            ctx.symposium(&["init", "--add-agent", "claude", "--hook-scope", "global"])
+                .await?;
+            ctx.symposium(&["use", "--global", "facet-kit"]).await?;
+            let user_mcp = ctx.sym.home_dir().join(".claude.json");
+            assert!(fs::read_to_string(&user_mcp)?.contains("facet-kit-server"));
+
+            fs::write(manifest, "invalid manifest")?;
+            ctx.symposium(&[
+                "use",
+                "--remove",
+                "--global",
+                "--pm",
+                "user-plugins",
+                "facet-kit",
+            ])
+            .await?;
+            assert!(!fs::read_to_string(&user_mcp)?.contains("facet-kit-server"));
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
