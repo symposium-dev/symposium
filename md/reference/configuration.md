@@ -194,7 +194,7 @@ Trust follows whoever supplies the *content*, not the package the content is abo
 
 Each named `use` or `auto-enable` entry needs both `pm` and `name`. Approving a Cargo crate should never enable a same-named npm package in another workspace. A bare `disable` entry turns off that name across all package managers. The explicit wildcard `"*"` covers all managers unless you specify a `pm`.
 
-If an older release saved `auto-enable = ["widget-lib"]` for a Cargo crate, change it to `auto-enable = [{ pm = "cargo", name = "widget-lib" }]`. Add `pm` to existing `use` entries too, keeping any workspace or repository fields. Symposium cannot infer which manager you approved from the current workspace.
+If an older release saved `auto-enable = ["widget-lib"]` for a Cargo crate, change it to `auto-enable = [{ pm = "cargo", name = "widget-lib" }]`. Add `pm` to existing `use` entries too, keeping any workspace or repository fields. Until you add the missing `pm` fields, Symposium ignores those grants, honors `disable`, and refuses to sync or rewrite the config.
 
 A PM-qualified `disable` entry must name an active package manager or registry
 (`(workspace)` names workspace plugins). If that PM is unknown, sync reports an error

@@ -34,6 +34,35 @@ async fn dispatches_known_subcommand() {
     .unwrap();
 }
 
+/// An unrelated legacy approval must not bring back a disabled plugin's
+/// subcommands when the config is loaded after an upgrade.
+#[tokio::test]
+async fn a_legacy_grant_cannot_bypass_disable() {
+    symposium_testlib::with_fixture(
+        TestMode::SimulationOnly,
+        &["subcommands0"],
+        async |mut ctx| {
+            let path = ctx.sym.config_dir().join("config.toml");
+            for key in ["auto-enable", "use"] {
+                let config =
+                    format!("[plugins]\n{key} = [\"widget\"]\ndisable = [\"example-plugin\"]\n");
+                std::fs::write(&path, &config)?;
+                ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+                let error = ctx.symposium(&["greet", "--version"]).await.unwrap_err();
+                assert!(
+                    error.to_string().contains("no plugin defines subcommand"),
+                    "{error:#}"
+                );
+                assert!(ctx.sym.save_config().is_err());
+                assert_eq!(std::fs::read_to_string(&path)?, config);
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// `--help` in a workspace with a plugin subcommand shows it in the agents section.
 #[tokio::test]
 async fn help_shows_plugin_subcommand() {

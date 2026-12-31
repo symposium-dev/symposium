@@ -719,14 +719,25 @@ async fn a_configured_pms_dependency_plugin_activates_once_consented() {
 
     // A legacy approval might have been for a crate even if the only
     // dependency with this name in the current workspace is from npm.
-    write_config("[plugins]\nauto-enable = [\"widget\"]\n");
+    write_config("[plugins]\nauto-enable = [\"widget\", { pm = \"cargo\", name = \"widget\" }]\n");
     let sym = symposium::config::Symposium::from_dir(&config_dir);
     assert!(
         sym.config_error()
             .unwrap()
             .contains("requires a package manager")
     );
-    assert!(sym.config.plugins.auto_enable.is_empty());
+    assert_eq!(
+        sym.config.plugins.auto_enable,
+        [symposium::config::PluginRef::new("cargo", "widget")]
+    );
+    let ws = sym.workspace(&ws_root);
+    assert_eq!(
+        symposium::discovery::discover_for(&sym, &ws)
+            .await
+            .candidates
+            .len(),
+        1
+    );
 }
 
 /// A package manager that appends a line to `log` each time it starts, finds

@@ -173,7 +173,7 @@ impl PluginsConfig {
             .map(|e| ("auto-enable", e))
             .chain(self.used.iter().map(|e| ("use", e.plugin())))
         {
-            if entry.pm.is_none() && entry.name != "*" {
+            if !entry.is_valid_grant() {
                 return Err(format!(
                     "`[plugins] {key}` requires a package manager for `{entry}`. To grant access, \
                      specify the intended source, e.g. {{ pm = \"cargo\", name = \"{entry}\" }}"
@@ -333,6 +333,10 @@ impl PluginRef {
             pm: None,
             name: name.into(),
         }
+    }
+
+    fn is_valid_grant(&self) -> bool {
+        self.pm.is_some() || self.name == "*"
     }
 
     /// Does this entry name `id`, spelled as `id` is? A bare entry names a
@@ -620,7 +624,6 @@ struct RawConfig {
 impl RawConfig {
     fn validate(self) -> Result<Config, String> {
         self.check_package_manager_names()?;
-        self.plugins.check_grants()?;
         Ok(Config {
             auto_sync: self.auto_sync,
             agents_syncing: self.agents_syncing,
@@ -1211,25 +1214,39 @@ fn resolve_logs_dir(config_dir: &Path) -> PathBuf {
 /// Load config from a config directory.
 fn load_config_from(config_dir: &Path) -> (Config, Option<String>) {
     let path = config_dir.join("config.toml");
-    let error = match fs::read_to_string(&path) {
+    let parsed = match fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Config::default(), None),
-        Err(e) => e.to_string(),
-        Ok(contents) => match toml::from_str::<RawConfig>(&contents) {
-            Ok(raw) => match raw.validate() {
-                Ok(config) => return (config, None),
-                Err(e) => e,
-            },
-            Err(e) => e.to_string(),
-        },
+        Err(e) => Err(e.to_string()),
+        Ok(contents) => toml::from_str::<RawConfig>(&contents)
+            .map_err(|e| e.to_string())
+            .and_then(RawConfig::validate),
     };
-    eprintln!(
-        "warning: failed to read {}, so this run uses the defaults with auto-update off and will not change the file\n{error}",
-        path.display()
-    );
-    let config = Config {
-        auto_update: AutoUpdate::Off,
-        ..Config::default()
+
+    let (mut config, error) = match parsed {
+        Ok(mut config) => {
+            let Err(error) = config.plugins.check_grants() else {
+                return (config, None);
+            };
+            // Falling back to defaults for an old approval would also discard
+            // `disable` during hook and command dispatch.
+            let plugins = &mut config.plugins;
+            plugins.auto_enable.retain(PluginRef::is_valid_grant);
+            plugins.used.retain(|entry| entry.plugin().is_valid_grant());
+            eprintln!(
+                "warning: ignoring unqualified grants in {}\n{error}",
+                path.display()
+            );
+            (config, error)
+        }
+        Err(error) => {
+            eprintln!(
+                "warning: failed to read {}, so this run uses the defaults with auto-update off and will not change the file\n{error}",
+                path.display()
+            );
+            (Config::default(), error)
+        }
     };
+    config.auto_update = AutoUpdate::Off;
     (config, Some(error))
 }
 
@@ -1722,6 +1739,7 @@ mod tests {
     /// only a different PM offers the name. Reject ambiguous legacy entries.
     #[test]
     fn named_grants_require_a_package_manager() {
+        let dir = tempfile::tempdir().unwrap();
         for grant in [
             r#"auto-enable = ["widget"]"#,
             r#"auto-enable = [{ name = "widget" }]"#,
@@ -1729,8 +1747,15 @@ mod tests {
             r#"use = [{ name = "widget", workspace = "/ws" }]"#,
             r#"use = [{ name = "widget", repository = "/ws/.git" }]"#,
         ] {
-            let raw = toml::from_str::<RawConfig>(&format!("[plugins]\n{grant}")).unwrap();
-            let error = raw.validate().unwrap_err();
+            fs::write(
+                dir.path().join("config.toml"),
+                format!("[plugins]\n{grant}"),
+            )
+            .unwrap();
+            let (config, error) = load_config_from(dir.path());
+            assert!(config.plugins.auto_enable.is_empty());
+            assert!(config.plugins.used.is_empty());
+            let error = error.unwrap();
             assert!(error.contains("requires a package manager"), "{error}");
             assert!(error.contains("widget"), "{error}");
         }
