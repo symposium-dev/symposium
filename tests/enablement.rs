@@ -206,10 +206,11 @@ async fn use_applies_in_every_worktree_of_the_repository() {
             }
             ctx.symposium(&["init", "--add-agent", "codex"]).await?;
 
-            ctx.sym.config.plugins.used.push(UseEntry::Workspace {
-                name: "crate-a".into(),
-                workspace: old.clone(),
-            });
+            ctx.sym
+                .config
+                .plugins
+                .used
+                .push(UseEntry::scoped("crate-a".into(), old.clone()));
             ctx.sym.save_config()?;
             ctx.workspace_root = Some(task.clone());
             ctx.symposium(&["use", "crate-a"]).await?;
@@ -368,7 +369,7 @@ async fn plugins_entries_match_crate_names_like_cargo() {
             assert!(installed(), "auto-enable");
 
             ctx.sym.config.plugins.auto_enable.clear();
-            ctx.sym.config.plugins.used = vec![UseEntry::Global("crate_a".into())];
+            ctx.sym.config.plugins.used = vec![UseEntry::global("crate_a".into())];
             ctx.symposium(&["sync"]).await?;
             let user_plugin = ctx.sym.home_dir().join(".claude/skills/crate-a");
             assert!(
@@ -403,7 +404,7 @@ async fn plugins_entries_match_registry_plugin_names_exactly() {
             let woken = || !find_installed_skills(&skills_dir, "gateless-guidance").is_empty();
 
             ctx.sym.config.plugins.auto_enable = vec!["gateless-plugin".into()];
-            ctx.sym.config.plugins.used = vec![UseEntry::Global("gateless_plugin".into())];
+            ctx.sym.config.plugins.used = vec![UseEntry::global("gateless_plugin".into())];
             ctx.symposium(&["sync"]).await?;
             assert!(!woken(), "auto-enable and a folded `use` spelling");
 
@@ -1936,7 +1937,7 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
                 .config
                 .plugins
                 .used
-                .push(symposium::config::UseEntry::Global("not-a-dep".into()));
+                .push(symposium::config::UseEntry::global("not-a-dep".into()));
 
             let deps = ctx.sym.workspace(&workspace_root);
             let entries = symposium::status_command::workspace_status(&ctx.sym, &deps).await?;

@@ -404,21 +404,24 @@ impl From<PluginRef> for RawPluginRef {
     }
 }
 
-/// One `[plugins] use` entry: a plugin name enabled deliberately, scoped
-/// either to a single workspace or to every workspace.
+/// One `[plugins] use` entry: a plugin enabled deliberately, scoped either to
+/// a single workspace or to every workspace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "RawUseEntry", into = "RawUseEntry")]
+pub struct UseEntry {
+    pub plugin: String,
+    scope: Option<UseScope>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub enum UseEntry {
-    /// `use = ["name"]` — enabled in every workspace.
-    Global(String),
+enum UseScope {
     Repository {
-        name: String,
         repository: PathBuf,
         #[serde(default, skip_serializing_if = "is_empty_path")]
         path: PathBuf,
     },
     Workspace {
-        name: String,
         workspace: PathBuf,
     },
 }
@@ -427,27 +430,78 @@ fn is_empty_path(path: &Path) -> bool {
     path.as_os_str().is_empty()
 }
 
-impl UseEntry {
-    pub fn in_workspace(name: String, workspace_root: &Path) -> Self {
-        match RepoPath::of(workspace_root) {
-            Some(RepoPath { repository, path }) => UseEntry::Repository {
-                name,
-                repository,
-                path,
-            },
-            None => UseEntry::Workspace {
-                name,
-                workspace: workspace_root.to_path_buf(),
+/// Global entries use the same spelling as any other plugin reference.
+/// Scoped entries must name exactly one scope, including for a bare plugin.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum RawUseEntry {
+    Global(String),
+    Scoped {
+        name: String,
+        #[serde(flatten)]
+        scope: UseScope,
+    },
+}
+
+impl From<RawUseEntry> for UseEntry {
+    fn from(raw: RawUseEntry) -> Self {
+        match raw {
+            RawUseEntry::Global(plugin) => Self::global(plugin),
+            RawUseEntry::Scoped { name, scope } => Self {
+                plugin: name,
+                scope: Some(scope),
             },
         }
     }
+}
+
+impl From<UseEntry> for RawUseEntry {
+    fn from(e: UseEntry) -> Self {
+        match e.scope {
+            None => Self::Global(e.plugin),
+            Some(scope) => Self::Scoped {
+                name: e.plugin,
+                scope,
+            },
+        }
+    }
+}
+
+impl UseEntry {
+    pub fn global(plugin: String) -> Self {
+        Self {
+            plugin,
+            scope: None,
+        }
+    }
+
+    pub fn in_workspace(plugin: String, workspace_root: &Path) -> Self {
+        match RepoPath::of(workspace_root) {
+            Some(RepoPath { repository, path }) => Self {
+                plugin,
+                scope: Some(UseScope::Repository { repository, path }),
+            },
+            None => Self::scoped(plugin, workspace_root.to_path_buf()),
+        }
+    }
+
+    pub fn scoped(plugin: String, workspace: PathBuf) -> Self {
+        Self {
+            plugin,
+            scope: Some(UseScope::Workspace { workspace }),
+        }
+    }
+
+    pub fn is_repository(&self) -> bool {
+        matches!(self.scope, Some(UseScope::Repository { .. }))
+    }
 
     pub fn name(&self) -> &str {
-        match self {
-            UseEntry::Global(name) => name,
-            UseEntry::Repository { name, .. } => name,
-            UseEntry::Workspace { name, .. } => name,
-        }
+        &self.plugin
+    }
+
+    pub fn is_global(&self) -> bool {
+        self.scope.is_none()
     }
 
     /// Does this entry apply while working in `workspace_root`?
@@ -457,14 +511,12 @@ impl UseEntry {
 
     fn applies_at(&self, workspace_root: &Path, here: Option<&RepoPath>) -> bool {
         let canon = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-        match self {
-            UseEntry::Global(_) => true,
-            UseEntry::Repository {
-                repository, path, ..
-            } => {
+        match &self.scope {
+            None => true,
+            Some(UseScope::Repository { repository, path }) => {
                 here.is_some_and(|here| here.repository == canon(repository) && here.path == *path)
             }
-            UseEntry::Workspace { workspace, .. } => {
+            Some(UseScope::Workspace { workspace }) => {
                 canon(workspace) == canon(workspace_root)
                     || here.is_some_and(|here| RepoPath::of(workspace).as_ref() == Some(here))
             }
@@ -1528,11 +1580,8 @@ mod tests {
         assert_eq!(
             config.plugins.used,
             vec![
-                UseEntry::Global("everywhere".into()),
-                UseEntry::Workspace {
-                    name: "scoped".into(),
-                    workspace: PathBuf::from("/ws/a"),
-                },
+                UseEntry::global("everywhere".into()),
+                UseEntry::scoped("scoped".into(), PathBuf::from("/ws/a")),
             ]
         );
         assert_eq!(
@@ -1582,15 +1631,12 @@ mod tests {
         .unwrap();
 
         let recorded = UseEntry::in_workspace("foo".into(), &worktree);
-        assert!(matches!(recorded, UseEntry::Repository { .. }));
+        assert!(recorded.is_repository());
         let mut config = Config::default();
         config.plugins.used = vec![
             recorded,
             UseEntry::in_workspace("tool".into(), &main.join("tools")),
-            UseEntry::Workspace {
-                name: "legacy".into(),
-                workspace: main.clone(),
-            },
+            UseEntry::scoped("legacy".into(), main.clone()),
         ];
 
         let text = toml::to_string_pretty(&config).unwrap();

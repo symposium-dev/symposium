@@ -34,7 +34,7 @@ fn registry(name: &str, gate: &str) -> Plugin {
 }
 
 fn global(name: &str) -> UseEntry {
-    UseEntry::Global(name.into())
+    UseEntry::global(name.into())
 }
 
 fn skill(name: &str, origin: &str, skill_md: &Path, plugin_index: usize) -> SkillWithGroupContext {
@@ -103,10 +103,7 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
     crate_plugin.manifest.name = "a-tools".into();
     let mut member = registry("house-style", "");
     member.origin = crate::plugins::PluginOrigin::Workspace;
-    let workspace_use = UseEntry::Workspace {
-        name: "dormant-guide".into(),
-        workspace: "/ws".into(),
-    };
+    let workspace_use = UseEntry::scoped("dormant-guide".into(), "/ws".into());
     let always = || registry("always-guide", "depends-on = [\"*\"]");
 
     let cases = [

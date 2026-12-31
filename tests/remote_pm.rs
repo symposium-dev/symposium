@@ -749,7 +749,7 @@ done
     let config = PluginsConfig {
         auto_enable: vec!["Widget-Lib".into()],
         disable: vec!["widget-lib".into()],
-        used: vec![UseEntry::Global("wIdGeT-lIb".into())],
+        used: vec![UseEntry::global("wIdGeT-lIb".into())],
     };
     let returned = PackageId::any_version("demo", "WIDGET-LIB");
     assert!(config.is_auto_enabled(&pms, &returned).await);
@@ -793,7 +793,7 @@ done
     let config = PluginsConfig {
         auto_enable: vec!["widget".into()],
         disable: vec!["widget".into()],
-        used: vec![UseEntry::Global("widget".into())],
+        used: vec![UseEntry::global("widget".into())],
     };
     let id = PackageId::any_version("demo", "Widget");
     assert!(config.is_disabled(&pms, &id).await);

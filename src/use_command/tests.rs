@@ -119,7 +119,7 @@ async fn use_records_the_name_a_crate_is_published_as() {
 
     assert_eq!(
         sym.config.plugins.used,
-        [UseEntry::Global("widget-lib".to_string())]
+        [UseEntry::global("widget-lib".to_string())]
     );
     let enabled = crate::discovery::enabled_dependencies(
         &sym,

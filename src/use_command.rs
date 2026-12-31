@@ -107,7 +107,7 @@ async fn use_in(
 
     let recorded = registry_plugin.map_or(&found.name, |p| &p.manifest.name);
     let entry = match &workspace_root {
-        _ if global => UseEntry::Global(recorded.clone()),
+        _ if global => UseEntry::global(recorded.clone()),
         Some(root) => UseEntry::in_workspace(recorded.clone(), root),
         None => unreachable!("checked above"),
     };
@@ -120,8 +120,8 @@ async fn use_in(
             matching.push(index);
         }
     }
-    let worktrees = matches!(entry, UseEntry::Repository { .. });
-    let replaceable = |e: &UseEntry| worktrees && matches!(e, UseEntry::Workspace { .. });
+    let worktrees = entry.is_repository();
+    let replaceable = |e: &UseEntry| worktrees && !e.is_repository();
     let already_enabled = matching
         .iter()
         .any(|&index| !replaceable(&sym.config.plugins.used[index]));
@@ -189,8 +189,8 @@ pub async fn remove_plugin(
             && names(pms, &registry.plugins, entry.name(), name, id.as_ref()).await;
         if !remove {
             sym.config.plugins.used.push(entry);
-        } else if let UseEntry::Global(stored) = entry {
-            removed_global.push(stored);
+        } else if entry.is_global() {
+            removed_global.push(entry.name().to_owned());
         }
     }
     let removed_use = sym.config.plugins.used.len() != before;
@@ -315,11 +315,10 @@ async fn answer_names(pms: &PmRegistry, entry: &str, name: &str, answered: &[Pac
 }
 
 fn in_scope(entry: &UseEntry, global: bool, workspace_root: Option<&Path>) -> bool {
-    match entry {
-        UseEntry::Global(_) => global,
-        UseEntry::Repository { .. } | UseEntry::Workspace { .. } => {
-            !global && workspace_root.is_some_and(|root| entry.applies_in(root))
-        }
+    if entry.is_global() {
+        global
+    } else {
+        !global && workspace_root.is_some_and(|root| entry.applies_in(root))
     }
 }
 

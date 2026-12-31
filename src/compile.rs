@@ -9,7 +9,7 @@ use serde_json::json;
 use symposium_install::UpdateLevel;
 
 use crate::agents::CompiledPlugin;
-use crate::config::{PluginsConfig, Symposium, UseEntry};
+use crate::config::{PluginsConfig, Symposium};
 use crate::plugins::{Plugin, PluginRegistry};
 use crate::pm::{PackageId, PmRegistry};
 use crate::predicate::PredicateContext;
@@ -33,8 +33,8 @@ async fn globally_used(
 ) -> Vec<PackageId> {
     let mut used = Vec::new();
     for entry in &config.used {
-        if let UseEntry::Global(name) = entry
-            && let Ok(id) = pms.identify(plugins, name, UpdateLevel::None).await
+        if entry.is_global()
+            && let Ok(id) = pms.identify(plugins, entry.name(), UpdateLevel::None).await
         {
             used.push(id);
         }

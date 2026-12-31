@@ -262,7 +262,7 @@ async fn try_checks_a_gated_plugin_the_user_enabled_everywhere() {
         &["plugin-try0"],
         async |mut ctx| {
             init(&mut ctx).await?;
-            let own = symposium::config::UseEntry::Global("gated-kit".into());
+            let own = symposium::config::UseEntry::global("gated-kit".into());
             ctx.sym.config.plugins.used.push(own);
             ctx.sym.save_config()?;
             fake_agent(&ctx, "codex", "[]");
@@ -430,7 +430,7 @@ async fn try_remove_preserves_preexisting_dormant_enablement() {
         async |mut ctx| {
             let kit = plugin_path(&ctx, "dormant-kit");
             without_cargo(&mut ctx)?;
-            let own = symposium::config::UseEntry::Global("dormant-kit".into());
+            let own = symposium::config::UseEntry::global("dormant-kit".into());
             ctx.sym.config.plugins.used.push(own.clone());
             ctx.sym.save_config()?;
 
@@ -462,7 +462,7 @@ async fn try_remove_preserves_explicitly_recreated_enablement() {
                     .plugins
                     .used
             };
-            let explicit = symposium::config::UseEntry::Global("dormant-kit".into());
+            let explicit = symposium::config::UseEntry::global("dormant-kit".into());
             assert!(saved_uses().is_empty());
 
             ctx.symposium(&["plugin", "try", &kit]).await?;
@@ -503,7 +503,7 @@ async fn try_remove_after_adding_a_gate_drops_its_enablement() {
             ctx.symposium(&["plugin", "try", &kit]).await?;
             assert_eq!(
                 ctx.sym.config.plugins.used,
-                [symposium::config::UseEntry::Global("dormant-kit".into())]
+                [symposium::config::UseEntry::global("dormant-kit".into())]
             );
             let manifest = PathBuf::from(&kit).join("Symposium.toml");
             let edited = std::fs::read_to_string(&manifest)?.replace(

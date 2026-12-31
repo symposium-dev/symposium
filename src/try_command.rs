@@ -63,7 +63,7 @@ pub async fn try_plugin(
         ),
     }
 
-    let entry = UseEntry::Global(name.clone());
+    let entry = UseEntry::global(name.clone());
     let mut global = sym.config.plugins.used.contains(&entry);
     if plugin.manifest.requires_use && !global {
         sym.config.plugins.used.push(entry);
@@ -105,7 +105,7 @@ pub async fn remove_trial(
     let _ = fs::remove_dir(&plugins_dir);
 
     if crate::state::trial_uses(sym.config_dir()).contains(&name) {
-        let entry = UseEntry::Global(name.clone());
+        let entry = UseEntry::global(name.clone());
         sym.config.plugins.used.retain(|used| *used != entry);
         sym.save_config().context("failed to write user config")?;
         crate::state::forget_trial_use(sym.config_dir(), &name);
