@@ -2161,3 +2161,45 @@ mod terminal {
         }
     }
 }
+
+/// A recommendation is named after the crate it advises. Consenting to the
+/// crate's own plugin still loads it beside the recommendation: the two share a
+/// name, not an identity.
+#[tokio::test]
+async fn a_consented_crate_loads_beside_a_recommendation_of_the_same_name() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            let advice = ctx.sym.config_dir().join("plugins/crate-a");
+            std::fs::create_dir_all(advice.join("skills/crate-a-advice"))?;
+            std::fs::write(
+                advice.join("Symposium.toml"),
+                "name = \"crate-a\"\ndepends-on = [\"crate-a\"]\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                advice.join("skills/crate-a-advice/SKILL.md"),
+                "---\nname: crate-a-advice\ndescription: A recommendation about crate-a\n---\nAdvice.\n",
+            )?;
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "crate-a-advice");
+            assert!(find_installed_skills(&skills_dir, "a-guidance").is_empty());
+
+            symposium::discovery::apply_consent(
+                &mut ctx.sym,
+                &[symposium::pm::PackageId::any_version("cargo", "crate-a")],
+                &[],
+            )?;
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "crate-a-advice");
+            find_installed_skill(&skills_dir, "a-guidance");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}

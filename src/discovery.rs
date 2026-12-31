@@ -1476,6 +1476,78 @@ mod tests {
             .collect()
     }
 
+    /// Enablement is per package manager: an entry naming `npm` enables that
+    /// ecosystem's package, provided an `npm` package manager is configured to
+    /// load it.
+    #[tokio::test]
+    async fn enablement_reaches_every_package_manager() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = indoc! {r#"
+            [plugins]
+            auto-enable = [{ pm = "npm", name = "left-pad" }]
+            use = [{ pm = "npm", name = "is-even" }, { pm = "nowhere", name = "x" }]
+        "#};
+        let deps = [
+            PackageId::new("npm", "left-pad", "1.3.0"),
+            PackageId::new("npm", "is-odd", "3.0.1"),
+        ];
+
+        let sym = sym_with(
+            tmp.path(),
+            &format!(
+                "{config}\n[[package-manager]]\nname = \"npm\"\ncommand = \"/nonexistent/symposium-pm-npm\"\n"
+            ),
+        );
+        assert_eq!(
+            enabled_with(&sym, &sym.detached_managers(), &deps, tmp.path()).await,
+            vec![
+                PackageId::any_version("npm", "left-pad"),
+                PackageId::any_version("npm", "is-even"),
+            ]
+        );
+
+        // With no `npm` package manager, nothing could load `is-even`.
+        let sym = sym_with(tmp.path(), config);
+        assert_eq!(
+            enabled_with(&sym, &sym.detached_managers(), &deps, tmp.path()).await,
+            vec![PackageId::any_version("npm", "left-pad")]
+        );
+    }
+
+    /// Consent is recorded precisely, under the package manager that offered
+    /// the plugin, so it never covers another ecosystem's package of the same
+    /// name, here or in a workspace that depends on that one.
+    #[test]
+    fn consent_is_recorded_under_the_offering_package_manager() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sym = sym_with(tmp.path(), "");
+        apply_consent(
+            &mut sym,
+            &[
+                PackageId::any_version("npm", "left-pad"),
+                PackageId::any_version(CARGO_PM, "widget"),
+            ],
+            &[PackageId::any_version("npm", "is-odd")],
+        )
+        .unwrap();
+
+        let plugins = &sym.config.plugins;
+        assert_eq!(
+            plugins.auto_enable,
+            vec![
+                PluginRef::new("npm", "left-pad"),
+                PluginRef::new(CARGO_PM, "widget")
+            ]
+        );
+        assert_eq!(plugins.disable, vec![PluginRef::new("npm", "is-odd")]);
+        let cargo_left_pad = PackageId::any_version(CARGO_PM, "left-pad");
+        assert!(!plugins.is_auto_enabled(
+            &cargo_left_pad,
+            std::slice::from_ref(&cargo_left_pad),
+            &crate::config::Spellings::default()
+        ));
+    }
+
     /// `use`-ing a crate that isn't a workspace dependency still enables it, so
     /// sync loads its plugin from the registry. `auto-enable` does not: it is
     /// consent for dependencies you already have. A `use` name no package

@@ -1661,6 +1661,157 @@ mod tests {
         }
     }
 
+    /// A bare `disable` entry turns off every plugin of its name, whichever
+    /// package manager offers it: turning off too much is the safe way to be
+    /// wrong. A qualified one turns off only its own.
+    #[test]
+    fn a_bare_disable_names_every_plugin_of_its_name() {
+        let config = parse_config(indoc! {r#"
+            [plugins]
+            disable = ["noisy", { pm = "npm", name = "quiet" }]
+        "#});
+        let id = crate::pm::PackageId::any_version;
+        assert!(
+            config
+                .plugins
+                .is_disabled(&id(crate::pm::CARGO_PM, "noisy"), &Spellings::default())
+        );
+        assert!(config.plugins.is_disabled(
+            &id("symposium-recommendations", "noisy"),
+            &Spellings::default()
+        ));
+        assert!(
+            config
+                .plugins
+                .is_disabled(&id("npm", "quiet"), &Spellings::default())
+        );
+        assert!(
+            !config
+                .plugins
+                .is_disabled(&id(crate::pm::CARGO_PM, "quiet"), &Spellings::default())
+        );
+    }
+
+    /// A bare `auto-enable` entry consents to the dependency of its name, and
+    /// to nothing while dependencies from two package managers share it, so
+    /// consent to one ecosystem's package never silently covers another's.
+    #[test]
+    fn a_bare_auto_enable_is_resolved_against_the_dependencies() {
+        let config = parse_config(indoc! {r#"
+            [plugins]
+            auto-enable = ["widget", { pm = "npm", name = "left-pad" }]
+        "#});
+        let id = crate::pm::PackageId::any_version;
+        let cargo_widget = id(crate::pm::CARGO_PM, "widget");
+        let npm_widget = id("npm", "widget");
+
+        let deps = [cargo_widget.clone()];
+        assert!(
+            config
+                .plugins
+                .is_auto_enabled(&cargo_widget, &deps, &Spellings::default())
+        );
+
+        let deps = [cargo_widget.clone(), npm_widget.clone()];
+        assert!(
+            !config
+                .plugins
+                .is_auto_enabled(&cargo_widget, &deps, &Spellings::default())
+        );
+        assert!(
+            !config
+                .plugins
+                .is_auto_enabled(&npm_widget, &deps, &Spellings::default())
+        );
+
+        let deps = [id("npm", "left-pad"), id(crate::pm::CARGO_PM, "left-pad")];
+        assert!(
+            config
+                .plugins
+                .is_auto_enabled(&deps[0], &deps, &Spellings::default())
+        );
+        assert!(
+            !config
+                .plugins
+                .is_auto_enabled(&deps[1], &deps, &Spellings::default())
+        );
+    }
+
+    /// Each entry is written as it was read: a bare name stays bare, in the
+    /// shapes earlier releases read (a string, or `{ name, workspace }` when
+    /// scoped), and a qualified one keeps its `pm`.
+    #[test]
+    fn entries_are_written_as_they_were_read() {
+        let config = parse_config(indoc! {r#"
+            [plugins]
+            auto-enable = ["widget-lib", { pm = "npm", name = "left-pad" }]
+            disable = ["noisy-crate", { pm = "cargo", name = "quiet-crate" }]
+            use = [
+                "everywhere",
+                { name = "scoped", workspace = "/ws/a" },
+                { pm = "npm", name = "is-even" },
+            ]
+        "#});
+        let written: toml::Table =
+            toml::from_str(&toml::to_string_pretty(&config).unwrap()).unwrap();
+        let plugins = &written["plugins"];
+        let table =
+            |s: &str| toml::from_str::<toml::Value>(&format!("x = {s}")).unwrap()["x"].clone();
+        assert_eq!(
+            plugins["auto-enable"],
+            toml::Value::Array(vec![
+                "widget-lib".into(),
+                table(r#"{ pm = "npm", name = "left-pad" }"#),
+            ])
+        );
+        assert_eq!(
+            plugins["disable"],
+            toml::Value::Array(vec![
+                "noisy-crate".into(),
+                table(r#"{ pm = "cargo", name = "quiet-crate" }"#),
+            ])
+        );
+        let used = plugins["use"].as_array().unwrap();
+        assert_eq!(used[0], "everywhere".into());
+        assert_eq!(
+            used[1],
+            table(r#"{ name = "scoped", workspace = "/ws/a" }"#)
+        );
+        assert_eq!(used[2]["pm"], "npm".into());
+
+        assert_eq!(
+            parse_config(&toml::to_string_pretty(&config).unwrap()).plugins,
+            config.plugins
+        );
+    }
+
+    /// A mistyped key in a `[plugins]` table is an error, not dropped: a
+    /// misspelled `workspace` would otherwise make a scoped entry global.
+    #[test]
+    fn an_unknown_key_in_a_plugins_table_is_an_error() {
+        for toml in [
+            "[plugins]\nuse = [{ name = \"x\", workspce = \"/a\" }]",
+            "[plugins]\ndisable = [{ name = \"x\", workspace = \"/a\" }]",
+        ] {
+            assert!(toml::from_str::<RawConfig>(toml).is_err(), "{toml}");
+        }
+    }
+
+    /// Leaving out `pm` in a table is the same as a bare string.
+    #[test]
+    fn a_table_without_pm_is_a_bare_name() {
+        let config = parse_config(indoc! {r#"
+            [plugins]
+            disable = [{ name = "noisy-crate" }]
+            use = [{ name = "everywhere" }]
+        "#});
+        assert_eq!(config.plugins.disable[0], PluginRef::bare("noisy-crate"));
+        assert_eq!(
+            config.plugins.used[0],
+            UseEntry::global(PluginRef::bare("everywhere"))
+        );
+    }
+
     #[test]
     fn auto_enable_wildcard_matches_every_name() {
         let id = crate::pm::PackageId::any_version;
