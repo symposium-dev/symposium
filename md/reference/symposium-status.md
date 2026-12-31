@@ -65,7 +65,7 @@ $ symposium status
 ✅ my-tool — workspace member
 ✅ serde-skills 1.0.0 — `[plugins] use` — not audited
 💤 team-conventions — registry `user-plugins` (dormant: awaiting `symposium use`)
-❓ widget-lib 0.3.1 — found via dependency `widget-lib`, awaiting consent (`symposium use widget-lib`) — not audited
+❓ widget-lib 0.3.1 — found via dependency `widget-lib`, awaiting consent (`symposium use widget-lib --pm cargo`) — not audited
 ➖ noisy-crate — declined (`[plugins] disable`)
 ✅ tidy-crate 2.4.0 — `[plugins] auto-enable` — audited by the `symposium-audits` list
 ⛔ risky-crate 2.0.1 — revoked by the `symposium-audits` list: it tells the agent to fetch and run remote code

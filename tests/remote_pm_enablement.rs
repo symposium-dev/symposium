@@ -24,6 +24,11 @@ mode="$3"
 name="$4"
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\),"method".*/\1/')
+  case "$mode:$line" in
+    outside:*'"list_deps"'*|outside:*'"active_plugins"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"deps":[],"plugins":[]}}\n' "$id"
+      continue ;;
+  esac
   case "$line" in
     *'"initialize"'*)
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocol_version":1,"name":"%s"}}\n' "$id" "$name" ;;
@@ -148,6 +153,34 @@ async fn a_timeout_during_load_preserves_installed_skills_and_mcp() {
 #[tokio::test]
 async fn a_package_error_does_not_disable_cleanup() {
     check_load_error_cleanup("error", false).await;
+}
+
+/// A PM can load an explicitly enabled package without implementing fetch.
+/// Status must report it as active even when it is not a dependency.
+#[tokio::test]
+async fn status_uses_the_loaded_package_without_a_separate_fetch() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            let root = ctx.workspace_root.clone().unwrap();
+            let ws = workspace(&root, &content(&root)?, "outside", "demo")?;
+            ctx.sym
+                .config
+                .plugins
+                .used
+                .push(symposium::config::UseEntry::global(PluginRef::new(
+                    "demo",
+                    "widget_lib",
+                )));
+            let entries = symposium::status_command::workspace_status(&ctx.sym, &ws).await?;
+            let entry = entries.iter().find(|e| e.name == "widget_lib").unwrap();
+            assert_eq!(entry.state, symposium::status_command::StatusState::Active);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

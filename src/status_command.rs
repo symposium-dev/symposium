@@ -93,6 +93,8 @@ pub async fn workspace_status(
     sym: &Symposium,
     workspace: &Arc<Workspace>,
 ) -> Result<Vec<StatusEntry>> {
+    let pms = workspace.pms();
+    sym.config.plugins.validate_disable_managers(pms)?;
     let ws = workspace.require_info().await?.clone();
 
     let mut entries = Vec::new();
@@ -102,7 +104,6 @@ pub async fn workspace_status(
     // plugins and whether the predicates hold.
     let registry = crate::plugins::load_registry_with_workspace(sym, Some(&ws)).await;
     let dep_ids = workspace.dep_ids().await.to_vec();
-    let pms = workspace.pms();
     let names = crate::discovery::Names::new(&registry.plugins, &dep_ids, pms);
     let used = crate::discovery::used(sym, &ws.root, &names).await;
     let spellings = names.spellings(&sym.config.plugins).await;
@@ -155,6 +156,11 @@ pub async fn workspace_status(
     // Dependency-embedded plugins, with the decision the config made about
     // each. This is the same view the consent prompt works from.
     let discovery = crate::discovery::discover(sym, workspace, &registry, &used, &spellings).await;
+    let activated: std::collections::HashSet<_> = discovery
+        .activated_packages
+        .iter()
+        .map(|id| pms.identity(id))
+        .collect();
     for found in discovery
         .active
         .iter()
@@ -166,7 +172,8 @@ pub async fn workspace_status(
         if found.enablement == Enablement::Declined {
             declined.push(found.id.clone());
         }
-        entries.push(entry_for(found));
+        let active = activated.contains(&pms.identity(&found.id));
+        entries.push(entry_for(found, active));
     }
 
     // Crates enabled by `use` that are *not* dependency-embedded offers — e.g.
@@ -193,13 +200,14 @@ pub async fn workspace_status(
     for entry in &used {
         if let Some(pm) = &entry.pm
             && entry.name != "*"
-            && !pms.instances().any(|inst| inst.name == *pm)
             && !registry.plugins.iter().any(|p| entry.matches(&p.canonical))
         {
-            unresolved.push((
-                entry.clone(),
-                format!("has no configured package manager or registry `{pm}`"),
-            ));
+            let reason = match pms.instances().find(|inst| inst.name == *pm) {
+                Some(inst) if !inst.trusted => continue,
+                Some(_) => format!("was not found in registry `{pm}`"),
+                None => format!("has no configured package manager or registry `{pm}`"),
+            };
+            unresolved.push((entry.clone(), reason));
         }
     }
     let enabled = crate::discovery::enabled_dependencies(sym, pms, &dep_ids, &used, &spellings);
@@ -215,24 +223,31 @@ pub async fn workspace_status(
         if dependency && !named {
             continue;
         }
-        // A `use`d crate the workspace does not depend on is loaded from
-        // cargo's cache, so its release is known without fetching: the audits
-        // apply to it like to any other dependency plugin.
+        // An active plugin already tells us which release loaded. A PM
+        // can supply it through load_plugin without implementing fetch.
         let mut audit = None;
+        let mut state = StatusState::Dormant;
         if !dependency {
-            let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await else {
-                unresolved.push((
-                    crate::config::PluginRef::new(id.pm, id.name),
-                    "is not available in the local cache".into(),
-                ));
-                continue;
-            };
+            let loaded = crate::discovery::Names::new(&[], &discovery.activated_packages, pms);
+            let package =
+                if let Ok([active]) = loaded.nearest(&id.name, Some(&id.pm)).await.as_deref() {
+                    state = StatusState::Active;
+                    active.clone()
+                } else if let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await {
+                    fetched.id
+                } else {
+                    unresolved.push((
+                        crate::config::PluginRef::new(id.pm, id.name),
+                        "is not available in the local cache".into(),
+                    ));
+                    continue;
+                };
             let audits = AuditIndex::configured(sym);
-            match audits.answer(pms, &fetched.id).await {
+            match audits.answer(pms, &package).await {
                 Answer::Revoked(revocation) => {
                     entries.push(StatusEntry {
                         name: id.name,
-                        version: Some(fetched.id.version),
+                        version: Some(package.version),
                         root: revocation.to_string(),
                         state: StatusState::Revoked,
                         format: None,
@@ -253,11 +268,7 @@ pub async fn workspace_status(
                 "`[plugins] use` (not a dependency)"
             }
             .to_string(),
-            state: if dependency {
-                StatusState::Dormant
-            } else {
-                StatusState::Active
-            },
+            state,
             format: None,
             audit,
         });
@@ -303,11 +314,16 @@ pub async fn workspace_status(
 
 /// Render one discovered dependency plugin as a status line, with the verdict
 /// discovery looked up (none for a revoked offer, declined or not).
-fn entry_for(found: &DiscoveredPlugin) -> StatusEntry {
+fn entry_for(found: &DiscoveredPlugin, active: bool) -> StatusEntry {
+    let enabled = if active {
+        StatusState::Active
+    } else {
+        StatusState::Dormant
+    };
     let (state, root) = match &found.enablement {
-        Enablement::Used => (StatusState::Active, "`[plugins] use`".to_string()),
-        Enablement::AutoEnabled => (StatusState::Active, "`[plugins] auto-enable`".to_string()),
-        Enablement::Chained(by) => (StatusState::Active, format!("chained by `{by}`")),
+        Enablement::Used => (enabled, "`[plugins] use`".to_string()),
+        Enablement::AutoEnabled => (enabled, "`[plugins] auto-enable`".to_string()),
+        Enablement::Chained(by) => (enabled, format!("chained by `{by}`")),
         Enablement::Declined => (
             StatusState::Declined,
             "declined (`[plugins] disable`)".to_string(),

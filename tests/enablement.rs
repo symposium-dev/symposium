@@ -1579,6 +1579,35 @@ async fn status_reports_a_chained_dependency_as_active_through_its_plugin() {
     .unwrap();
 }
 
+/// Granting consent does not satisfy a plugin's dependency predicates.
+/// Status must agree with sync even when the dependency offers a plugin.
+#[tokio::test]
+async fn status_reports_an_enabled_package_with_an_unmet_gate_as_dormant() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            let root = ctx.workspace_root.clone().unwrap();
+            std::fs::write(
+                root.join("crate-a/Symposium.toml"),
+                r#"depends-on = ["npm:crate-a"]"#,
+            )?;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.symposium(&["use", "crate-a"]).await?;
+            assert!(find_installed_skills(&root.join(".claude/skills"), "a-guidance").is_empty());
+
+            let ws = ctx.sym.workspace(&root);
+            let entries = symposium::status_command::workspace_status(&ctx.sym, &ws).await?;
+            let entry = entries.iter().find(|e| e.name == "crate-a").unwrap();
+            assert_eq!(entry.state, StatusState::Dormant);
+            assert_eq!(entry.root, "`[plugins] use`");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
 /// A registry plugin nothing gates is reported dormant until `use` names it.
 #[tokio::test]
 async fn status_reports_dormant_registry_plugin() {
@@ -2157,7 +2186,9 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
             let workspace_root = ctx.workspace_root.clone().unwrap();
             ctx.sym.config.plugins.auto_enable = vec!["*".into()];
-            for pm in ["cargo", "missing-pm"] {
+            ctx.sym.config.defaults.user_plugins = true;
+            std::fs::create_dir_all(ctx.sym.config_dir().join("plugins"))?;
+            for pm in ["cargo", "missing-pm", "user-plugins"] {
                 ctx.sym
                     .config
                     .plugins
@@ -2181,7 +2212,11 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
             assert_eq!(crate_a.root, "`[plugins] auto-enable`");
             // A configured grant alone does not show that a package was
             // available to the agent, even when the grant names a PM.
-            for name in ["unavailable-cargo", "unavailable-missing-pm"] {
+            for name in [
+                "unavailable-cargo",
+                "unavailable-missing-pm",
+                "unavailable-user-plugins",
+            ] {
                 assert!(
                     entries
                         .iter()
@@ -2524,6 +2559,10 @@ async fn disable_naming_an_unknown_pm_does_not_leave_the_plugin_on() {
             ctx.sym.save_config()?;
             ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
 
+            let ws = ctx.sym.workspace(ctx.workspace_root.as_ref().unwrap());
+            symposium::status_command::workspace_status(&ctx.sym, &ws)
+                .await
+                .expect_err("status must reject an unknown disable PM before evaluating plugins");
             let error = ctx
                 .symposium(&["sync"])
                 .await

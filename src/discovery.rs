@@ -113,6 +113,9 @@ impl DiscoveredPlugin {
 /// Every dependency-matched offer, grouped by what the config decided.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Discovery {
+    /// Enabled packages whose gates passed, including packages outside
+    /// the dependency list. Status must not run predicates on candidates.
+    pub(crate) activated_packages: Vec<PackageId>,
     /// Already enabled by a `use` entry or a chain from an active plugin.
     pub active: Vec<DiscoveredPlugin>,
     /// Enabled by `[plugins] auto-enable`.
@@ -277,9 +280,12 @@ pub async fn discover(
     let pms = ws.pms();
     let audits = AuditIndex::configured(sym);
     let dep_ids = ws.dep_ids().await;
-    let chained = chained_dependencies(sym, ws, registry, workspace_root, used).await;
-
-    let mut discovery = Discovery::default();
+    let (activated_packages, chained) =
+        package_activation(sym, ws, registry, workspace_root, used).await;
+    let mut discovery = Discovery {
+        activated_packages,
+        ..Discovery::default()
+    };
     // Untrusted instances are the ecosystem transports: their `active_plugins`
     // are the plugins embedded in dependencies, which run only with consent.
     // Classify each against the `[plugins]` config, under its own id.
@@ -329,13 +335,13 @@ pub async fn discover(
     discovery
 }
 
-async fn chained_dependencies(
+async fn package_activation(
     sym: &Symposium,
     ws: &Workspace,
     registry: &PluginRegistry,
     workspace_root: &Path,
     used: &[PluginRef],
-) -> HashMap<PackageId, String> {
+) -> (Vec<PackageId>, HashMap<PackageId, String>) {
     let pms = ws.pms();
     let custom =
         crate::sync::resolve_custom_predicate_entries(sym, registry, UpdateLevel::None).await;
@@ -371,7 +377,12 @@ async fn chained_dependencies(
             }
         }
     }
-    chained
+    let packages = active
+        .iter()
+        .filter(|p| p.origin == crate::plugins::PluginOrigin::Package)
+        .map(|p| p.canonical.clone())
+        .collect();
+    (packages, chained)
 }
 
 /// The packages whose embedded plugins the user has enabled, to load at sync
