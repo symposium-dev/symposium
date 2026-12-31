@@ -22,6 +22,7 @@ use anyhow::Result;
 pub use symposium_install::UpdateLevel;
 
 use crate::manifest::RawPluginManifest;
+use crate::predicate::Dependency;
 
 pub mod protocol;
 pub mod server;
@@ -173,17 +174,73 @@ impl<P> PluginListing<P> {
     }
 }
 
-/// How `depends-on` compares the direct dependencies a PM reports.
-/// Hooks can evaluate new predicates from a snapshot without calling
-/// [`PackageManager::canonical_names`], which resolves plugin identities.
+/// How `depends-on` compares a PM's direct dependencies. The PM can select
+/// name and version rules independently. The defaults are exact names and semver.
+/// Hooks cache these rules to match new predicates without starting the PM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DependencyFormat {
+    pub names: NameMatching,
+    pub versions: VersionMatching,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum DependencyFormat {
-    /// Exact package names and semantic versions, as used by Cargo.
+pub enum NameMatching {
+    #[default]
+    Exact,
+    /// Fold ASCII case and collapse runs of dashes, underscores and dots.
+    Pep503,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionMatching {
     #[default]
     Semver,
-    /// Normalized distribution names and PEP 440 versions.
-    Python,
+    Pep440,
+}
+
+impl DependencyFormat {
+    /// Standard rules for Python distributions.
+    pub const PYTHON: Self = Self {
+        names: NameMatching::Pep503,
+        versions: VersionMatching::Pep440,
+    };
+
+    /// Match one dependency using the reporting PM's rules. A versionless
+    /// predicate also matches a package whose version is unknown.
+    pub fn matches(self, wanted: &Dependency, dep: &PackageId) -> bool {
+        if wanted.pm.as_ref().is_some_and(|pm| *pm != dep.pm) {
+            return false;
+        }
+        let same_name = match self.names {
+            NameMatching::Exact => dep.name == wanted.name,
+            NameMatching::Pep503 => {
+                pep503_name(&dep.name).eq_ignore_ascii_case(&pep503_name(&wanted.name))
+            }
+        };
+        if !same_name {
+            return false;
+        }
+        let Some(req) = &wanted.version else {
+            return true;
+        };
+        match self.versions {
+            VersionMatching::Semver => req
+                .semver()
+                .is_some_and(|spec| dep.version.parse().is_ok_and(|v| spec.matches(&v))),
+            VersionMatching::Pep440 => req
+                .pep440()
+                .is_some_and(|spec| dep.version.parse().is_ok_and(|v| spec.contains(&v))),
+        }
+    }
+}
+
+fn pep503_name(name: &str) -> std::borrow::Cow<'_, str> {
+    static SEPARATORS: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[-_.]+").unwrap());
+    SEPARATORS.replace_all(name, "-")
 }
 
 /// The project a package manager finds from the directory it was given at
@@ -308,6 +365,20 @@ pub trait PackageManager: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Selecting a name rule alone must preserve the default version rule.
+    /// A PM can normalize its names and still accept semver ranges.
+    #[test]
+    fn name_and_version_rules_are_independent() {
+        let format: DependencyFormat = serde_json::from_str(r#"{"names":"pep503"}"#).unwrap();
+        let id = PackageId::new("mirror", "sample-lib", "1.3.0");
+        let mut wanted = Dependency::named("Sample.Lib");
+        wanted.version = Some("^1.2".parse().unwrap());
+
+        assert!(format.matches(&wanted, &id));
+        assert!(!DependencyFormat::default().matches(&wanted, &id));
+        assert!(!DependencyFormat::PYTHON.matches(&wanted, &id));
+    }
 
     #[test]
     fn package_id_display_is_colon_tuple() {

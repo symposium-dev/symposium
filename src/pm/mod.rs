@@ -948,7 +948,7 @@ mod tests {
         );
         assert_eq!(
             info.project_pms,
-            BTreeMap::from([("cargo".into(), DependencyFormat::Semver)])
+            BTreeMap::from([("cargo".into(), DependencyFormat::default())])
         );
     }
 
@@ -962,7 +962,7 @@ mod tests {
         };
         let python = ProjectInfo {
             root: Some(tmp.path().to_path_buf()),
-            dependency_format: DependencyFormat::Python,
+            dependency_format: DependencyFormat::PYTHON,
             ..Default::default()
         };
         let ws = workspace_of(tmp.path(), vec![("cargo", cargo), ("pypi", python)]);
@@ -971,8 +971,8 @@ mod tests {
         assert_eq!(
             info.project_pms,
             BTreeMap::from([
-                ("cargo".into(), DependencyFormat::Semver),
-                ("pypi".into(), DependencyFormat::Python),
+                ("cargo".into(), DependencyFormat::default()),
+                ("pypi".into(), DependencyFormat::PYTHON),
             ])
         );
     }

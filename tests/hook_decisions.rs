@@ -137,7 +137,7 @@ async fn project_gates_use_the_cached_workspace_without_dependencies() {
             assert!(last.deps.is_empty());
             assert!(last.project_pms.contains_key("cargo"));
             last.project_pms
-                .insert("pypi".into(), symposium::pm::DependencyFormat::Python);
+                .insert("pypi".into(), symposium::pm::DependencyFormat::PYTHON);
             state.save(&ctx.sym, root);
             let response = respond(&ctx, agent, tool_call("DenyProbe")).await;
             assert_denied(agent, &response, DENY_REASON);
@@ -176,7 +176,7 @@ async fn dependency_gates_use_the_cached_format_without_starting_the_pm() {
                 root: root.clone(),
                 members: vec![],
                 inputs: vec![root.join("uv.lock")],
-                project_pms: [("pypi".into(), DependencyFormat::Python)].into(),
+                project_pms: [("pypi".into(), DependencyFormat::PYTHON)].into(),
             };
             let mut state = WorkspaceState::default();
             state.record_sync(

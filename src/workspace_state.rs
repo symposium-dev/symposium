@@ -186,8 +186,8 @@ mod tests {
             members: vec![dir.join("member")],
             inputs: vec![dir.join("lock")],
             project_pms: BTreeMap::from([
-                ("cargo".into(), DependencyFormat::Semver),
-                ("pypi".into(), DependencyFormat::Python),
+                ("cargo".into(), DependencyFormat::default()),
+                ("pypi".into(), DependencyFormat::PYTHON),
             ]),
         }
     }

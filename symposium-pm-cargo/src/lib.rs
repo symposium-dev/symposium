@@ -348,7 +348,7 @@ impl PackageManager for CargoPm {
                 .filter_map(|member| member.path.clone())
                 .collect(),
             inputs,
-            dependency_format: symposium_sdk::pm::DependencyFormat::Semver,
+            dependency_format: symposium_sdk::pm::DependencyFormat::default(),
         })
     }
 }

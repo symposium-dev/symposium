@@ -24,7 +24,7 @@ pub use symposium_sdk::predicate::syntax::{
     validate_custom_predicate_name,
 };
 
-use crate::pm::{DependencyFormat, PackageId, WorkspaceInfo};
+use crate::pm::{PackageId, WorkspaceInfo};
 use crate::predicate_cache::{
     CacheEntry, CacheTtl, Fingerprints, PredicateCache, WatchSet, cache_key, now_ms,
 };
@@ -49,7 +49,7 @@ impl PredicateEval for Predicate {
                     .and_then(|ws| ws.project_pms.get(&dep.pm))
                     .copied()
                     .unwrap_or_default();
-                dep_matches(dep, wanted, format)
+                format.matches(wanted, dep)
             }),
             Predicate::DependsOnWildcard => true,
             Predicate::Shell(cmd) => run_shell(cmd, ctx.cwd.as_deref()),
@@ -255,40 +255,6 @@ fn watch_set_from_entry(entry: &CacheEntry) -> WatchSet {
     }
 }
 
-/// Each candidate supplies its own comparison rules, including when the
-/// predicate doesn't name a PM. A versionless predicate only needs the name.
-fn dep_matches(dep: &PackageId, wanted: &Dependency, format: DependencyFormat) -> bool {
-    if wanted.pm.as_ref().is_some_and(|pm| *pm != dep.pm) {
-        return false;
-    }
-    let same_name = match format {
-        DependencyFormat::Semver => dep.name == wanted.name,
-        DependencyFormat::Python => {
-            python_name(&dep.name).eq_ignore_ascii_case(&python_name(&wanted.name))
-        }
-    };
-    if !same_name {
-        return false;
-    }
-    let Some(req) = &wanted.version else {
-        return true;
-    };
-    match format {
-        DependencyFormat::Semver => req
-            .semver()
-            .is_some_and(|spec| dep.version.parse().is_ok_and(|v| spec.matches(&v))),
-        DependencyFormat::Python => req
-            .python()
-            .is_some_and(|spec| dep.version.parse().is_ok_and(|v| spec.contains(&v))),
-    }
-}
-
-fn python_name(name: &str) -> std::borrow::Cow<'_, str> {
-    static SEPARATORS: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"[-_.]+").unwrap());
-    SEPARATORS.replace_all(name, "-")
-}
-
 // --- environment evaluation ---
 
 fn env_matches(name: &str, expected: Option<&str>) -> bool {
@@ -467,7 +433,7 @@ fn parse_predicate_events(predicate_name: &str, stdout: &[u8]) -> Vec<CustomPred
 mod tests {
     // The parsing tests below exercise the SDK's parser directly.
     use super::*;
-    use crate::pm::CARGO_PM;
+    use crate::pm::{CARGO_PM, DependencyFormat};
     use symposium_sdk::predicate::syntax::parse_predicate as parse;
 
     fn ctx<'a>(deps: &'a [PackageId]) -> PredicateContext<'a> {
@@ -545,6 +511,7 @@ mod tests {
         assert!(holds("depends-on(widget)"));
         assert!(holds("depends-on(cargo:widget)"));
         assert!(!holds("depends-on(npm:widget)"));
+        assert!(!holds("depends-on(cargo:react)"));
         assert!(holds("depends-on(npm:react>=18)"));
         assert!(!holds("depends-on(npm:react<18)"));
         assert!(holds("depends-on(react)"));
@@ -574,8 +541,8 @@ mod tests {
             members: vec![],
             inputs: vec![],
             project_pms: [
-                ("cargo".into(), DependencyFormat::Semver),
-                ("mirror".into(), DependencyFormat::Python),
+                ("cargo".into(), DependencyFormat::default()),
+                ("mirror".into(), DependencyFormat::PYTHON),
             ]
             .into(),
         };

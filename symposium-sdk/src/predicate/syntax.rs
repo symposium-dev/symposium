@@ -67,7 +67,7 @@ pub struct Dependency {
 pub struct VersionRequirement {
     raw: String,
     semver: Option<semver::VersionReq>,
-    python: Option<uv_pep440::VersionSpecifiers>,
+    pep440: Option<uv_pep440::VersionSpecifiers>,
 }
 
 impl VersionRequirement {
@@ -75,8 +75,8 @@ impl VersionRequirement {
         self.semver.as_ref()
     }
 
-    pub fn python(&self) -> Option<&uv_pep440::VersionSpecifiers> {
-        self.python.as_ref()
+    pub fn pep440(&self) -> Option<&uv_pep440::VersionSpecifiers> {
+        self.pep440.as_ref()
     }
 }
 
@@ -102,14 +102,14 @@ impl std::str::FromStr for VersionRequirement {
             }
         }
         let semver = semver::VersionReq::parse(&range).ok();
-        let python = raw.parse().ok();
-        if semver.is_none() && python.is_none() {
+        let pep440 = raw.parse().ok();
+        if semver.is_none() && pep440.is_none() {
             bail!("invalid dependency requirement {raw:?}");
         }
         Ok(Self {
             raw: raw.to_owned(),
             semver,
-            python,
+            pep440,
         })
     }
 }
@@ -692,7 +692,7 @@ mod tests {
         ] {
             let req: VersionRequirement = requirement.parse().unwrap();
             assert_eq!(
-                req.python().unwrap().contains(&version.parse().unwrap()),
+                req.pep440().unwrap().contains(&version.parse().unwrap()),
                 expected,
                 "{requirement} at {version}"
             );

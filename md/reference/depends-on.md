@@ -15,8 +15,9 @@ The `depends-on` field is shorthand: `depends-on = ["serde", "tokio"]` lowers to
 Write `[<pm>:]<name>[<req>]` without spaces. A name on its own matches
 any version. `*` matches every workspace, even one with no dependencies.
 
-The PM that reported the dependency determines how to compare it. An
-unqualified atom uses each candidate's rules in turn.
+The PM that reported the dependency chooses how to compare names and
+versions independently. An unqualified atom uses each candidate's rules
+in turn.
 
 - **Cargo and the default for other PMs** use exact names and semver
   (`>=`, `<=`, `>`, `<`, `^`, `~`). Write the published name `serde_json`

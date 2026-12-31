@@ -194,9 +194,15 @@ So a package manager cannot make itself trusted or wake a dormant plugin by what
 
 Each PM that finds the root contributes its `ProjectInfo::dependency_format`
 to `WorkspaceInfo::project_pms`. Keys answer `project(pm)` even for empty
-projects. The value selects the name and version rules for that PM's
-dependencies. PMs that omit the field use exact names and semver. A PM can
-report `"dependency_format": "python"` under any configured name.
+projects. The SDK's `DependencyFormat::matches` compares a candidate
+using the rules selected by its PM. A PM can choose `names` (`exact` or
+`pep503`) and `versions` (`semver` or `pep440`) independently. Each omitted
+rule uses its default, exact names or semver. For example,
+`"dependency_format": {"names": "pep503"}` selects normalized names and
+keeps semver. Python PMs can use `DependencyFormat::PYTHON` to select
+`pep503` and `pep440` together. The configured PM name has no bearing on
+these choices.
+
 Hooks cache this map with the dependencies. A new or edited predicate
 can then match the snapshot without starting a PM. With no `auto-enable`
 or `use` entries, `enabled_dependencies` skips plugin identity lookups

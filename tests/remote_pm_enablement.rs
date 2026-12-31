@@ -32,7 +32,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$params" ;;
     *'"project_info"'*)
       if [ "$mode" = python ]; then
-        printf '{"jsonrpc":"2.0","id":%s,"result":{"project":{"root":"%s","dependency_format":"python"}}}\n' "$id" "$root"
+        printf '{"jsonrpc":"2.0","id":%s,"result":{"project":{"root":"%s","dependency_format":{"names":"pep503","versions":"pep440"}}}}\n' "$id" "$root"
         continue
       fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"project":{"root":"%s","inputs":[],"local_packages":[]}}}\n' "$id" "$root" ;;
