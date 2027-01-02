@@ -5,10 +5,7 @@ use std::num::NonZeroUsize;
 use crate::observe::skill::{AttemptResult, Completeness, EvidenceGap, SkillLoads, TranscriptSpan};
 use crate::task::{SkillExpectations, SkillName};
 
-use super::{Finding, FindingStatus, Premise, Proof, RulesetVersion};
-
-// Bump this when the evidence-to-finding or finding-to-claim rules change meaning.
-const RULESET_VERSION: RulesetVersion = RulesetVersion::new(1);
+use super::Verdict;
 
 /// What the retained transcript evidence establishes about loading one skill.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,34 +23,14 @@ pub(crate) enum UseAssertion {
     NotUsed,
 }
 
-/// One skill-use claim and the proof derived from retained observations.
+/// One skill-use assertion, derived from retained observations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SkillUse {
-    finding: Finding<SkillUseClaim, SkillUseStep, SkillUseSource>,
-}
-
-/// The statement being tested about one skill.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SkillUseClaim {
-    skill: SkillName,
-    assertion: UseAssertion,
-}
-
-/// The rule that turns an inferred load finding into a claim status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SkillUseRule {
-    SuccessfulLoadSatisfiesUse,
-    SuccessfulLoadContradictsNonUse,
-    NoSuccessfulLoadContradictsUse,
-    NoSuccessfulLoadSatisfiesNonUse,
-    LoadNotSettled,
-}
-
-/// One derivation step in the proof of a skill-use claim.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SkillUseStep {
-    Rule(SkillUseRule),
-    LoadFinding(SkillLoadFinding),
+    pub(crate) skill: SkillName,
+    pub(crate) assertion: UseAssertion,
+    pub(crate) finding: SkillLoadFinding,
+    pub(crate) sources: Vec<SkillUseSource>,
+    pub(crate) verdict: Verdict,
 }
 
 /// The transcript fact that directly supports a skill-use finding.
@@ -70,78 +47,16 @@ struct Assessment {
 }
 
 impl UseAssertion {
-    fn decide(self, finding: SkillLoadFinding) -> (SkillUseRule, FindingStatus) {
+    fn decide(self, finding: SkillLoadFinding) -> Verdict {
         match (self, finding) {
-            (_, SkillLoadFinding::Unknown) => {
-                (SkillUseRule::LoadNotSettled, FindingStatus::Unknown)
+            (_, SkillLoadFinding::Unknown) => Verdict::Inconclusive,
+            (Self::Used, SkillLoadFinding::Loaded)
+            | (Self::NotUsed, SkillLoadFinding::Attempted | SkillLoadFinding::NotObserved) => {
+                Verdict::Pass
             }
-            (Self::Used, SkillLoadFinding::Loaded) => (
-                SkillUseRule::SuccessfulLoadSatisfiesUse,
-                FindingStatus::Satisfied,
-            ),
-            (Self::NotUsed, SkillLoadFinding::Loaded) => (
-                SkillUseRule::SuccessfulLoadContradictsNonUse,
-                FindingStatus::Contradicted,
-            ),
-            (Self::Used, SkillLoadFinding::Attempted | SkillLoadFinding::NotObserved) => (
-                SkillUseRule::NoSuccessfulLoadContradictsUse,
-                FindingStatus::Contradicted,
-            ),
-            (Self::NotUsed, SkillLoadFinding::Attempted | SkillLoadFinding::NotObserved) => (
-                SkillUseRule::NoSuccessfulLoadSatisfiesNonUse,
-                FindingStatus::Satisfied,
-            ),
+            (Self::Used, SkillLoadFinding::Attempted | SkillLoadFinding::NotObserved)
+            | (Self::NotUsed, SkillLoadFinding::Loaded) => Verdict::Fail,
         }
-    }
-}
-
-impl SkillUse {
-    fn new(skill: SkillName, assertion: UseAssertion, assessment: Assessment) -> Self {
-        let (rule, status) = assertion.decide(assessment.finding);
-        let load_status = match assessment.finding {
-            SkillLoadFinding::Unknown => FindingStatus::Unknown,
-            SkillLoadFinding::Loaded
-            | SkillLoadFinding::Attempted
-            | SkillLoadFinding::NotObserved => FindingStatus::Satisfied,
-        };
-        let evidence = assessment
-            .sources
-            .into_iter()
-            .map(Premise::evidence)
-            .collect();
-        let load = Proof::derived(
-            SkillUseStep::LoadFinding(assessment.finding),
-            load_status,
-            evidence,
-        );
-        let proof = Proof::derived(
-            SkillUseStep::Rule(rule),
-            status,
-            vec![Premise::derived(load)],
-        );
-        Self {
-            finding: Finding::new(SkillUseClaim { skill, assertion }, RULESET_VERSION, proof),
-        }
-    }
-
-    pub(crate) fn skill(&self) -> &SkillName {
-        &self.finding.claim().skill
-    }
-
-    pub(crate) fn assertion(&self) -> UseAssertion {
-        self.finding.claim().assertion
-    }
-
-    pub(crate) fn status(&self) -> FindingStatus {
-        self.finding.status()
-    }
-
-    pub(crate) fn ruleset_version(&self) -> u32 {
-        self.finding.ruleset().get()
-    }
-
-    pub(crate) fn proof(&self) -> &Proof<SkillUseStep, SkillUseSource> {
-        self.finding.proof()
     }
 }
 
@@ -152,7 +67,13 @@ pub(crate) fn skill_use(expected: &SkillExpectations, loads: &SkillLoads) -> Vec
             .iter()
             .map(|skill| {
                 let assessment = assess(loads, skill);
-                SkillUse::new(skill.clone(), assertion, assessment)
+                SkillUse {
+                    skill: skill.clone(),
+                    assertion,
+                    finding: assessment.finding,
+                    sources: assessment.sources,
+                    verdict: assertion.decide(assessment.finding),
+                }
             })
             .collect::<Vec<_>>()
     };
@@ -201,13 +122,10 @@ fn assess(loads: &SkillLoads, skill: &SkillName) -> Assessment {
             finding: SkillLoadFinding::Unknown,
             sources: unresolved,
         },
-        Completeness::Complete { ending_line } if !failed.is_empty() => {
-            failed.push(SkillUseSource::TranscriptEnd { line: *ending_line });
-            Assessment {
-                finding: SkillLoadFinding::Attempted,
-                sources: failed,
-            }
-        }
+        Completeness::Complete { .. } if !failed.is_empty() => Assessment {
+            finding: SkillLoadFinding::Attempted,
+            sources: failed,
+        },
         Completeness::Complete { ending_line } => Assessment {
             finding: SkillLoadFinding::NotObserved,
             sources: vec![SkillUseSource::TranscriptEnd { line: *ending_line }],
@@ -230,25 +148,6 @@ mod tests {
 
     fn skill(name: &str) -> SkillName {
         SkillName::new(name).unwrap()
-    }
-
-    fn expected_proof(
-        rule: SkillUseRule,
-        status: FindingStatus,
-        finding: SkillLoadFinding,
-        load_status: FindingStatus,
-        sources: impl IntoIterator<Item = SkillUseSource>,
-    ) -> Proof<SkillUseStep, SkillUseSource> {
-        let load = Proof::derived(
-            SkillUseStep::LoadFinding(finding),
-            load_status,
-            sources.into_iter().map(Premise::evidence).collect(),
-        );
-        Proof::derived(
-            SkillUseStep::Rule(rule),
-            status,
-            vec![Premise::derived(load)],
-        )
     }
 
     fn succeeded(
@@ -322,26 +221,14 @@ mod tests {
     #[test]
     fn a_failed_attempt_in_a_complete_record_establishes_an_attempt() {
         let expected = skill("rust-formatting");
-        let failed_attempt = failed(&expected, LoadMethod::SkillTool, 4, 5);
         let loads = SkillLoads::new(
-            vec![failed_attempt],
+            vec![failed(&expected, LoadMethod::SkillTool, 4, 5)],
             Completeness::Complete {
                 ending_line: line(8),
             },
         );
 
-        let assessment = assess(&loads, &expected);
-        assert_eq!(assessment.finding, SkillLoadFinding::Attempted);
-        assert_eq!(
-            assessment.sources,
-            [
-                SkillUseSource::Attempt(TranscriptSpan {
-                    call_line: line(4),
-                    result_line: Some(line(5)),
-                }),
-                SkillUseSource::TranscriptEnd { line: line(8) },
-            ]
-        );
+        assert_eq!(finding(&loads, &expected), SkillLoadFinding::Attempted);
     }
 
     #[test]
@@ -393,82 +280,40 @@ mod tests {
             },
         );
 
-        let decisions = skill_use(&expected, &loads);
-        let [used_decision, not_used_decision] = decisions.as_slice() else {
-            panic!("expected the two skill-use decisions")
-        };
-        assert_eq!(used_decision.skill(), &used);
-        assert_eq!(used_decision.assertion(), UseAssertion::Used);
         assert_eq!(
-            used_decision.proof(),
-            &expected_proof(
-                SkillUseRule::SuccessfulLoadSatisfiesUse,
-                FindingStatus::Satisfied,
-                SkillLoadFinding::Loaded,
-                FindingStatus::Satisfied,
-                [SkillUseSource::Attempt(TranscriptSpan {
-                    call_line: line(4),
-                    result_line: Some(line(5)),
-                })],
-            )
+            skill_use(&expected, &loads),
+            [
+                SkillUse {
+                    skill: used,
+                    assertion: UseAssertion::Used,
+                    finding: SkillLoadFinding::Loaded,
+                    sources: vec![SkillUseSource::Attempt(TranscriptSpan {
+                        call_line: line(4),
+                        result_line: Some(line(5)),
+                    })],
+                    verdict: Verdict::Pass,
+                },
+                SkillUse {
+                    skill: not_used,
+                    assertion: UseAssertion::NotUsed,
+                    finding: SkillLoadFinding::NotObserved,
+                    sources: vec![SkillUseSource::TranscriptEnd { line: line(8) }],
+                    verdict: Verdict::Pass,
+                },
+            ]
         );
-        assert_eq!(used_decision.status(), FindingStatus::Satisfied);
-
-        assert_eq!(not_used_decision.skill(), &not_used);
-        assert_eq!(not_used_decision.assertion(), UseAssertion::NotUsed);
-        assert_eq!(
-            not_used_decision.proof(),
-            &expected_proof(
-                SkillUseRule::NoSuccessfulLoadSatisfiesNonUse,
-                FindingStatus::Satisfied,
-                SkillLoadFinding::NotObserved,
-                FindingStatus::Satisfied,
-                [SkillUseSource::TranscriptEnd { line: line(8) }],
-            )
-        );
-        assert_eq!(not_used_decision.status(), FindingStatus::Satisfied);
     }
 
     #[test]
-    fn every_finding_has_an_explicit_rule_and_status_for_each_assertion() {
+    fn every_finding_has_an_explicit_verdict_for_each_assertion() {
         let cases = [
-            (
-                SkillLoadFinding::Loaded,
-                (
-                    SkillUseRule::SuccessfulLoadSatisfiesUse,
-                    FindingStatus::Satisfied,
-                ),
-                (
-                    SkillUseRule::SuccessfulLoadContradictsNonUse,
-                    FindingStatus::Contradicted,
-                ),
-            ),
-            (
-                SkillLoadFinding::Attempted,
-                (
-                    SkillUseRule::NoSuccessfulLoadContradictsUse,
-                    FindingStatus::Contradicted,
-                ),
-                (
-                    SkillUseRule::NoSuccessfulLoadSatisfiesNonUse,
-                    FindingStatus::Satisfied,
-                ),
-            ),
-            (
-                SkillLoadFinding::NotObserved,
-                (
-                    SkillUseRule::NoSuccessfulLoadContradictsUse,
-                    FindingStatus::Contradicted,
-                ),
-                (
-                    SkillUseRule::NoSuccessfulLoadSatisfiesNonUse,
-                    FindingStatus::Satisfied,
-                ),
-            ),
+            (SkillLoadFinding::Loaded, Verdict::Pass, Verdict::Fail),
+            (SkillLoadFinding::Attempted, Verdict::Fail, Verdict::Pass),
+            (SkillLoadFinding::NotObserved, Verdict::Fail, Verdict::Pass),
             (
                 SkillLoadFinding::Unknown,
-                (SkillUseRule::LoadNotSettled, FindingStatus::Unknown),
-                (SkillUseRule::LoadNotSettled, FindingStatus::Unknown),
+                Verdict::Inconclusive,
+                Verdict::Inconclusive,
             ),
         ];
 
@@ -476,65 +321,6 @@ mod tests {
             assert_eq!(UseAssertion::Used.decide(finding), used);
             assert_eq!(UseAssertion::NotUsed.decide(finding), not_used);
         }
-    }
-
-    #[test]
-    fn a_contradicted_claim_keeps_the_established_fact_that_contradicts_it() {
-        let unexpected = skill("rust-formatting");
-        let expected = SkillExpectations::using(Vec::new(), vec![unexpected.clone()]);
-        let loads = SkillLoads::new(
-            vec![succeeded(&unexpected, LoadMethod::SkillTool, 4, 5)],
-            Completeness::Complete {
-                ending_line: line(8),
-            },
-        );
-
-        let decisions = skill_use(&expected, &loads);
-        let [decision] = decisions.as_slice() else {
-            panic!("expected one skill-use decision")
-        };
-
-        assert_eq!(decision.status(), FindingStatus::Contradicted);
-        assert_eq!(
-            decision.proof(),
-            &expected_proof(
-                SkillUseRule::SuccessfulLoadContradictsNonUse,
-                FindingStatus::Contradicted,
-                SkillLoadFinding::Loaded,
-                FindingStatus::Satisfied,
-                [SkillUseSource::Attempt(TranscriptSpan {
-                    call_line: line(4),
-                    result_line: Some(line(5)),
-                })],
-            )
-        );
-    }
-
-    #[test]
-    fn an_evidence_gap_leaves_each_step_that_depends_on_it_unknown() {
-        let expected_skill = skill("rust-formatting");
-        let expected = SkillExpectations::using(vec![expected_skill], Vec::new());
-        let loads = SkillLoads::new(
-            Vec::new(),
-            Completeness::incomplete(EvidenceGap::TranscriptDamaged),
-        );
-
-        let decisions = skill_use(&expected, &loads);
-        let [decision] = decisions.as_slice() else {
-            panic!("expected one skill-use decision")
-        };
-
-        assert_eq!(decision.status(), FindingStatus::Unknown);
-        assert_eq!(
-            decision.proof(),
-            &expected_proof(
-                SkillUseRule::LoadNotSettled,
-                FindingStatus::Unknown,
-                SkillLoadFinding::Unknown,
-                FindingStatus::Unknown,
-                [SkillUseSource::EvidenceGap(EvidenceGap::TranscriptDamaged)],
-            )
-        );
     }
 
     #[test]
@@ -561,17 +347,12 @@ mod tests {
         let [decision] = decisions.as_slice() else {
             panic!("expected one skill-use decision");
         };
+        assert_eq!(decision.finding, SkillLoadFinding::Loaded);
         assert_eq!(
-            decision.proof(),
-            &expected_proof(
-                SkillUseRule::SuccessfulLoadSatisfiesUse,
-                FindingStatus::Satisfied,
-                SkillLoadFinding::Loaded,
-                FindingStatus::Satisfied,
-                [SkillUseSource::Attempt(succeeded_source)],
-            )
+            decision.sources,
+            [SkillUseSource::Attempt(succeeded_source)]
         );
-        assert_eq!(decision.status(), FindingStatus::Satisfied);
+        assert_eq!(decision.verdict, Verdict::Pass);
         assert_eq!(loads.attempts().len(), 2);
         assert_eq!(loads.attempts()[0].source(), failed_source);
     }

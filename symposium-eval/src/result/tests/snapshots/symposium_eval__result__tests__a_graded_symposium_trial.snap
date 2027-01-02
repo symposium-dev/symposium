@@ -3,7 +3,7 @@ source: symposium-eval/src/result/tests/mod.rs
 expression: result
 ---
 {
-  "schema_version": 2,
+  "schema_version": 1,
   "task": {
     "name": "formatting",
     "kind": "regression",
@@ -94,30 +94,15 @@ expression: result
           "concerns": []
         },
         "used": {
-          "status": "satisfied",
-          "ruleset_version": 1,
-          "proof": {
-            "status": "satisfied",
-            "kind": "rule",
-            "rule": "successful_load_satisfies_use",
-            "premises": [
-              {
-                "status": "satisfied",
-                "kind": "load_finding",
-                "finding": "loaded",
-                "premises": [
-                  {
-                    "kind": "evidence",
-                    "source": {
-                      "kind": "attempt",
-                      "call_line": 4,
-                      "result_line": 5
-                    }
-                  }
-                ]
-              }
-            ]
-          }
+          "verdict": "pass",
+          "finding": "loaded",
+          "sources": [
+            {
+              "kind": "attempt",
+              "call_line": 4,
+              "result_line": 5
+            }
+          ]
         }
       }
     },

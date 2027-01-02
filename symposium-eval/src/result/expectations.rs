@@ -11,10 +11,7 @@ use crate::expect::decide::{Checked, Expectations, HasVerdict, HookExpectation};
 use crate::expect::installed::{InstallAssertion, InstallEvidence, SkillInstall};
 use crate::expect::log::CallEvidence;
 use crate::expect::sync::SyncEvidence;
-use crate::expect::{
-    FindingStatus, Premise, Proof, SkillLoadFinding, SkillUse, SkillUseRule, SkillUseSource,
-    SkillUseStep, UseAssertion, Verdict,
-};
+use crate::expect::{SkillLoadFinding, SkillUse, SkillUseSource, UseAssertion, Verdict};
 
 #[derive(Debug, Serialize)]
 pub(super) struct ExpectationsRecord {
@@ -89,56 +86,9 @@ struct SkillRecord {
 
 #[derive(Debug, Serialize)]
 struct UseRecord {
-    status: FindingStatusRecord,
-    ruleset_version: u32,
-    proof: SkillUseProofRecord,
-}
-
-#[derive(Debug, Serialize)]
-struct SkillUseProofRecord {
-    status: FindingStatusRecord,
-    #[serde(flatten)]
-    step: SkillUseStepRecord,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    premises: Vec<SkillUsePremiseRecord>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum SkillUseStepRecord {
-    Rule { rule: SkillUseRuleRecord },
-    LoadFinding { finding: SkillLoadFindingRecord },
-}
-
-#[derive(Debug, Serialize)]
-#[serde(untagged)]
-enum SkillUsePremiseRecord {
-    Derived(SkillUseProofRecord),
-    Evidence(SkillUseEvidenceRecord),
-}
-
-#[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum SkillUseEvidenceRecord {
-    Evidence { source: SkillUseSourceRecord },
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum SkillUseRuleRecord {
-    SuccessfulLoadSatisfiesUse,
-    SuccessfulLoadContradictsNonUse,
-    NoSuccessfulLoadContradictsUse,
-    NoSuccessfulLoadSatisfiesNonUse,
-    LoadNotSettled,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum FindingStatusRecord {
-    Satisfied,
-    Contradicted,
-    Unknown,
+    verdict: VerdictRecord,
+    finding: SkillLoadFindingRecord,
+    sources: Vec<SkillUseSourceRecord>,
 }
 
 #[derive(Debug, Serialize)]
@@ -211,8 +161,8 @@ fn skills(installs: &[Checked<SkillInstall>], uses: &[SkillUse]) -> BTreeMap<Str
     }
     for used in uses {
         let record = Some(UseRecord::from(used));
-        let entry = skills.entry(used.skill().to_string()).or_default();
-        match used.assertion() {
+        let entry = skills.entry(used.skill.to_string()).or_default();
+        match used.assertion {
             UseAssertion::Used => entry.used = record,
             UseAssertion::NotUsed => entry.not_used = record,
         }
@@ -245,69 +195,14 @@ impl From<&Checked<HookExpectation>> for HookRecord {
 impl From<&SkillUse> for UseRecord {
     fn from(used: &SkillUse) -> Self {
         Self {
-            status: FindingStatusRecord::from(used.status()),
-            ruleset_version: used.ruleset_version(),
-            proof: SkillUseProofRecord::from(used.proof()),
-        }
-    }
-}
-
-impl From<&Proof<SkillUseStep, SkillUseSource>> for SkillUseProofRecord {
-    fn from(proof: &Proof<SkillUseStep, SkillUseSource>) -> Self {
-        Self {
-            status: FindingStatusRecord::from(proof.status()),
-            step: SkillUseStepRecord::from(*proof.step()),
-            premises: proof
-                .premises()
+            verdict: VerdictRecord::from(used.verdict),
+            finding: SkillLoadFindingRecord::from(used.finding),
+            sources: used
+                .sources
                 .iter()
-                .map(SkillUsePremiseRecord::from)
+                .copied()
+                .map(SkillUseSourceRecord::from)
                 .collect(),
-        }
-    }
-}
-
-impl From<&Premise<SkillUseStep, SkillUseSource>> for SkillUsePremiseRecord {
-    fn from(premise: &Premise<SkillUseStep, SkillUseSource>) -> Self {
-        match premise {
-            Premise::Derived(proof) => Self::Derived(SkillUseProofRecord::from(proof)),
-            Premise::Evidence(source) => Self::Evidence(SkillUseEvidenceRecord::Evidence {
-                source: SkillUseSourceRecord::from(*source),
-            }),
-        }
-    }
-}
-
-impl From<SkillUseStep> for SkillUseStepRecord {
-    fn from(step: SkillUseStep) -> Self {
-        match step {
-            SkillUseStep::Rule(rule) => Self::Rule {
-                rule: SkillUseRuleRecord::from(rule),
-            },
-            SkillUseStep::LoadFinding(finding) => Self::LoadFinding {
-                finding: SkillLoadFindingRecord::from(finding),
-            },
-        }
-    }
-}
-
-impl From<SkillUseRule> for SkillUseRuleRecord {
-    fn from(rule: SkillUseRule) -> Self {
-        match rule {
-            SkillUseRule::SuccessfulLoadSatisfiesUse => Self::SuccessfulLoadSatisfiesUse,
-            SkillUseRule::SuccessfulLoadContradictsNonUse => Self::SuccessfulLoadContradictsNonUse,
-            SkillUseRule::NoSuccessfulLoadContradictsUse => Self::NoSuccessfulLoadContradictsUse,
-            SkillUseRule::NoSuccessfulLoadSatisfiesNonUse => Self::NoSuccessfulLoadSatisfiesNonUse,
-            SkillUseRule::LoadNotSettled => Self::LoadNotSettled,
-        }
-    }
-}
-
-impl From<FindingStatus> for FindingStatusRecord {
-    fn from(status: FindingStatus) -> Self {
-        match status {
-            FindingStatus::Satisfied => Self::Satisfied,
-            FindingStatus::Contradicted => Self::Contradicted,
-            FindingStatus::Unknown => Self::Unknown,
         }
     }
 }
