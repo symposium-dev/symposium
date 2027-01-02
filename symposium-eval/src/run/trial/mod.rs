@@ -10,6 +10,7 @@
 //! Symposium's evidence is gathered before grading, which needs it to tell the skill
 //! copies sync installed from the agent's own edits.
 
+mod assessment;
 mod phases;
 #[cfg(all(test, target_os = "linux"))]
 mod real;
@@ -26,7 +27,7 @@ use thiserror::Error;
 pub(crate) use sandbox::Sandbox;
 
 use super::{ApiKey, Batch, Configuration, Inputs, Machine, RunError};
-use crate::client::{ClientRunner, Ended, Execution};
+use crate::client::{ClientRunner, Execution};
 use crate::expect::config::ConfigChange;
 use crate::expect::decide::Expectations;
 use crate::grade::Grading;
@@ -195,7 +196,7 @@ impl Ran {
             | Self::Session { execution, .. }
             | Self::Graded { execution, .. } => execution,
         };
-        if matches!(execution.ended, Ended::NotLaunched(_)) {
+        if !execution.ended.launched() {
             return None;
         }
         Some(SessionOutput {

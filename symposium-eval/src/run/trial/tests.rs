@@ -52,6 +52,8 @@ enum Session {
     CannotStart,
     /// The sandbox starts, but the client exits before introducing a session.
     WrapperExits(i32),
+    /// The client introduces a session but exits unsuccessfully.
+    ClientExits(i32),
     /// Starts, but the runner loses supervision of its process tree.
     Unsupervised,
     /// Times out, but a descendant keeps an output pipe open.
@@ -176,6 +178,10 @@ fn play(session: Session, trial: &Trial, transcript: &Path) -> Result<Finished, 
     match session {
         Session::WrapperExits(code) => {
             fs::write(transcript, "").unwrap();
+            return Ok(exited(code));
+        }
+        Session::ClientExits(code) => {
+            fs::write(transcript, "finished\n").unwrap();
             return Ok(exited(code));
         }
         Session::TimesOut => return Ok(Finished::never_started()),
@@ -616,6 +622,24 @@ fn a_wrapper_exit_before_the_session_is_setup_failure_in_both_arms() {
             assert!(result["code"].is_null(), "{result:#}");
             assert_eq!(sandbox.grading_calls.get(), 0);
             assert!(!bench.trial_root(configuration).join("grading").exists());
+        }
+    }
+}
+
+#[test]
+fn exit_126_or_127_after_session_start_still_grades_the_submission() {
+    for code in [126, 127] {
+        for configuration in [Configuration::Baseline, Configuration::Symposium] {
+            let sandbox = Scripted::new(Session::ClientExits(code));
+            let result = Bench::new().result(configuration, &sandbox);
+
+            assert_eq!(result["session"]["ended"]["status"], "failed", "{result:#}");
+            assert_eq!(result["reached"]["phase"], "graded");
+            assert_eq!(sandbox.grading_calls.get(), 1);
+            match configuration {
+                Configuration::Baseline => assert!(result["expectations"].is_null()),
+                Configuration::Symposium => assert!(result["expectations"].is_object()),
+            }
         }
     }
 }
