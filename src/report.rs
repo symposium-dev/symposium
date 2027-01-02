@@ -92,6 +92,24 @@ pub enum ReportEvent {
         dest: String,
     },
 
+    InstallationStarted {
+        plugin: String,
+        installation: String,
+    },
+
+    InstallationInstalled {
+        plugin: String,
+        installation: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        built_from_source: Option<symposium_install::SourceBuild>,
+    },
+
+    InstallationFailed {
+        plugin: String,
+        installation: String,
+        error: String,
+    },
+
     /// A stale skill directory was removed.
     SkillRemoved { path: String },
 
@@ -265,6 +283,7 @@ impl ReportEvent {
                 outcome: DigestOutcome::Ineligible(_),
                 ..
             } | Self::RegistrySyncFailed { .. }
+                | Self::InstallationFailed { .. }
         )
     }
 
@@ -279,7 +298,8 @@ impl ReportEvent {
             | Self::RegistrySynced { .. }
             | Self::RegistrySyncFailed { .. }
             | Self::AgentListed { .. }
-            | Self::AgentNotChecked { .. } => true,
+            | Self::AgentNotChecked { .. }
+            | Self::InstallationFailed { .. } => true,
             Self::PluginConsidered { .. }
             | Self::SkillGroupConsidered { .. }
             | Self::SkillSourceSearched { .. }
@@ -296,11 +316,13 @@ impl ReportEvent {
             | Self::PluginEnabled { .. }
             | Self::PluginRemoved { .. }
             | Self::PluginTried { .. }
-            | Self::PluginTrialRemoved { .. } => false,
+            | Self::PluginTrialRemoved { .. }
+            | Self::InstallationStarted { .. }
+            | Self::InstallationInstalled { .. } => false,
         }
     }
 
-    fn format_human(&self) -> String {
+    pub fn format_human(&self) -> String {
         match self {
             Self::PluginConsidered {
                 plugin,
@@ -363,6 +385,43 @@ impl ReportEvent {
                 agent,
                 dest,
             } => format!("✅ installed plugin {plugin} for {agent} → {dest}"),
+            Self::InstallationStarted {
+                plugin,
+                installation,
+            } => format!(
+                "installing {installation} for the hooks of plugin {plugin}; without a prebuilt binary it is built from source, which can take minutes"
+            ),
+            Self::InstallationInstalled {
+                plugin,
+                installation,
+                built_from_source,
+            } => {
+                let installed =
+                    format!("installed {installation} for the hooks of plugin {plugin}");
+                match built_from_source {
+                    None => installed,
+                    Some(symposium_install::SourceBuild::BinstallMissing) => format!(
+                        "{installed}, built from source because cargo-binstall is not installed; \
+                         after `cargo install cargo-binstall` plugins that publish prebuilt \
+                         binaries install in seconds"
+                    ),
+                    Some(symposium_install::SourceBuild::NoPrebuiltBinary) => format!(
+                        "{installed}, built from source because cargo binstall found no \
+                         prebuilt binary for this platform"
+                    ),
+                    Some(symposium_install::SourceBuild::BinstallFailed) => {
+                        format!("{installed}, built from source because cargo binstall failed")
+                    }
+                    Some(_) => format!("{installed}, built from source"),
+                }
+            }
+            Self::InstallationFailed {
+                plugin,
+                installation,
+                error,
+            } => format!(
+                "could not install {installation} for the hooks of plugin {plugin}: {error}"
+            ),
             Self::SkillRemoved { path } => {
                 format!("➖ removed {path}")
             }
@@ -679,6 +738,31 @@ mod tests {
             event.format_human(),
             "Codex CLI not checked: `codex` is not on PATH"
         );
+    }
+
+    #[test]
+    fn quiet_keeps_a_failed_installation_on_stderr_and_drops_the_others() {
+        let plugin = || "helper-kit".to_string();
+        let installation = || "helper".to_string();
+        let failed = ReportEvent::InstallationFailed {
+            plugin: plugin(),
+            installation: installation(),
+            error: "cargo install failed".into(),
+        };
+        assert!(failed.is_result());
+        assert!(failed.human_to_stderr());
+
+        let started = ReportEvent::InstallationStarted {
+            plugin: plugin(),
+            installation: installation(),
+        };
+        let installed = ReportEvent::InstallationInstalled {
+            plugin: plugin(),
+            installation: installation(),
+            built_from_source: None,
+        };
+        assert!(!started.is_result());
+        assert!(!installed.is_result());
     }
 
     /// Only a digest goes to stdout from `plugin digest`; the reason there is

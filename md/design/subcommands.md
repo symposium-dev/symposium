@@ -74,7 +74,7 @@ The top-level CLI uses clap's `allow_external_subcommands`: unknown subcommands 
 
 1. Loads the plugin registry and the active workspace's crates.
 2. Walks active plugins for one whose `subcommands` map contains the typed name *and* whose subcommand-level `depends-on` predicate (if any) also matches.
-3. Resolves the subcommand's `command` through the installation pipeline — acquiring the binary if it isn't already cached, running any `install_commands`, processing `requirements`.
+3. Resolves the subcommand's `command` through the installation pipeline: acquiring the binary if it isn't already cached, running any `install_commands` that have not completed for the copy now cached (always, for an installation with no `source` or a `global` one), processing `requirements`.
 4. Execs the resolved `(executable, base_args ++ user_args)`, inheriting stdio.
 5. Returns the child's exit code as the `symposium` exit code. A signal-killed child becomes a generic failure.
 
