@@ -21,6 +21,8 @@ use tempfile::TempDir;
 use thiserror::Error;
 
 use super::{Done, RESULT_FILE};
+use crate::observe::file;
+use crate::observe::sync::{MAX_CACHE_ENTRIES, MAX_RECORD_BYTES, RETAINED_ROOT};
 use crate::run::Configuration;
 use crate::tree::{EntryKind, TreeEntry, WalkError};
 
@@ -118,6 +120,9 @@ impl Done {
             keeper.file(Path::new("evidence/hook-trace.jsonl"), "hook-trace.jsonl")?;
             keeper.tree(Path::new("evidence"), "evidence", |_| true)?;
             keeper.joined_logs(Path::new("home/.symposium/logs"), "symposium.log")?;
+            if self.session.is_some() {
+                keeper.sync_records(Path::new("home/.symposium/cache/workspaces"))?;
+            }
         }
         Ok(())
     }
@@ -316,6 +321,96 @@ impl<'a> Keeper<'a> {
             path: joined,
             source,
         })
+    }
+
+    /// Keeps only the bounded cache surface the sync observer reads.
+    ///
+    /// The destination root is created even for a missing or unreadable cache so a
+    /// complete-scan or root-gap source in `result.json` has a stable namespace. An
+    /// over-limit cache retains no arbitrary prefix: enumeration order must not decide
+    /// which agent-controlled records become evidence.
+    fn sync_records(&mut self, source: &Path) -> Result<(), RetainError> {
+        let destination = self.staging_dir().join(RETAINED_ROOT);
+        fs::create_dir(&destination).map_err(|source| create(&destination, source))?;
+
+        match self.inspect(source, RETAINED_ROOT) {
+            None => return Ok(()),
+            Some(EntryKind::Dir) => {}
+            Some(other) => {
+                self.skip(RETAINED_ROOT, &other.to_string());
+                return Ok(());
+            }
+        }
+
+        let directory = self.sources.path(source);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                self.skip(RETAINED_ROOT, &format!("cannot list: {error}"));
+                return Ok(());
+            }
+        };
+        let mut seen = 0;
+        let mut captured = Vec::with_capacity(MAX_CACHE_ENTRIES);
+        for entry in entries {
+            seen += 1;
+            if seen > MAX_CACHE_ENTRIES {
+                self.skip(
+                    RETAINED_ROOT,
+                    &format!("more than {MAX_CACHE_ENTRIES} cache entries"),
+                );
+                return Ok(());
+            }
+            match entry {
+                Ok(entry) => captured.push(entry.file_name()),
+                Err(error) => {
+                    self.skip(RETAINED_ROOT, &format!("cannot read an entry: {error}"));
+                }
+            }
+        }
+
+        let mut names = Vec::with_capacity(captured.len());
+        for name in captured {
+            match name.into_string() {
+                Ok(name) => names.push(name),
+                Err(_) => self.skip(RETAINED_ROOT, "entry name is not UTF-8"),
+            }
+        }
+        names.sort();
+
+        for name in names {
+            let entry = source.join(&name);
+            let shown = format!("{RETAINED_ROOT}/{name}");
+            match self.inspect(&entry, &shown) {
+                Some(EntryKind::Dir) => {}
+                None | Some(EntryKind::File | EntryKind::Other) => continue,
+                Some(EntryKind::Symlink) => {
+                    self.skip(&shown, "symlink");
+                    continue;
+                }
+            }
+            let state = entry.join("state.json");
+            let shown = format!("{shown}/state.json");
+            match self.inspect(&state, &shown) {
+                Some(EntryKind::File) => {}
+                None => continue,
+                Some(other) => {
+                    self.skip(&shown, &other.to_string());
+                    continue;
+                }
+            }
+            let bytes = match file::read(&self.sources.path(&state), MAX_RECORD_BYTES) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(error) => {
+                    self.skip(&shown, &format!("cannot read: {error}"));
+                    continue;
+                }
+            };
+            let path = self.copy_destination(&shown)?;
+            fs::write(&path, bytes).map_err(|source| RetainError::Copy { path, source })?;
+        }
+        Ok(())
     }
 
     fn listing(&mut self, source: &Path, name: &str) -> Option<Vec<TreeEntry>> {

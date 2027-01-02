@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::{GITIGNORE, GITIGNORE_CONTENTS, MARKER, relative, same_file};
-use crate::expect::file;
+use crate::observe::file;
 use crate::task::{BundleIdentity, SkillName};
 use crate::tree::{self, EntryKind, TreeEntry};
 

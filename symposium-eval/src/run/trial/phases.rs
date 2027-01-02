@@ -9,6 +9,7 @@ use crate::expect::config::{ConfigChange, Snapshot};
 use crate::expect::decide::{self, Outside, SymposiumTrial};
 use crate::expect::{SkillUse, ownership, skill_use};
 use crate::grade::{self, GradeError, GradeLimits, Grading, Submitted};
+use crate::observe::path::PathIdentity;
 use crate::result::SetupStep;
 use crate::run::allocate::NewTrial;
 use crate::run::client::Client;
@@ -21,6 +22,8 @@ struct Launch<B> {
     env: Vec<(OsString, OsString)>,
     /// The client's and Symposium's config as setup left it.
     snapshot: Snapshot,
+    /// The project's stable names before the agent can alter the trial.
+    project: PathIdentity,
 }
 
 impl Stopped {
@@ -65,7 +68,7 @@ impl<S: Sandbox> Driver<'_, S> {
         if matches!(execution.ended, Ended::NotLaunched(_)) {
             return Ran::Session { execution, changes };
         }
-        self.graded(&trial, client, execution, changes)
+        self.graded(&trial, client, &launch.project, execution, changes)
     }
 
     /// Writes the trial's policy, sets up Symposium for a Symposium trial, and runs the
@@ -87,10 +90,12 @@ impl<S: Sandbox> Driver<'_, S> {
         trial
             .check_before_launch(client, &env)
             .map_err(Stopped::at(SetupStep::Prelaunch))?;
+        let project = PathIdentity::before_launch(&trial.project());
         Ok(Launch {
             backend,
             env,
             snapshot,
+            project,
         })
     }
 
@@ -104,6 +109,7 @@ impl<S: Sandbox> Driver<'_, S> {
         &self,
         trial: &Trial,
         client: Client,
+        project: &PathIdentity,
         execution: Execution,
         changes: Vec<ConfigChange>,
     ) -> Ran {
@@ -126,7 +132,14 @@ impl<S: Sandbox> Driver<'_, S> {
                 activity: &execution.activity,
                 changes: &changes,
             };
-            decide::decide(symposium, client, facts, outside, self.uses(&execution))
+            decide::decide(
+                symposium,
+                client,
+                project,
+                facts,
+                outside,
+                self.uses(&execution),
+            )
         });
         Ran::Graded {
             execution,

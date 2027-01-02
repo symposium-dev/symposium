@@ -13,7 +13,8 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use super::{Verdict, file};
+use super::Verdict;
+use crate::observe::file;
 use crate::skill_md::{self, MAX_SKILL_MD};
 use crate::task::{SkillExpectations, SkillName};
 

@@ -1,4 +1,4 @@
-//! Opening a file the agent could have written.
+//! Opening a retained file the agent could have written.
 //!
 //! The checks run on the opened handle, so a path swapped for a link after a check
 //! cannot be followed.

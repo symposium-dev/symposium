@@ -1,0 +1,241 @@
+---
+source: symposium-eval/src/result/tests/mod.rs
+expression: result
+---
+{
+  "schema_version": 2,
+  "task": {
+    "name": "formatting",
+    "kind": "regression",
+    "content_hash": "[hash]"
+  },
+  "client": {
+    "name": "claude",
+    "version": "2.1.316"
+  },
+  "model": {
+    "name": "haiku",
+    "settings": {},
+    "reported": "claude-haiku-5-5"
+  },
+  "mode": "with-symposium",
+  "trial": 3,
+  "symposium": {
+    "version": "symposium 1.0.0",
+    "sha256": "[hash]",
+    "revision": null
+  },
+  "os": "linux x86_64",
+  "toolchain": "rustc 1.99.1",
+  "deadlines_secs": {
+    "setup": 120,
+    "agent": 600,
+    "grading": 300
+  },
+  "isolation": {
+    "mode": "enforced",
+    "srt_version": "0.0.81",
+    "config_changes": []
+  },
+  "reached": {
+    "phase": "graded"
+  },
+  "outcome": {
+    "result": "inconclusive"
+  },
+  "session": {
+    "ended": {
+      "status": "completed",
+      "error": null
+    },
+    "elapsed_secs": 1.5,
+    "usage": {
+      "status": "unknown"
+    },
+    "skill_loads": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "attempts": [
+        {
+          "skill": "rust-formatting",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": {
+            "call_line": 4,
+            "result_line": 5
+          }
+        }
+      ]
+    }
+  },
+  "code": {
+    "status": "graded",
+    "build": "pass",
+    "cargo_test_lib": "pass",
+    "hidden": {
+      "double": "pass"
+    },
+    "cargo_fmt_check": "pass",
+    "edits_outside_editable": []
+  },
+  "expectations": {
+    "skills": {
+      "rust-formatting": {
+        "installed": {
+          "verdict": "pass",
+          "evidence": "matching",
+          "evidence_verdict": "pass",
+          "concerns": []
+        },
+        "used": {
+          "status": "satisfied",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "satisfied",
+            "kind": "rule",
+            "rule": "successful_load_satisfies_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "loaded",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 4,
+                      "result_line": 5
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "hooks": {
+      "format-on-stop": {
+        "verdict": "inconclusive",
+        "evidence": "succeeded",
+        "evidence_verdict": "pass",
+        "concerns": [
+          {
+            "kind": "contradiction",
+            "reason": "extra_hook_records",
+            "detail": "records: 2, runs of Stop: 1"
+          }
+        ],
+        "event": "Stop",
+        "records": 2
+      }
+    },
+    "sync": {
+      "session_start": {
+        "verdict": "pass",
+        "evidence": "succeeded",
+        "evidence_verdict": "pass",
+        "concerns": []
+      },
+      "sync_recorded": {
+        "status": "unknown",
+        "ruleset_version": 1,
+        "proof": {
+          "status": "unknown",
+          "kind": "rule",
+          "rule": "cache_evidence_incomplete",
+          "premises": [
+            {
+              "status": "unknown",
+              "kind": "cache_finding",
+              "finding": "unknown",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "evidence_gap",
+                    "source": "sync-records/linked/state.json",
+                    "reason": "not_directory"
+                  }
+                },
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "evidence_gap",
+                    "source": "sync-records/unreadable/state.json",
+                    "reason": "unreadable"
+                  }
+                },
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "evidence_gap",
+                    "source": "sync-records/malformed/state.json",
+                    "reason": "malformed"
+                  }
+                },
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "evidence_gap",
+                    "source": "sync-records/relative/state.json",
+                    "reason": "relative_root"
+                  }
+                },
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "evidence_gap",
+                    "source": "sync-records",
+                    "reason": "scan_limit_exceeded"
+                  }
+                },
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "evidence_gap",
+                    "source": "sync-records",
+                    "reason": "unrepresentable_entry"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "observations": [],
+        "completeness": {
+          "status": "incomplete",
+          "gaps": [
+            {
+              "source": "sync-records/linked/state.json",
+              "reason": "not_directory"
+            },
+            {
+              "source": "sync-records/unreadable/state.json",
+              "reason": "unreadable"
+            },
+            {
+              "source": "sync-records/malformed/state.json",
+              "reason": "malformed"
+            },
+            {
+              "source": "sync-records/relative/state.json",
+              "reason": "relative_root"
+            },
+            {
+              "source": "sync-records",
+              "reason": "scan_limit_exceeded"
+            },
+            {
+              "source": "sync-records",
+              "reason": "unrepresentable_entry"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

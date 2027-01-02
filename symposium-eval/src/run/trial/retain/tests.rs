@@ -20,6 +20,10 @@ fn finished_trial(temp: &Path) -> PathBuf {
         ("session/claude.stderr.log", "errors"),
         ("evidence/hook-trace.jsonl", "trace"),
         ("evidence/hook-records.jsonl", "records"),
+        (
+            "home/.symposium/cache/workspaces/project-a/state.json",
+            r#"{"last-sync":null}"#,
+        ),
         // No final newline, which the joined log adds before the next header.
         ("home/.symposium/logs/symposium-1.log", "first"),
         ("home/.symposium/logs/symposium-2.log", "second\n"),
@@ -77,6 +81,7 @@ fn a_symposium_trial_keeps_what_the_rfd_lists() {
         ("response.txt", "done"),
         ("hook-trace.jsonl", "trace"),
         ("evidence/hook-records.jsonl", "records"),
+        ("sync-records/project-a/state.json", r#"{"last-sync":null}"#),
     ] {
         assert_eq!(read(&kept.join(path)), contents, "{path}");
     }
@@ -99,10 +104,71 @@ fn a_baseline_trial_keeps_no_symposium_evidence() {
         .retain(&kept)
         .unwrap();
 
-    for absent in ["hook-trace.jsonl", "evidence", "symposium.log"] {
+    for absent in [
+        "hook-trace.jsonl",
+        "evidence",
+        "symposium.log",
+        RETAINED_ROOT,
+    ] {
         assert!(!kept.join(absent).exists(), "{absent}");
     }
     assert!(kept.join("transcript.jsonl").is_file());
+}
+
+#[test]
+fn readable_sync_sources_name_the_raw_retained_files() {
+    use crate::observe::sync::{self, SyncObservation};
+
+    let temp = TempDir::new().unwrap();
+    let root = finished_trial(temp.path());
+    let cache = root.join("home/.symposium/cache/workspaces");
+    let malformed = cache.join("broken-a/state.json");
+    fs::create_dir_all(malformed.parent().unwrap()).unwrap();
+    fs::write(&malformed, "not json").unwrap();
+    let records = sync::read(&root.join("home"), &cache);
+    let kept = temp.path().join("kept");
+
+    done(&root, Configuration::Symposium, true)
+        .retain(&kept)
+        .unwrap();
+
+    for observation in records.observations() {
+        let source = match observation {
+            SyncObservation::NotYet { source } | SyncObservation::Successful { source, .. } => {
+                source
+            }
+        };
+        assert!(kept.join(source.as_str()).is_file(), "{}", source.as_str());
+    }
+    for gap in records.completeness().gaps() {
+        if gap.reason == crate::observe::sync::GapReason::Malformed {
+            assert!(
+                kept.join(gap.source.as_str()).is_file(),
+                "{}",
+                gap.source.as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn an_over_limit_sync_cache_retains_no_arbitrary_prefix() {
+    let temp = TempDir::new().unwrap();
+    let root = finished_trial(temp.path());
+    let cache = root.join("home/.symposium/cache/workspaces");
+    for index in 1..=MAX_CACHE_ENTRIES {
+        let state = cache.join(format!("workspace-{index:03}/state.json"));
+        fs::create_dir_all(state.parent().unwrap()).unwrap();
+        fs::write(state, r#"{"last-sync":null}"#).unwrap();
+    }
+    let kept = temp.path().join("kept");
+
+    done(&root, Configuration::Symposium, true)
+        .retain(&kept)
+        .unwrap();
+
+    assert_eq!(fs::read_dir(kept.join(RETAINED_ROOT)).unwrap().count(), 0);
+    assert!(read(&kept.join(SKIPPED_FILE)).contains("more than 64 cache entries"));
 }
 
 #[test]

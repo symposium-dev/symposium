@@ -12,7 +12,8 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::calls::{CallResult, ToolCall};
-use crate::client::{InstalledSkill, paths};
+use crate::client::InstalledSkill;
+use crate::observe::path;
 use crate::observe::skill::{
     AttemptResult, Completeness, EvidenceGap, LoadMethod, SkillLoadAttempt, SkillLoads,
 };
@@ -100,7 +101,7 @@ impl<'a> Skills<'a> {
             }
             "Read" => {
                 let ReadInput { file_path } = ReadInput::deserialize(&*call.input).map_err(drop)?;
-                let read = paths::lexical_absolute(&call.cwd, Path::new(&file_path)).ok_or(())?;
+                let read = path::lexical_absolute(&call.cwd, Path::new(&file_path)).ok_or(())?;
                 Ok(self
                     .position(|index| self.skills[index].matches_skill_md(&read))
                     .map(|index| (index, LoadMethod::FileRead)))

@@ -10,6 +10,12 @@ use crate::expect::crosscheck::{Concern, Reason};
 #[derive(Debug, Serialize)]
 pub(super) struct ConcernRecord {
     kind: ConcernKind,
+    #[serde(flatten)]
+    reason: ReasonRecord,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct ReasonRecord {
     reason: ReasonCode,
     detail: String,
 }
@@ -48,6 +54,14 @@ impl From<&Concern> for ConcernRecord {
         };
         Self {
             kind,
+            reason: ReasonRecord::from(reason),
+        }
+    }
+}
+
+impl From<&Reason> for ReasonRecord {
+    fn from(reason: &Reason) -> Self {
+        Self {
             reason: ReasonCode::from(reason),
             detail: capped(detail(reason)),
         }

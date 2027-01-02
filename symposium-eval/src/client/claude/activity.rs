@@ -11,7 +11,8 @@ use std::path::Path;
 use serde::Deserialize;
 
 use super::calls::{Calls, Scope, ToolCall};
-use crate::client::{CappedText, FileMutation, ObservedPath, ShellCommand, ToolActivity, paths};
+use crate::client::{CappedText, FileMutation, ObservedPath, ShellCommand, ToolActivity};
+use crate::observe::path;
 
 /// More of a command than a reader of results needs; the rest is only counted.
 const MAX_COMMAND: usize = 4 * 1024;
@@ -75,7 +76,7 @@ fn kind(call: &ToolCall) -> Kind {
     let input = &*call.input;
     let path = |reported: Option<String>| match reported {
         Some(reported) => {
-            let resolved = paths::lexical_absolute(&call.cwd, Path::new(&reported));
+            let resolved = path::lexical_absolute(&call.cwd, Path::new(&reported));
             ObservedPath::Readable { reported, resolved }
         }
         None => ObservedPath::Unreadable,

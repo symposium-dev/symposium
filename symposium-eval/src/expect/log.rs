@@ -9,8 +9,9 @@ use std::path::Path;
 
 use serde::de::DeserializeOwned;
 
-use super::{Verdict, file};
+use super::Verdict;
 use crate::jsonl::{self, Line};
+use crate::observe::file;
 
 /// Larger than any log a session leaves; a hook trace can reach megabytes.
 pub(crate) const MAX_LOG: u64 = 64 * 1024 * 1024;

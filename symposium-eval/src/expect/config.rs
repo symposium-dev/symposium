@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::file;
+use crate::observe::file;
 use crate::run::client::Client;
 use crate::run::setup::SYMPOSIUM_CONFIG;
 

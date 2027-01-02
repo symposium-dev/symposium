@@ -293,6 +293,7 @@ results/store-durability/claude/<batch>/
     ...                  # as above, plus:
     hook-trace.jsonl
     evidence/
+    sync-records/       # bounded raw state.json files used by sync_recorded
     symposium.log
 ```
 
@@ -373,13 +374,47 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
     "hooks": {},
     "sync": {
       "session_start": { "verdict": "pass", "evidence": "succeeded", "evidence_verdict": "pass", "concerns": [] },
-      "sync_recorded": { "verdict": "pass", "evidence": "recorded", "evidence_verdict": "pass", "concerns": [] }
+      "sync_recorded": {
+        "status": "satisfied",
+        "ruleset_version": 1,
+        "proof": {
+          "status": "satisfied",
+          "kind": "rule",
+          "rule": "matching_record_satisfies_sync",
+          "premises": [
+            {
+              "status": "satisfied",
+              "kind": "cache_finding",
+              "finding": "recorded",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "record",
+                    "source": "sync-records/store-durability-a/state.json"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "observations": [
+          {
+            "kind": "successful",
+            "source": "sync-records/store-durability-a/state.json",
+            "root": "/trial/project"
+          }
+        ],
+        "completeness": { "status": "complete", "source": "sync-records" }
+      }
     }
   }
 }
 ```
 
 `session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. A skill-use expectation's proof then retains the rule, derived load finding, and exact attempt, terminal line, or gaps behind that finding. Only derivation steps have statuses; evidence is a known, status-free leaf, even when it explains why a step's result is unknown. An `attempted` finding cites both the failed attempt and the terminal line, because the latter proves that no later successful load was hidden.
+
+`sync.sync_recorded` likewise keeps the cache observations separate from the claim derived from them. Its proof retains the rule, the inferred cache finding, and the record, complete scan, or evidence gaps supporting that finding. If an outside observation contradicts or weakens the agent-writable cache evidence, the same proof retains an `evidence_integrity` step and leaves the claim `unknown`; the step names the derived reason, and its status-free leaf keeps the hook record, tool activity, or config change from which that reason was inferred. There is no second concern-based verdict beside the proof. Source paths are relative to the retained trial result. Readable `state.json` files used by the finding are copied under `sync-records/`; gaps name either the attempted path there or that collection's root when no exact entry can be represented.
 
 The batch's `benchmark.json`:
 

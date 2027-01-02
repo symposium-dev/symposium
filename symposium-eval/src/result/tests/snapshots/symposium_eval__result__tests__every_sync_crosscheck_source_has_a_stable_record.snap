@@ -1,0 +1,268 @@
+---
+source: symposium-eval/src/result/tests/mod.rs
+expression: result
+---
+{
+  "schema_version": 2,
+  "task": {
+    "name": "formatting",
+    "kind": "regression",
+    "content_hash": "[hash]"
+  },
+  "client": {
+    "name": "claude",
+    "version": "2.1.316"
+  },
+  "model": {
+    "name": "haiku",
+    "settings": {},
+    "reported": "claude-haiku-5-5"
+  },
+  "mode": "with-symposium",
+  "trial": 3,
+  "symposium": {
+    "version": "symposium 1.0.0",
+    "sha256": "[hash]",
+    "revision": null
+  },
+  "os": "linux x86_64",
+  "toolchain": "rustc 1.99.1",
+  "deadlines_secs": {
+    "setup": 120,
+    "agent": 600,
+    "grading": 300
+  },
+  "isolation": {
+    "mode": "enforced",
+    "srt_version": "0.0.81",
+    "config_changes": []
+  },
+  "reached": {
+    "phase": "graded"
+  },
+  "outcome": {
+    "result": "inconclusive"
+  },
+  "session": {
+    "ended": {
+      "status": "completed",
+      "error": null
+    },
+    "elapsed_secs": 1.5,
+    "usage": {
+      "status": "unknown"
+    },
+    "skill_loads": {
+      "completeness": {
+        "status": "complete",
+        "ending_line": 8
+      },
+      "attempts": [
+        {
+          "skill": "rust-formatting",
+          "method": "skill_tool",
+          "result": "succeeded",
+          "source": {
+            "call_line": 4,
+            "result_line": 5
+          }
+        }
+      ]
+    }
+  },
+  "code": {
+    "status": "graded",
+    "build": "pass",
+    "cargo_test_lib": "pass",
+    "hidden": {
+      "double": "pass"
+    },
+    "cargo_fmt_check": "pass",
+    "edits_outside_editable": []
+  },
+  "expectations": {
+    "skills": {
+      "rust-formatting": {
+        "installed": {
+          "verdict": "pass",
+          "evidence": "matching",
+          "evidence_verdict": "pass",
+          "concerns": []
+        },
+        "used": {
+          "status": "satisfied",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "satisfied",
+            "kind": "rule",
+            "rule": "successful_load_satisfies_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "loaded",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 4,
+                      "result_line": 5
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    "hooks": {
+      "format-on-stop": {
+        "verdict": "inconclusive",
+        "evidence": "succeeded",
+        "evidence_verdict": "pass",
+        "concerns": [
+          {
+            "kind": "contradiction",
+            "reason": "extra_hook_records",
+            "detail": "records: 2, runs of Stop: 1"
+          }
+        ],
+        "event": "Stop",
+        "records": 2
+      }
+    },
+    "sync": {
+      "session_start": {
+        "verdict": "pass",
+        "evidence": "succeeded",
+        "evidence_verdict": "pass",
+        "concerns": []
+      },
+      "sync_recorded": {
+        "status": "unknown",
+        "ruleset_version": 1,
+        "proof": {
+          "status": "unknown",
+          "kind": "rule",
+          "rule": "evidence_contested",
+          "premises": [
+            {
+              "status": "satisfied",
+              "kind": "cache_finding",
+              "finding": "recorded",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "record",
+                    "source": "sync-records/project-a/state.json"
+                  }
+                }
+              ]
+            },
+            {
+              "status": "unknown",
+              "kind": "evidence_integrity",
+              "reason": "hook_record_incomplete",
+              "detail": "SessionStart",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "hook_record",
+                    "event": "SessionStart",
+                    "results": [],
+                    "complete": false
+                  }
+                }
+              ]
+            },
+            {
+              "status": "unknown",
+              "kind": "evidence_integrity",
+              "reason": "activity_incomplete",
+              "detail": "",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "activity_incomplete"
+                  }
+                }
+              ]
+            },
+            {
+              "status": "unknown",
+              "kind": "evidence_integrity",
+              "reason": "unplaced_mutation",
+              "detail": "state.json (Missing)",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "mutation",
+                    "path": {
+                      "status": "readable",
+                      "reported": "state.json",
+                      "resolved": null
+                    },
+                    "result": "missing"
+                  }
+                }
+              ]
+            },
+            {
+              "status": "unknown",
+              "kind": "evidence_integrity",
+              "reason": "command_truncated",
+              "detail": "18 of 28 bytes kept (Failed)",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "command",
+                    "text": {
+                      "prefix": "touch $SYNC_RECORD",
+                      "original_bytes": 28
+                    },
+                    "result": "failed"
+                  }
+                }
+              ]
+            },
+            {
+              "status": "unknown",
+              "kind": "evidence_integrity",
+              "reason": "config_changed",
+              "detail": "Project .claude/settings.local.json Modified",
+              "premises": [
+                {
+                  "kind": "evidence",
+                  "source": {
+                    "kind": "config_change",
+                    "root": "project",
+                    "file": ".claude/settings.local.json",
+                    "change": "modified"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "observations": [
+          {
+            "kind": "successful",
+            "source": "sync-records/project-a/state.json",
+            "root": "/trial/project"
+          }
+        ],
+        "completeness": {
+          "status": "complete",
+          "source": "sync-records"
+        }
+      }
+    }
+  }
+}
