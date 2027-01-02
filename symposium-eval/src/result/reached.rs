@@ -4,7 +4,6 @@ use serde::Serialize;
 
 use super::session::SessionRecord;
 use super::{Reached, ResultError, SetupStep, sanitized};
-use crate::client::{Ended, Execution};
 use crate::expect::config::ConfigChange;
 use crate::expect::decide::Expectations;
 use crate::grade::Grading;
@@ -92,12 +91,12 @@ impl<'a> Reached<'a> {
                     Ok(())
                 };
             }
-            Self::Session { execution, .. } => (launched(execution), false),
+            Self::Session { execution, .. } => (execution.ended.launched(), false),
             Self::Graded { execution, .. } => {
                 if !execution.ended.containment_is_certain() {
                     return Err(ResultError::SessionContainment { certain: false });
                 }
-                (launched(execution), true)
+                (execution.ended.launched(), true)
             }
             Self::Setup { .. } => return Ok(()),
         };
@@ -156,10 +155,6 @@ impl<'a> Reached<'a> {
             Self::Setup { .. } => None,
         }
     }
-}
-
-fn launched(execution: &Execution) -> bool {
-    !matches!(execution.ended, Ended::NotLaunched(_))
 }
 
 impl From<Reached<'_>> for ReachedRecord {

@@ -201,6 +201,14 @@ pub(crate) struct Execution {
     pub(crate) summary: Summary,
 }
 
+/// What the driver may do with the workspace after the client returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionEligibility {
+    Uncontained,
+    NotLaunched,
+    Assessable,
+}
+
 #[derive(Debug)]
 pub(crate) enum Ended {
     /// The client finished without an error. This says nothing about the code.
@@ -224,15 +232,30 @@ pub(crate) enum Ended {
 }
 
 impl Ended {
-    /// Whether every process that could still change the trial was proved stopped.
-    pub(crate) fn containment_is_certain(&self) -> bool {
-        !matches!(
-            self,
+    /// Eligibility depends on containment and launch, not on session success.
+    pub(crate) fn eligibility(&self) -> SessionEligibility {
+        match self {
             Self::Unsupervised(_)
-                | Self::TimedOut {
-                    after_deadline: Some(_)
-                }
-        )
+            | Self::TimedOut {
+                after_deadline: Some(_),
+            } => SessionEligibility::Uncontained,
+            Self::NotLaunched(_) => SessionEligibility::NotLaunched,
+            Self::Completed
+            | Self::Failed(_)
+            | Self::Unreadable(_)
+            | Self::Mismatched(_)
+            | Self::TimedOut {
+                after_deadline: None,
+            } => SessionEligibility::Assessable,
+        }
+    }
+
+    pub(crate) fn containment_is_certain(&self) -> bool {
+        self.eligibility() != SessionEligibility::Uncontained
+    }
+
+    pub(crate) fn launched(&self) -> bool {
+        self.eligibility() != SessionEligibility::NotLaunched
     }
 }
 
