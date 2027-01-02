@@ -259,7 +259,7 @@ fn inspect_host(
     var: &impl Fn(&str) -> Option<OsString>,
 ) -> anyhow::Result<PreparedHost> {
     let api_key = credential::claude(var)?;
-    credential::preflight(api_key.name(), var)?;
+    credential::preflight(&api_key, var)?;
     let path = var("PATH").context("PATH is not set")?;
     let srt = host::srt(&path)?;
     let machine = Machine::new(Vec::new(), &checkout.root, &host::sysroot()?)?;
@@ -403,6 +403,30 @@ fn stage(
         .with_context(|| format!("cannot stage `{name}`"))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+fn credential_server(status: &'static str, headers: &'static [&'static str]) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0; 4096];
+        let n = stream.read(&mut buf).unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]);
+        for header in headers {
+            assert!(
+                request.lines().any(|line| line == *header),
+                "missing {header}"
+            );
+        }
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+    });
+    url
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,19 +434,10 @@ mod tests {
     #[test]
     #[cfg(target_os = "linux")]
     fn a_rejected_credential_stops_before_a_batch_starts() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.read(&mut [0; 4096]);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-            }
-        });
+        let url = super::credential_server(
+            "401 Unauthorized",
+            &["authorization: Bearer sk-ant-oat01-invalid"],
+        );
         let temp = tempfile::TempDir::new().unwrap();
         let eval_root = temp.path().join("eval");
         let request = Request {

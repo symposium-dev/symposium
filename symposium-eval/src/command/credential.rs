@@ -35,7 +35,11 @@ pub(crate) fn claude(var: impl Fn(&str) -> Option<OsString>) -> Result<ApiKey, C
     }
 }
 
-pub(crate) fn preflight(name: &str, var: &impl Fn(&str) -> Option<OsString>) -> anyhow::Result<()> {
+pub(crate) fn preflight(
+    key: &ApiKey,
+    var: &impl Fn(&str) -> Option<OsString>,
+) -> anyhow::Result<()> {
+    let name = key.name();
     let node = super::host::require(&var("PATH").context("PATH is not set")?, "node")?;
     let url = format!("https://{}/v1/models", super::CLAUDE_API_HOST);
     #[cfg(test)]
@@ -55,7 +59,7 @@ fetch(url, {headers, redirect: 'error', signal: AbortSignal.timeout(15000)})
   .catch(() => process.exit(1));",
         ])
         .args([name, url.as_str()])
-        .env(name, var(name).unwrap_or_default())
+        .env(name, key.value())
         .output()
         .context("cannot run node to check the credential")?;
     let status = String::from_utf8_lossy(&output.stdout);

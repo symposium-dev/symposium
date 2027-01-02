@@ -62,17 +62,7 @@ impl Scenario {
 
     fn run(&self) {
         // Answer the credential check locally; the stand-in's key is not real.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        std::thread::spawn(move || {
-            use std::io::{Read, Write};
-            if let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.read(&mut [0; 4096]);
-                let _ = stream.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                );
-            }
-        });
+        let url = super::credential_server("200 OK", &["x-api-key: sk-test"]);
         run(&self.request, &self.checkout, |name| match name {
             "PATH" => Some(self.path.clone()),
             "ANTHROPIC_API_KEY" => Some(OsString::from("sk-test")),
