@@ -242,9 +242,12 @@ impl CachedInstallation {
             .to_str()
             .unwrap()
             .to_owned();
-        let cache =
-            get_binary_cache_dir(&context, TOOL, &git_cache_version(&git_url, Some("1.0.0")))
-                .unwrap();
+        let cache = get_binary_cache_dir(
+            &context,
+            TOOL,
+            &git_cache_version(&git_url, Some("1.0.0"), None),
+        )
+        .unwrap();
         let executable = cache.join("bin").join(platform_binary_exe(TOOL));
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         // Reuse a native executable on every platform; --list never runs its tests.
@@ -293,7 +296,7 @@ impl CachedInstallation {
         get_binary_cache_dir(
             &self.context,
             TOOL,
-            &git_cache_version(&self.git_url, Some(version)),
+            &git_cache_version(&self.git_url, Some(version), None),
         )
         .unwrap()
     }

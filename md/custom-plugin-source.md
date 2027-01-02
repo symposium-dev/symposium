@@ -37,6 +37,8 @@ name = "my-company"
 git = "git@gitlab.mycompany.com:platform/symposium-plugins.git"
 ```
 
+To read a branch other than the default one, or a tag, add `branch = "stable"` or `tag = "v1.0"` to the entry.
+
 Run `symposium plugin sync my-company` once after adding it. [Git registries](./reference/configuration.md#git-registries) explains how Symposium authenticates and when it refreshes the registry.
 
 We recommend creating a CI tool that runs [`symposium plugin validate`](./reference/symposium-plugin.md) on your repository with every PR to ensure it is properly formatted.
