@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use expect_test::expect;
 use symposium_sdk::manifest::RawPluginManifest;
 
-use crate::config::UseEntry;
+use crate::config::{PluginRef, UseEntry};
 use crate::pm::{ANY_VERSION, PackageId, PluginKind, UnvalidatedPlugin};
 use crate::predicate::PredicateSet;
 use crate::skills::Skill;
@@ -33,8 +33,8 @@ fn registry(name: &str, gate: &str) -> Plugin {
     )
 }
 
-fn global(name: &str) -> UseEntry {
-    UseEntry::Global(name.into())
+fn global(pm: &str, name: &str) -> UseEntry {
+    UseEntry::global(PluginRef::new(pm, name))
 }
 
 fn skill(name: &str, origin: &str, skill_md: &Path, plugin_index: usize) -> SkillWithGroupContext {
@@ -52,6 +52,7 @@ fn skill(name: &str, origin: &str, skill_md: &Path, plugin_index: usize) -> Skil
 
 fn plugin(name: &str, skills: Vec<SkillWithGroupContext>) -> PluginSkills {
     PluginSkills {
+        owner: PackageId::any_version("test", name),
         name: name.into(),
         version: UNVERSIONED.into(),
         skills,
@@ -103,35 +104,41 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
     crate_plugin.manifest.name = "a-tools".into();
     let mut member = registry("house-style", "");
     member.origin = crate::plugins::PluginOrigin::Workspace;
-    let workspace_use = UseEntry::Workspace {
-        name: "dormant-guide".into(),
-        workspace: "/ws".into(),
-    };
+    let workspace_use = UseEntry::scoped(
+        PluginRef::new("user-plugins", "dormant-guide"),
+        "/ws".into(),
+    );
     let always = || registry("always-guide", "depends-on = [\"*\"]");
 
     let cases = [
         (
             "global use on a dormant registry plugin",
             registry("dormant-guide", ""),
-            vec![global("dormant-guide")],
+            vec![global("user-plugins", "dormant-guide")],
             true,
         ),
         (
             "global use on a registry plugin active by its own gate",
             always(),
-            vec![global("always-guide")],
+            vec![global("user-plugins", "always-guide")],
             true,
         ),
         (
             "global use on a crate, by its crate name",
             crate_plugin,
-            vec![global("crate-a")],
+            vec![global("cargo", "crate-a")],
             true,
         ),
         (
             "global use on a registry plugin, spelled the way a crate name folds",
             registry("dormant-guide", ""),
-            vec![global("dormant_guide")],
+            vec![global("user-plugins", "dormant_guide")],
+            false,
+        ),
+        (
+            "qualified global use leaves another PM's plugin alone",
+            always(),
+            vec![global("cargo", "always-guide")],
             false,
         ),
         (
@@ -144,7 +151,7 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
         (
             "workspace member named by a global use",
             member,
-            vec![global("house-style")],
+            vec![global("user-plugins", "house-style")],
             false,
         ),
     ];
@@ -155,12 +162,8 @@ async fn only_a_global_use_entry_naming_the_plugin_installs_it_for_the_user() {
             used,
             ..Default::default()
         };
-        let used = globally_used(&config, &pms, std::slice::from_ref(&plugin)).await;
-        assert_eq!(
-            installs_globally(&pms, &used, &plugin).await,
-            expected,
-            "{label}"
-        );
+        let selected = installed_for_user(&config, &pms, [&plugin]).await;
+        assert_eq!(!selected.is_empty(), expected, "{label}");
     }
 }
 
@@ -171,12 +174,12 @@ async fn a_global_use_naming_a_registry_plugin_leaves_a_crate_of_that_name() {
     let (cargo, _) = crate::test_utils::FakeCargo::instance(&["crate_a"], &[]);
     let pms = PmRegistry::new(vec![cargo]);
     let config = PluginsConfig {
-        used: vec![global("crate_a")],
+        used: vec![global("user-plugins", "crate_a")],
         ..Default::default()
     };
-    let used = globally_used(&config, &pms, std::slice::from_ref(&registry_plugin)).await;
-    assert!(installs_globally(&pms, &used, &registry_plugin).await);
-    assert!(!installs_globally(&pms, &used, &crate_plugin).await);
+    let selected = installed_for_user(&config, &pms, [&registry_plugin, &crate_plugin]).await;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].canonical, registry_plugin.canonical);
 }
 
 #[test]

@@ -5,8 +5,8 @@ Enable a plugin by name, and sync it into the workspace immediately.
 ## Usage
 
 ```bash
-symposium use <NAME> [--global]
-symposium use <NAME> --remove [--global]
+symposium use <NAME> [--pm <PM>] [--global]
+symposium use <NAME> --remove [--pm <PM>] [--global]
 ```
 
 ## Options
@@ -14,6 +14,7 @@ symposium use <NAME> --remove [--global]
 | Flag | Description |
 |------|-------------|
 | `<NAME>` | Plugin or crate name to enable |
+| `--pm <PM>` | Select a package manager or registry by its configured name |
 | `--global` | Enable for every workspace instead of just the current one, and install it for you rather than per project |
 | `--remove` | Drop a previously recorded enablement or consent answer instead of adding one |
 
@@ -25,9 +26,9 @@ symposium use <NAME> --remove [--global]
 ```toml
 [plugins]
 use = [
-  "everywhere-plugin",                                                  # --global
-  { name = "crate-a", repository = "/home/me/my-project/.git" },        # default, in a git repository
-  { name = "crate-b", workspace = "/home/me/scratch" },                 # default, outside git
+  { pm = "user-plugins", name = "everywhere-plugin" },                # --global
+  { pm = "cargo", name = "crate-a", repository = "/home/me/my-project/.git" },
+  { pm = "cargo", name = "crate-b", workspace = "/home/me/scratch" },  # outside git
 ]
 ```
 
@@ -93,14 +94,16 @@ trusting its curation. `use`-ing it is a no-op and reports as such, unless
 Enablement is not activation: `use` only adds to what *may* run. The plugin's
 own [predicates](./predicates.md) still decide when it applies.
 
-The name must name a package before it is recorded: a registry plugin (matched
-exactly), a workspace dependency, or a crate on crates.io (matched the way
-cargo matches crate names, so `widget-lib` and `widget_lib` are the same).
-When a registry plugin and a crate share the name, the registry plugin wins.
-Otherwise the command fails with `no package named <NAME>` and writes nothing.
-Use [`symposium search`](./symposium-search.md) to find the right name.
-The entry records the name the package goes by, so `symposium use widget_lib`
-records `widget-lib`.
+The command accepts a bare name as a query and looks in configured registries,
+then workspace dependencies, then through configured ecosystem package
+managers. Each package manager interprets its own names. For example, Cargo
+treats `widget-lib` and `widget_lib` as the same crate. If more than one
+package manager offers the name at the first matching step, use `--pm <PM>` to
+choose one. Also specify `--pm` if a registry or a competing package manager
+cannot be read. Otherwise a failed lookup could route approval to a different
+package of the same name. For both global and workspace grants, the command writes the selected
+`pm` and the `name` it reports. See [`[plugins]`](./configuration.md#plugins)
+for how to update entries saved by older releases.
 
 A crate the [audits list](./audits.md#revocations) revokes cannot be enabled:
 `use` fails with the revocation and its reason (for example ``revoked by the
@@ -120,7 +123,8 @@ sync that follows reaps the plugin's installed skills and unregisters the MCP
 servers symposium registered for it, from your user-level agent files and this
 workspace's, unless a plugin still enabled declares a server of the same name.
 Outside a workspace, `--remove --global` removes what was installed for you,
-MCP servers included.
+MCP servers included. A user-level server stays while another grant covers
+its provider, even if that grant applies in a different workspace.
 
 It also forgets the answer the [consent prompt](./symposium-sync.md#consent-prompt)
 recorded for the name, its `[plugins] auto-enable` or `[plugins] disable`
@@ -129,7 +133,8 @@ workspace. A registry plugin of the same name does not hide the answer about
 the dependency, whose MCP servers are unregistered too. Unless another entry,
 such as a `use` entry or `"*"`, still covers it, the dependency is then
 undecided again, so the next interactive `symposium sync` asks about it. A
-`"*"` entry is left alone. With no `use` entry in that scope and no
+`"*"` entry is left alone. With `--pm`, only decisions explicitly scoped to
+that package manager are forgotten. With no `use` entry in that scope and no
 `auto-enable` or `disable` entry naming the plugin, the command is an error
 rather than a silent success.
 

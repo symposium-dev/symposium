@@ -121,7 +121,7 @@ Defines additional registries: directories or repositories offering plugins. Eac
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `name` | string | *(required)* | A name for this registry. Used in logs and cache paths, and to attribute the plugins loaded from it. |
+| `name` | string | *(required)* | A unique name for this registry. Choose one distinct from other registries, package managers (including `cargo`) and the reserved workspace source `(workspace)`. |
 | `git` | string | — | Repository URL. Fetched and cached under `~/.symposium/cache/plugin-sources/`, then read as a local directory. |
 | `path` | string | — | Local directory containing plugins. Relative paths are resolved from `~/.symposium/`. |
 | `auto-update` | bool | `true` | Check for updates on startup. Only applies to `git` registries. |
@@ -174,7 +174,7 @@ Keep both binaries from the same installation. An older Cargo PM can discard a m
 | `command` | string | *(required)* | The binary to run. A bare name is looked up on `PATH`. |
 | `args` | array of strings | `[]` | Extra arguments passed before the protocol takes over. |
 
-A package manager reports the plugins embedded in your dependencies, and those are **not** trusted: depending on a package does not let its author add anything to your agent. They go through the same consent as crate dependencies: see [`[plugins]`](#plugins). A package manager that fails to start, or misbehaves, contributes nothing and is logged; it never breaks a sync or a hook. While one has failed, sync leaves installed skills in place rather than removing what it did not hear about. Each package manager is given a cache directory of its own, `pm/<name>` under Symposium's cache directory, when it starts.
+A package manager reports the plugins embedded in your dependencies, and those are **not** trusted: depending on a package does not let its author add anything to your agent. They go through the same consent as crate dependencies: see [`[plugins]`](#plugins). A package manager that fails to start, or misbehaves, contributes nothing and is logged; it never breaks a sync or a hook. If a PM fails, sync preserves previously installed skills unless their owner is explicitly disabled or revoked. Each package manager is given a cache directory of its own, `pm/<name>` under Symposium's cache directory, when it starts.
 
 ## `[plugins]`
 
@@ -188,22 +188,34 @@ Trust follows whoever supplies the *content*, not the package the content is abo
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `auto-enable` | array of strings | `[]` | Dependency names whose embedded plugins load without being asked about. `"*"` pre-consents to every dependency. |
-| `use` | array | `[]` | Plugins enabled deliberately. Each entry is either a plain name (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or scoped to one workspace: `{ name = "...", repository = "/path/.git", path = "sub/dir" }` in a git repository (enabled in the workspace at `path` of every worktree of the repository whose shared git directory is `repository`; `path` is left out for the checkout root), or `{ name = "...", workspace = "/path" }` outside one (a workspace for which `git` finds no repository, which includes one mounted from another filesystem beneath a repository unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set, and one cut off from the repository around it by a directory listed in `GIT_CEILING_DIRECTORIES`; enabled while working in that workspace root, and in the same workspace of its other worktrees once it is in a git repository). |
-| `disable` | array of strings | `[]` | Names that must never be enabled. Takes precedence over `auto-enable`, including over `"*"`. A crate that is both disabled and [revoked](./audits.md#revocations) counts as declined. |
+| `auto-enable` | array of plugins | `[]` | Dependencies whose embedded plugins load without being asked about. `"*"` pre-consents to every dependency. |
+| `use` | array of plugins | `[]` | Plugins enabled deliberately. Each entry is either an unscoped plugin (enabled in every workspace, and installed for you as a plugin directory on the agents that support it) or scoped to one workspace: `{ pm = "cargo", name = "...", repository = "/path/.git", path = "sub/dir" }` in a git repository (enabled in the workspace at `path` of every worktree of the repository whose shared git directory is `repository`; `path` is left out for the checkout root), or `{ pm = "cargo", name = "...", workspace = "/path" }` outside one (a workspace for which `git` finds no repository, which includes one mounted from another filesystem beneath a repository unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set, and one cut off from the repository around it by a directory listed in `GIT_CEILING_DIRECTORIES`; enabled while working in that workspace root, and in the same workspace of its other worktrees once it is in a git repository). |
+| `disable` | array of plugins | `[]` | Plugins that must never be enabled. Takes precedence over `auto-enable`, including over `"*"`, and over `use`. A crate that is also [revoked](./audits.md#revocations) counts as declined. |
 
-Each name is matched by the package manager its package comes from: a crate name the way cargo matches it, hyphen/underscore-insensitively (`widget-lib` and `widget_lib` are the same entry), and a registry plugin's name exactly. A `use` name that names both a registry plugin and a crate (a dependency or one on crates.io) means the registry plugin only, so it does not also consent to that crate's embedded plugin, and a `use` name no package manager has enables nothing.
+Each named `use` or `auto-enable` entry needs both `pm` and `name`. Approving a Cargo crate should never enable a same-named npm package in another workspace. A bare `disable` entry turns off that name across all package managers. The explicit wildcard `"*"` covers all managers unless you specify a `pm`.
+
+If an older release saved `auto-enable = ["widget-lib"]` for a Cargo crate, change it to `auto-enable = [{ pm = "cargo", name = "widget-lib" }]`. Add `pm` to existing `use` entries too, keeping any workspace or repository fields. Until you add the missing `pm` fields, Symposium ignores those grants, honors `disable`, and refuses to sync or rewrite the config.
+
+A PM-qualified `disable` entry must name an active package manager or registry
+(`(workspace)` names workspace plugins). If that PM is unknown, sync reports an error
+and plugins do not activate until the reference is corrected. This also catches
+disable entries left behind when a registry is renamed.
+
+The following config enables a crate's embedded plugin when the crate is a dependency. It also enables a user plugin globally and a second crate only in one repository. The `disable` list turns off `noisy-crate` everywhere and `rtk` only in the recommendations registry.
 
 ```toml
 [plugins]
-auto-enable = ["widget-lib"]
-disable = ["noisy-crate"]
-use = ["standalone-plugin", { name = "team-tools", repository = "/home/me/work/service/.git" }]
+auto-enable = [{ pm = "cargo", name = "widget-lib" }]
+use = [
+    { pm = "user-plugins", name = "standalone-plugin" },
+    { pm = "cargo", name = "team-tools", repository = "/home/me/work/service/.git" },
+]
+disable = ["noisy-crate", { pm = "symposium-recommendations", name = "rtk" }]
 ```
 
-`use` is what wakes a dormant plugin, and it also enables a plugin whether or not any dependency references it. `auto-enable` is narrower: it is consent for what a dependency you already have carries with it.
+Each package manager compares names by its own rules. Cargo treats `widget-lib` and `widget_lib` as the same crate, while a registry matches its plugin names exactly.
 
-You rarely edit this section by hand. [`symposium use`](./symposium-use.md) writes and removes `use` entries; the [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`, which `symposium use --remove` drops again; and [`symposium status`](./symposium-status.md) reports what the section currently decides.
+[`symposium use`](./symposium-use.md) can wake a dormant plugin or enable a package even when it isn't a dependency. The command accepts a bare name and records the selected manager and name. The [consent prompt](./symposium-sync.md#consent-prompt) in an interactive `symposium sync` writes `auto-enable` and `disable`. [`symposium status`](./symposium-status.md) shows which plugins are active and why.
 
 ## Directory resolution
 

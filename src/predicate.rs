@@ -85,12 +85,11 @@ pub struct PredicateContext<'a> {
     workspace_member: bool,
     package_pm: Option<String>,
     conditions_met: bool,
-    /// Canonical ids of the plugins the applicable `[plugins] use` entries
-    /// name ([`used_plugins`](crate::discovery::used_plugins)). A plugin with
-    /// no gate of its own
+    /// The plugins the applicable `[plugins] use` entries enable. A plugin
+    /// with no gate of its own
     /// ([`PluginManifest::requires_use`](crate::plugins::PluginManifest::requires_use)) is
-    /// dormant unless it is listed here.
-    used: std::collections::HashSet<PackageId>,
+    /// dormant unless one of them names it.
+    used: Vec<crate::config::PluginRef>,
     cwd: Option<PathBuf>,
     custom_entries: std::collections::HashMap<String, ResolvedPredicateEntry>,
     custom_cache: std::collections::HashMap<(String, String), CustomPredicateResult>,
@@ -109,7 +108,7 @@ impl<'a> PredicateContext<'a> {
             workspace_member: false,
             package_pm: None,
             conditions_met: false,
-            used: std::collections::HashSet::new(),
+            used: Vec::new(),
             cwd: None,
             custom_entries: std::collections::HashMap::new(),
             custom_cache: std::collections::HashMap::new(),
@@ -128,10 +127,10 @@ impl<'a> PredicateContext<'a> {
         }
     }
 
-    /// Record the plugins the applicable `[plugins] use` entries name, by
-    /// canonical id.
-    pub fn with_used(mut self, plugins: &[PackageId]) -> Self {
-        self.used.extend(plugins.iter().cloned());
+    /// Record the plugins the applicable `[plugins] use` entries enable,
+    /// resolved by [`crate::discovery::used`].
+    pub fn with_used(mut self, used: &[crate::config::PluginRef]) -> Self {
+        self.used.extend_from_slice(used);
         self
     }
 
@@ -140,10 +139,11 @@ impl<'a> PredicateContext<'a> {
         self
     }
 
-    /// Is the plugin with this canonical id enabled by a `use` entry in this
-    /// context?
-    pub fn is_used(&self, canonical: &PackageId) -> bool {
-        self.used.contains(canonical)
+    /// Is the plugin `id` enabled by a `use` entry in this context? The
+    /// entries are already resolved ([`crate::discovery::Names::resolve`]) to
+    /// the spelling their package manager reports, so they compare exactly.
+    pub fn is_used(&self, id: &PackageId) -> bool {
+        self.used.iter().any(|entry| entry.matches(id))
     }
 
     /// Load a persistent cache from disk and attach it to this context.
@@ -193,9 +193,18 @@ impl<'a> PredicateContext<'a> {
             return result.passed;
         }
 
+        // A missing provider is not a predicate result. It must neither
+        // reuse a previous answer nor leave a cached failure behind.
+        let Some(provider) = self.custom_entries.get(name) else {
+            tracing::warn!(predicate = name, "custom predicate not found in registry");
+            return false;
+        };
+
         let disk_key = cache_key(name, arg);
+        let command = provider.command_digest();
         if let Some(cache) = &self.disk_cache
             && let Some(entry) = cache.get(&disk_key)
+            && entry.command == command
             && !entry.is_time_expired(now_ms())
             && Fingerprints::capture(&watch_set_from_entry(entry)) == entry.fingerprints
         {
@@ -213,7 +222,7 @@ impl<'a> PredicateContext<'a> {
             return passed;
         }
 
-        let result = run_custom_predicate(&self.custom_entries, name, arg);
+        let result = run_custom_predicate(provider, name, arg);
         let passed = result.passed;
         let set = WatchSet::from_events(&result.events);
         let cacheable = !matches!(set.cache_ttl, CacheTtl::Never);
@@ -221,10 +230,10 @@ impl<'a> PredicateContext<'a> {
         if let Some(cache_arc) = self.disk_cache.as_mut() {
             let cache = Arc::make_mut(cache_arc);
             if cacheable {
-                cache.put(disk_key, CacheEntry::from_result(passed, &set));
+                cache.put(disk_key, CacheEntry::from_result(command, passed, &set));
             } else {
                 // Explicit no-cache: drop any stale entry we might have had.
-                cache.entries.remove(&cache_key(name, arg));
+                cache.entries.remove(&disk_key);
             }
         }
 
@@ -338,20 +347,34 @@ pub struct ResolvedPredicateEntry {
     pub args: Vec<String>,
 }
 
+impl ResolvedPredicateEntry {
+    /// A different plugin may take over the same predicate name. Compare
+    /// commands without writing their configured arguments to disk.
+    fn command_digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        use symposium_install::Runnable;
+
+        let (kind, path) = match &self.runnable {
+            Runnable::Exec(path) => (0, path),
+            Runnable::Script(path) => (1, path),
+        };
+        let mut hash = Sha256::new();
+        hash.update([kind]);
+        let path = path.as_os_str().as_encoded_bytes();
+        for part in std::iter::once(path).chain(self.args.iter().map(String::as_bytes)) {
+            hash.update((part.len() as u64).to_le_bytes());
+            hash.update(part);
+        }
+        format!("{:x}", hash.finalize())
+    }
+}
+
 /// Spawn a custom predicate command; it passes iff it exits 0.
 fn run_custom_predicate(
-    entries: &std::collections::HashMap<String, ResolvedPredicateEntry>,
+    entry: &ResolvedPredicateEntry,
     name: &str,
     arg: &str,
 ) -> CustomPredicateResult {
-    let Some(entry) = entries.get(name) else {
-        tracing::warn!(predicate = name, "custom predicate not found in registry");
-        return CustomPredicateResult {
-            passed: false,
-            events: Vec::new(),
-        };
-    };
-
     let mut full_args: Vec<&str> = entry.args.iter().map(|s| s.as_str()).collect();
     if !arg.is_empty() {
         full_args.push(arg);
@@ -1140,6 +1163,30 @@ mod tests {
             },
         );
         map
+    }
+
+    #[test]
+    fn disk_cache_requires_the_current_predicate_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join("predicates.json");
+        let (enabled, _scripts) = ctx_with_exit_codes(vec![("available", 0)]);
+        let mut enabled = enabled.with_disk_cache(&cache_path);
+        assert!(enabled.evaluate_custom("available", ""));
+        enabled.persist_disk_cache(&cache_path).unwrap();
+
+        // Another provider of the same name must supply its own answer.
+        let (other, _other_scripts) = ctx_with_exit_codes(vec![("available", 1)]);
+        let mut other = other.with_disk_cache(&cache_path);
+        assert!(!other.evaluate_custom("available", ""));
+
+        // Disabling the provider must suppress its cached success. A call
+        // made while disabled must not stay false after re-enabling it.
+        let mut disabled = PredicateContext::new(&[]).with_disk_cache(&cache_path);
+        assert!(!disabled.evaluate_custom("available", ""));
+        assert!(!disabled.evaluate_custom("available", "new"));
+        disabled.persist_disk_cache(&cache_path).unwrap();
+        let mut restored = ctx_with_disk_cache(&[], enabled.custom_entries, &cache_path);
+        assert!(restored.evaluate_custom("available", "new"));
     }
 
     #[test]

@@ -35,7 +35,7 @@ use symposium_sdk::predicate::CustomPredicateEvent;
 /// Current schema version of the on-disk cache. Bump when the file layout
 /// changes; existing cache files with a different version are treated as
 /// empty.
-const CACHE_SCHEMA_VERSION: u32 = 1;
+const CACHE_SCHEMA_VERSION: u32 = 2;
 
 /// Subdirectory of `SymposiumDirs::cache_dir` that holds one predicate cache
 /// file per workspace.
@@ -161,6 +161,8 @@ impl Fingerprints {
 /// [`PredicateCache::entries`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CacheEntry {
+    /// Digest of the resolved command that produced this answer.
+    pub command: String,
     /// Exit-status result (`true` = passed).
     pub result: bool,
     /// Fingerprints of every watched file and env var at the time the result
@@ -176,13 +178,14 @@ impl CacheEntry {
     /// Build an entry from a result and a `WatchSet`. `WatchSet` with
     /// `CacheTtl::Never` produces an entry with `stale_at_ms = Some(0)`, but
     /// the caller is expected to skip persisting such an entry entirely.
-    pub fn from_result(result: bool, set: &WatchSet) -> Self {
+    pub fn from_result(command: String, result: bool, set: &WatchSet) -> Self {
         let stale_at_ms = match set.cache_ttl {
             CacheTtl::Forever => None,
             CacheTtl::Never => Some(0),
             CacheTtl::For(d) => now_ms().checked_add(d.as_millis() as u64),
         };
         Self {
+            command,
             result,
             fingerprints: Fingerprints::capture(set),
             stale_at_ms,
@@ -368,6 +371,7 @@ mod tests {
         let path = PredicateCache::path_for_workspace(dir.path(), workspace.path());
 
         let entry = CacheEntry {
+            command: "digest".into(),
             result: true,
             fingerprints: Fingerprints {
                 files: [(

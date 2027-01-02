@@ -32,7 +32,7 @@
 
 use std::path::Path;
 
-use crate::pm::Workspace;
+use crate::pm::{PackageId, Workspace};
 use anyhow::Result;
 use std::sync::Arc;
 use symposium_install::UpdateLevel;
@@ -93,6 +93,8 @@ pub async fn workspace_status(
     sym: &Symposium,
     workspace: &Arc<Workspace>,
 ) -> Result<Vec<StatusEntry>> {
+    let pms = workspace.pms();
+    sym.validate_disable_managers(pms)?;
     let ws = workspace.require_info().await?.clone();
 
     let mut entries = Vec::new();
@@ -102,10 +104,29 @@ pub async fn workspace_status(
     // plugins and whether the predicates hold.
     let registry = crate::plugins::load_registry_with_workspace(sym, Some(&ws)).await;
     let dep_ids = workspace.dep_ids().await.to_vec();
-    let pms = workspace.pms();
-    let used = crate::discovery::used_plugins(sym, pms, &registry.plugins, &ws.root).await;
+    let names = crate::discovery::Names::new(&registry.plugins, &dep_ids, pms);
+    let used = crate::discovery::used(sym, &ws.root, &names).await;
+    let spellings = names.spellings(&sym.config.plugins).await;
     let mut ctx = crate::predicate::PredicateContext::new(&dep_ids).with_used(&used);
+    // Everything shown as declined, so a `disable` entry is listed once.
+    let mut declined: Vec<PackageId> = Vec::new();
     for parsed in &registry.plugins {
+        if sym
+            .config
+            .plugins
+            .is_disabled(&parsed.canonical, &spellings)
+        {
+            declined.push(parsed.canonical.clone());
+            entries.push(StatusEntry {
+                name: parsed.manifest.name.clone(),
+                version: None,
+                root: "declined (`[plugins] disable`)".to_string(),
+                state: StatusState::Declined,
+                format: parsed.format(),
+                audit: None,
+            });
+            continue;
+        }
         let root = if parsed.origin == crate::plugins::PluginOrigin::Workspace {
             "workspace member".to_string()
         } else if parsed.manifest.requires_use && ctx.is_used(&parsed.canonical) {
@@ -134,7 +155,12 @@ pub async fn workspace_status(
 
     // Dependency-embedded plugins, with the decision the config made about
     // each. This is the same view the consent prompt works from.
-    let discovery = crate::discovery::discover(sym, workspace, &registry).await;
+    let discovery = crate::discovery::discover(sym, workspace, &registry, &used, &spellings).await;
+    let activated: std::collections::HashSet<_> = discovery
+        .activated_packages
+        .iter()
+        .map(|id| pms.identity(id))
+        .collect();
     for found in discovery
         .active
         .iter()
@@ -143,7 +169,11 @@ pub async fn workspace_status(
         .chain(&discovery.declined)
         .chain(&discovery.revoked)
     {
-        entries.push(entry_for(found));
+        if found.enablement == Enablement::Declined {
+            declined.push(found.id.clone());
+        }
+        let active = activated.contains(&pms.identity(&found.id));
+        entries.push(entry_for(found, active));
     }
 
     // Crates enabled by `use` that are *not* dependency-embedded offers — e.g.
@@ -151,62 +181,73 @@ pub async fn workspace_status(
     // Discovery only sees dependencies, so these are invisible above; surface
     // them from the config the same way sync loads them
     // ([`enabled_dependencies`](crate::discovery::enabled_dependencies)).
-    let mut shown = std::collections::HashSet::new();
-    for id in registry.plugins.iter().map(|p| &p.canonical).chain(
-        discovery
-            .active
-            .iter()
-            .chain(&discovery.auto_enabled)
-            .chain(&discovery.candidates)
-            .chain(&discovery.declined)
-            .chain(&discovery.revoked)
-            .map(|d| &d.id),
-    ) {
-        if let Ok(id) = pms.identity(id).await {
-            shown.insert(id);
+    let shown: std::collections::HashSet<PackageId> = registry
+        .plugins
+        .iter()
+        .map(|p| pms.identity(&p.canonical))
+        .chain(
+            discovery
+                .active
+                .iter()
+                .chain(&discovery.auto_enabled)
+                .chain(&discovery.candidates)
+                .chain(&discovery.declined)
+                .chain(&discovery.revoked)
+                .map(|d| pms.identity(&d.id)),
+        )
+        .collect();
+    let mut unresolved = Vec::new();
+    for entry in &used {
+        if let Some(pm) = &entry.pm
+            && entry.name != "*"
+            && !registry.plugins.iter().any(|p| entry.matches(&p.canonical))
+        {
+            let reason = match pms.instances().find(|inst| inst.name == *pm) {
+                Some(inst) if !inst.trusted => continue,
+                Some(_) => format!("was not found in registry `{pm}`"),
+                None => format!("has no configured package manager or registry `{pm}`"),
+            };
+            unresolved.push((entry.clone(), reason));
         }
     }
-    let mut dependency_ids = std::collections::HashSet::new();
-    for id in &dep_ids {
-        if let Ok(id) = pms.identity(id).await {
-            dependency_ids.insert(id);
-        }
-    }
-    let enabled = crate::discovery::enabled_dependencies(
-        sym,
-        pms,
-        &registry.plugins,
-        &dep_ids,
-        &ws.root,
-        UpdateLevel::None,
-    )
-    .await;
-    let used =
-        crate::discovery::resolve_used(sym, pms, &registry.plugins, &ws.root, UpdateLevel::None)
-            .await;
+    let enabled = crate::discovery::enabled_dependencies(sym, pms, &dep_ids, &used, &spellings);
     for id in enabled {
-        let Ok(identity) = pms.identity(&id).await else {
-            continue;
-        };
+        let identity = pms.identity(&id);
         if shown.contains(&identity) {
             continue;
         }
-        let dependency = dependency_ids.contains(&identity);
-        let named = used.iter().any(|(_, used)| *used == identity);
+        let dependency = dep_ids
+            .iter()
+            .any(|dep| pms.identity(dep) == pms.identity(&id));
+        let named = used.iter().any(|entry| entry.matches(&id));
         if dependency && !named {
             continue;
         }
-        // A `use`d crate the workspace does not depend on is loaded from
-        // cargo's cache, so its release is known without fetching: the audits
-        // apply to it like to any other dependency plugin.
+        // An active plugin already tells us which release loaded. A PM
+        // can supply it through load_plugin without implementing fetch.
         let mut audit = None;
-        if !dependency && let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await {
+        let mut state = StatusState::Dormant;
+        if !dependency {
+            let loaded = crate::discovery::Names::new(&[], &discovery.activated_packages, pms);
+            let package =
+                if let Ok([active]) = loaded.nearest(&id.name, Some(&id.pm)).await.as_deref() {
+                    state = StatusState::Active;
+                    active.clone()
+                } else if let Ok(fetched) = pms.fetch(&id, UpdateLevel::None).await {
+                    fetched.id
+                } else {
+                    unresolved.push((
+                        crate::config::PluginRef::new(id.pm, id.name),
+                        "is not available in the local cache".into(),
+                    ));
+                    continue;
+                };
             let audits = AuditIndex::configured(sym);
-            match audits.answer(pms, &fetched.id).await {
+            match audits.answer(pms, &package).await {
                 Answer::Revoked(revocation) => {
                     entries.push(StatusEntry {
                         name: id.name,
-                        version: Some(fetched.id.version),
+                        version: Some(package.version),
                         root: revocation.to_string(),
                         state: StatusState::Revoked,
                         format: None,
@@ -227,30 +268,16 @@ pub async fn workspace_status(
                 "`[plugins] use` (not a dependency)"
             }
             .to_string(),
-            state: if dependency {
-                StatusState::Dormant
-            } else {
-                StatusState::Active
-            },
+            state,
             format: None,
             audit,
         });
     }
-    let mut missing = std::collections::HashSet::new();
-    for name in sym.config.plugins.used_names_in(&ws.root) {
-        if !missing.insert(name)
-            || pms
-                .identify(&registry.plugins, name, UpdateLevel::None)
-                .await
-                .is_ok()
-        {
-            continue;
-        }
+    for (entry, reason) in &unresolved {
         entries.push(StatusEntry {
-            name: name.to_string(),
+            name: entry.name.clone(),
             version: None,
-            root: "`[plugins] use` (not a registry plugin, a dependency or a cached crate)"
-                .to_string(),
+            root: format!("`[plugins] use` entry `{entry}` {reason}"),
             state: StatusState::Dormant,
             format: None,
             audit: None,
@@ -258,31 +285,22 @@ pub async fn workspace_status(
     }
 
     // Names declined without ever being discovered (a `disable` entry for a
-    // dependency whose source isn't on disk, or one added by hand). A name no
-    // package manager has can only be compared as written.
-    let mut declined = std::collections::HashSet::new();
-    for offer in &discovery.declined {
-        if let Ok(id) = pms.identity(&offer.id).await {
-            declined.insert(id);
-        }
-    }
-    let mut unknown = std::collections::HashSet::new();
-    for name in &sym.config.plugins.disable {
-        if name == "*" {
+    // dependency whose source isn't on disk, or one added by hand), each once:
+    // two entries the same package manager would read as one name are one.
+    let mut listed: std::collections::HashSet<PackageId> =
+        declined.iter().map(|id| pms.identity(id)).collect();
+    for entry in &sym.config.plugins.disable {
+        let shown = declined.iter().any(|id| spellings.names(entry, id));
+        if entry.name == "*" || shown {
             continue;
         }
-        let first = match pms
-            .identify(&registry.plugins, name, UpdateLevel::None)
-            .await
-        {
-            Ok(id) => declined.insert(id),
-            Err(_) => unknown.insert(name.as_str()),
-        };
-        if !first {
+        let plugin = names.resolve(entry).await;
+        let key = PackageId::any_version(plugin.pm.unwrap_or_default(), &plugin.name);
+        if !listed.insert(key) {
             continue;
         }
         entries.push(StatusEntry {
-            name: name.clone(),
+            name: entry.name.clone(),
             version: None,
             root: "declined (`[plugins] disable`)".to_string(),
             state: StatusState::Declined,
@@ -296,11 +314,16 @@ pub async fn workspace_status(
 
 /// Render one discovered dependency plugin as a status line, with the verdict
 /// discovery looked up (none for a revoked offer, declined or not).
-fn entry_for(found: &DiscoveredPlugin) -> StatusEntry {
+fn entry_for(found: &DiscoveredPlugin, active: bool) -> StatusEntry {
+    let enabled = if active {
+        StatusState::Active
+    } else {
+        StatusState::Dormant
+    };
     let (state, root) = match &found.enablement {
-        Enablement::Used => (StatusState::Active, "`[plugins] use`".to_string()),
-        Enablement::AutoEnabled => (StatusState::Active, "`[plugins] auto-enable`".to_string()),
-        Enablement::Chained(by) => (StatusState::Active, format!("chained by `{by}`")),
+        Enablement::Used => (enabled, "`[plugins] use`".to_string()),
+        Enablement::AutoEnabled => (enabled, "`[plugins] auto-enable`".to_string()),
+        Enablement::Chained(by) => (enabled, format!("chained by `{by}`")),
         Enablement::Declined => (
             StatusState::Declined,
             "declined (`[plugins] disable`)".to_string(),
@@ -309,9 +332,12 @@ fn entry_for(found: &DiscoveredPlugin) -> StatusEntry {
         Enablement::Candidate => (
             StatusState::Candidate,
             format!(
-                "found via dependency `{}`, awaiting consent (`symposium use {}`)",
+                "found via dependency `{}`, awaiting consent (`{}`)",
                 found.recommends,
-                found.name()
+                crate::discovery::use_command(&crate::config::PluginRef::new(
+                    &found.id.pm,
+                    &found.id.name
+                ))
             ),
         ),
     };

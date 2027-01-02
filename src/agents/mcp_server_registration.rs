@@ -195,7 +195,7 @@ fn register_json_mcp_servers(
     servers: &[McpServer],
     container_key: Option<&str>,
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     register_json_mcp_servers_with(config_path, servers, container_key, server_to_json, out)
 }
 
@@ -207,7 +207,7 @@ fn register_json_mcp_servers_with(
     container_key: Option<&str>,
     to_json: fn(&McpServer) -> serde_json::Value,
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     let display = display_path(config_path);
     let mut config = load_json_or_empty(config_path)?;
 
@@ -226,9 +226,9 @@ fn register_json_mcp_servers_with(
 
     let mut changed = false;
     let mut registered = Vec::new();
-    for server in servers {
+    for (index, server) in servers.iter().enumerate() {
         let name = server_name(server);
-        registered.push(name.to_string());
+        registered.push(index);
         let expected = to_json(server);
         match upsert_json_mcp_entry(container, name, &expected) {
             UpsertResult::AlreadyCorrect => {
@@ -298,7 +298,7 @@ pub(super) fn register_claude_mcp_servers(
     path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     register_json_mcp_servers_with(
         path,
         servers,
@@ -324,7 +324,7 @@ pub(super) fn register_antigravity_mcp_servers(
     path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     register_json_mcp_servers(path, servers, Some("mcpServers"), out)
 }
 
@@ -341,7 +341,7 @@ pub(super) fn register_codex_mcp_servers(
     config_path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     let display = display_path(config_path);
 
     let content = if config_path.exists() {
@@ -363,7 +363,7 @@ pub(super) fn register_codex_mcp_servers(
 
     let mut changed = false;
     let mut registered = Vec::new();
-    for server in servers {
+    for (index, server) in servers.iter().enumerate() {
         let name = server_name(server);
 
         // Built before the comparison: an entry can differ by `env` or `url`,
@@ -412,7 +412,7 @@ pub(super) fn register_codex_mcp_servers(
             }
         }
 
-        registered.push(name.to_string());
+        registered.push(index);
         let entry = toml_edit::Item::Table(server_table);
         let wanted = toml_entry_values(&entry);
         let already_correct =
@@ -477,7 +477,7 @@ pub(super) fn register_copilot_mcp_servers(
     path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     register_json_mcp_servers_with(
         path,
         servers,
@@ -500,7 +500,7 @@ pub(super) fn register_kiro_mcp_servers(
     path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     register_claude_mcp_servers(path, servers, out)
 }
 
@@ -616,7 +616,7 @@ pub(super) fn register_goose_mcp_servers(
     config_path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     let display = display_path(config_path);
 
     let mut content = if config_path.exists() {
@@ -627,7 +627,7 @@ pub(super) fn register_goose_mcp_servers(
 
     let mut changed = false;
     let mut registered = Vec::new();
-    for server in servers {
+    for (index, server) in servers.iter().enumerate() {
         let name = server_name(server);
         let snippet = match goose_extension_yaml(server) {
             Some(snippet) => snippet,
@@ -636,7 +636,7 @@ pub(super) fn register_goose_mcp_servers(
                 continue;
             }
         };
-        registered.push(name.to_string());
+        registered.push(index);
 
         // Keep a user's `enabled: false`; sync runs per hook event.
         let snippet = if goose_extension_disabled(&content, name) {
@@ -758,7 +758,7 @@ pub(super) fn register_opencode_mcp_servers(
     path: &Path,
     servers: &[McpServer],
     out: &Output,
-) -> Result<Vec<String>> {
+) -> Result<Vec<usize>> {
     register_json_mcp_servers_with(path, servers, Some("mcp"), opencode_server_to_json, out)
 }
 
@@ -999,7 +999,7 @@ mod tests {
 
     fn assert_second_registration_writes_nothing(
         path: &Path,
-        register: impl Fn(&Path, &[McpServer], &Output) -> Result<Vec<String>>,
+        register: impl Fn(&Path, &[McpServer], &Output) -> Result<Vec<usize>>,
     ) {
         let servers = agent_plugin_servers();
         register(path, &servers, &Output::quiet()).unwrap();

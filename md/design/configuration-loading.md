@@ -10,6 +10,8 @@ See the [configuration reference](../reference/configuration.md#directory-resolu
 
 The user config (`~/.symposium/config.toml`) is loaded once at startup into the `Symposium` struct. The file is deserialized into `RawConfig`, then validated into the runtime `Config` used by the rest of the code. If the file is missing or empty, defaults are used.
 
+A legacy `use` or `auto-enable` entry without a package manager is a grant error. The loader drops only those named grants from memory so hooks and subcommands still honor `disable` and the configured registry settings. It keeps the file intact and sets `config_error`, which blocks sync and config writes until the user qualifies the entries. Automatic updates stay off during that time.
+
 If the file exists but cannot be read or parsed, a warning is printed and the defaults are used for that run only, with `auto-update` forced off. The error is kept on `Symposium` (`config_error`), and while it is set `save_config` refuses to write: a command that would save the config (`init`, `use`, `telemetry enable|disable`, the consent prompt in `sync`) fails with an error naming the file and leaves it unchanged. `sync` stops the same way before changing anything: with the agents unknown, every installed skill and hook would look like it belonged to a removed agent.
 
 A file Symposium could not read says nothing about what the user chose, so nothing decided from the defaults may outlive the run. Auto-update is forced off because it is the one default that acts outside Symposium's own files; the rest apply as usual. The failure is not fatal, since hooks run on every agent event and must keep working.

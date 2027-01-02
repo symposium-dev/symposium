@@ -4,14 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use symposium::config::UseEntry;
+use symposium::config::{PluginRef, UseEntry};
 use symposium::output::Output;
 use symposium::pm::PackageId;
 use symposium::status_command::StatusState;
 use symposium_testlib::{HookStep, TestContext, TestMode, with_fixture};
 
 /// Every installed skill directory under `parent` named `<skill_name>` or
-/// `<skill_name>-<hash>`.
+/// `<skill_name>-<hash>`, including skills delivered inside compiled plugins.
 fn find_installed_skills(parent: &Path, skill_name: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return Vec::new();
@@ -26,7 +26,10 @@ fn find_installed_skills(parent: &Path, skill_name: &str) -> Vec<PathBuf> {
             || (name.starts_with(skill_name)
                 && name.as_bytes().get(skill_name.len()) == Some(&b'-'));
         if matches && path.join("SKILL.md").is_file() {
-            out.push(path);
+            out.push(path.clone());
+        }
+        if path.join(".claude-plugin/plugin.json").is_file() {
+            out.extend(find_installed_skills(&path.join("skills"), skill_name));
         }
     }
     out.sort();
@@ -206,15 +209,16 @@ async fn use_applies_in_every_worktree_of_the_repository() {
             }
             ctx.symposium(&["init", "--add-agent", "codex"]).await?;
 
-            ctx.sym.config.plugins.used.push(UseEntry::Workspace {
-                name: "crate-a".into(),
-                workspace: old.clone(),
-            });
+            ctx.sym.config.plugins.used.push(UseEntry::scoped(
+                PluginRef::new("cargo", "crate-a"),
+                old.clone(),
+            ));
             ctx.sym.save_config()?;
             ctx.workspace_root = Some(task.clone());
             ctx.symposium(&["use", "crate-a"]).await?;
             let config = read_config(&ctx);
             assert!(config.contains("repository"), "{config}");
+            assert!(config.contains(r#"pm = "cargo""#), "{config}");
             assert!(!config.contains(old.to_str().unwrap()), "{config}");
 
             git(
@@ -248,7 +252,7 @@ async fn use_applies_in_every_worktree_of_the_repository() {
     .unwrap();
 }
 
-/// `--global` records a plain-string entry with no workspace scope.
+/// `--global` records an entry with no workspace scope.
 #[tokio::test]
 async fn use_global_records_unscoped_entry() {
     with_fixture(
@@ -259,9 +263,14 @@ async fn use_global_records_unscoped_entry() {
             ctx.symposium(&["use", "--global", "crate-a"]).await?;
 
             let config = read_config(&ctx);
+            // Written precisely, naming its package manager.
             assert!(
-                config.contains(r#"use = ["crate-a"]"#),
-                "global entry is a plain string: {config}"
+                config.contains(r#"pm = "cargo""#) && config.contains(r#"name = "crate-a""#),
+                "global entry names its package manager: {config}"
+            );
+            assert!(
+                !config.contains("workspace ="),
+                "a global entry carries no workspace scope: {config}"
             );
             ctx.symposium(&["use", "--global", "crate_a"]).await?;
             assert_eq!(
@@ -363,12 +372,13 @@ async fn plugins_entries_match_crate_names_like_cargo() {
                 .join(".claude/skills/crate-a/skills/a-guidance/SKILL.md");
             let installed = || project_plugin.is_file();
 
-            ctx.sym.config.plugins.auto_enable = vec!["crate_a".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_a")];
             ctx.symposium(&["sync"]).await?;
             assert!(installed(), "auto-enable");
 
             ctx.sym.config.plugins.auto_enable.clear();
-            ctx.sym.config.plugins.used = vec![UseEntry::Global("crate_a".into())];
+            ctx.sym.config.plugins.used =
+                vec![UseEntry::global(PluginRef::new("cargo", "crate_a"))];
             ctx.symposium(&["sync"]).await?;
             let user_plugin = ctx.sym.home_dir().join(".claude/skills/crate-a");
             assert!(
@@ -388,7 +398,7 @@ async fn plugins_entries_match_crate_names_like_cargo() {
     .unwrap();
 }
 
-/// A registry plugin's name matches exactly: `use = ["gateless_plugin"]`
+/// A registry plugin's name matches exactly: using `gateless_plugin`
 /// neither wakes the dormant `gateless-plugin` nor is taken for a crate, and
 /// `disable = ["gateless_plugin"]` does not block it. `auto-enable` is consent
 /// for dependencies, so it wakes no registry plugin whatever the spelling.
@@ -402,8 +412,12 @@ async fn plugins_entries_match_registry_plugin_names_exactly() {
             let skills_dir = ctx.workspace_root.clone().unwrap().join(".agents/skills");
             let woken = || !find_installed_skills(&skills_dir, "gateless-guidance").is_empty();
 
-            ctx.sym.config.plugins.auto_enable = vec!["gateless-plugin".into()];
-            ctx.sym.config.plugins.used = vec![UseEntry::Global("gateless_plugin".into())];
+            ctx.sym.config.plugins.auto_enable =
+                vec![PluginRef::new("user-plugins", "gateless-plugin")];
+            ctx.sym.config.plugins.used = vec![UseEntry::global(PluginRef::new(
+                "user-plugins",
+                "gateless_plugin",
+            ))];
             ctx.symposium(&["sync"]).await?;
             assert!(!woken(), "auto-enable and a folded `use` spelling");
 
@@ -445,6 +459,20 @@ async fn use_global_installs_registry_content_for_the_user() {
             );
             let plugin = ctx.sym.home_dir().join(".claude/skills/serde-guidance");
             assert!(plugin.join("skills/serde-guidance/SKILL.md").is_file());
+
+            // Global compilation also visits inactive registry plugins. It must
+            // honor disable rather than reinstalling the now-inactive plugin.
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(symposium::config::PluginRef::new(
+                    "user-plugins",
+                    "serde-guidance",
+                ));
+            ctx.sym.save_config()?;
+            ctx.symposium(&["sync"]).await?;
+            assert!(!plugin.exists());
             Ok(())
         },
     )
@@ -480,6 +508,34 @@ async fn a_global_package_reaches_a_workspace_it_does_not_match() {
             )
             .await?;
             assert!(plugin.join("skills/serde-guidance/SKILL.md").is_file());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A workspace missing a crate plugin's required dependency still installs
+/// its global skills for every workspace. Its other facets stay inactive here.
+#[tokio::test(flavor = "multi_thread")]
+async fn use_global_installs_skills_of_a_gated_crate() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["consent-facets0"],
+        async |mut ctx| {
+            let root = ctx.workspace_root.as_ref().unwrap();
+            let manifest = root.join("crate-d/Symposium.toml");
+            let contents = std::fs::read_to_string(&manifest)?;
+            std::fs::write(
+                &manifest,
+                format!("depends-on = [\"cargo:missing\"]\n{contents}"),
+            )?;
+
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.symposium(&["use", "--global", "crate-d"]).await?;
+            let plugin = ctx.sym.home_dir().join(".claude/skills/crate-d");
+            assert!(plugin.join("skills/d-guidance/SKILL.md").is_file());
+            assert!(active_crate_d_facets(&mut ctx).await?.is_empty());
             Ok(())
         },
     )
@@ -587,8 +643,12 @@ async fn use_global_again_changes_nothing() {
                 "the second run changed (before, after): {changed:#?}"
             );
 
-            let config = read_config(&ctx);
-            assert!(config.contains(r#"use = ["facet-kit"]"#), "{config}");
+            assert_eq!(
+                ctx.sym.config.plugins.used,
+                [symposium::config::UseEntry::global(
+                    symposium::config::PluginRef::new("user-plugins", "facet-kit",)
+                )],
+            );
 
             let bookkeeping: Vec<_> = installed
                 .keys()
@@ -949,10 +1009,221 @@ async fn use_wakes_and_remove_sleeps_a_dormant_plugin() {
 
             ctx.symposium(&["use", "gateless-plugin"]).await?;
             find_installed_skill(&skills_dir, "gateless-guidance");
-            assert!(read_config(&ctx).contains("gateless-plugin"));
+            // Written precisely, naming the registry.
+            let config = read_config(&ctx);
+            assert!(
+                config.contains(r#"pm = "user-plugins""#)
+                    && config.contains(r#"name = "gateless-plugin""#),
+                "{config}"
+            );
 
             ctx.symposium(&["use", "--remove", "gateless-plugin"])
                 .await?;
+            assert!(find_installed_skills(&skills_dir, "gateless-guidance").is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// The recorded `use` entries, as `pm:name`.
+fn used_names(ctx: &TestContext) -> Vec<String> {
+    ctx.sym
+        .config
+        .plugins
+        .used
+        .iter()
+        .map(|e| e.plugin().to_string())
+        .collect()
+}
+
+/// Configure a package manager named `other` whose search finds every name it
+/// is asked about, as crates.io does for many a recommendation's name.
+fn add_pm_that_finds_everything(ctx: &mut TestContext) {
+    let script = ctx.sym.config_dir().join("pm-other.sh");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\),"method".*/\1/')
+  case "$line" in
+    *'"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocol_version":1,"name":"other"}}\n' "$id" ;;
+    *'"canonical_names"'*)
+      names=$(printf '%s' "$line" | sed 's/.*"names":\(\[[^]]*\]\).*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"names":%s}}\n' "$id" "$names" ;;
+    *'"search"'*)
+      q=$(printf '%s' "$line" | sed 's/.*"query":"\([^"]*\)".*/\1/')
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"plugins":[{"id":{"pm":"other","name":"%s","version":"*"}}]}}\n' "$id" "$q" ;;
+    *)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"plugins":[],"deps":[]}}\n' "$id" ;;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    ctx.sym
+        .config
+        .package_managers
+        .push(symposium::config::PackageManagerConfig {
+            name: "other".to_string(),
+            command: "sh".to_string(),
+            args: vec![script.display().to_string()],
+        });
+}
+
+/// A registry plugin answers its name before any package manager is searched,
+/// so a package elsewhere that shares a dormant recommendation's name does not
+/// make `use` ambiguous.
+#[tokio::test]
+async fn use_prefers_a_registry_plugin_over_a_search_hit() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            add_pm_that_finds_everything(&mut ctx);
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+
+            ctx.symposium(&["use", "gateless-plugin"]).await?;
+            find_installed_skill(&skills_dir, "gateless-guidance");
+            assert_eq!(used_names(&ctx), vec!["user-plugins:gateless-plugin"]);
+
+            // Naming the package manager still reaches the search hit.
+            ctx.symposium(&["use", "gateless-plugin", "--pm", "other"])
+                .await?;
+            assert_eq!(
+                used_names(&ctx),
+                vec!["user-plugins:gateless-plugin", "other:gateless-plugin"]
+            );
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// `--remove --pm` drops only that package manager's entry for a name.
+#[tokio::test]
+async fn use_remove_with_pm_leaves_other_pms_entries() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            add_pm_that_finds_everything(&mut ctx);
+            ctx.symposium(&["use", "crate-a", "--global"]).await?;
+            ctx.symposium(&["use", "crate-a", "--global", "--pm", "other"])
+                .await?;
+
+            ctx.symposium(&["use", "--remove", "crate-a", "--global", "--pm", "other"])
+                .await?;
+            assert_eq!(used_names(&ctx), vec!["cargo:crate-a"]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A failed lookup can hide a registry match or an ambiguous dependency.
+/// Never grant the remaining package consent unless the user selects its PM.
+#[tokio::test]
+async fn use_does_not_redirect_a_grant_when_a_source_fails() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym
+                .config
+                .registries
+                .push(symposium::config::RegistryConfig {
+                    name: "other".into(),
+                    git: None,
+                    path: Some("missing-registry".into()),
+                    auto_update: false,
+                });
+            let error = ctx.symposium(&["use", "crate-a"]).await.unwrap_err();
+            assert!(error.to_string().contains("--pm"), "{error:#}");
+            assert!(used_names(&ctx).is_empty());
+
+            ctx.sym.config.registries.clear();
+            ctx.sym
+                .config
+                .package_managers
+                .push(symposium::config::PackageManagerConfig {
+                    name: "other".into(),
+                    command: "symposium-test-missing-pm".into(),
+                    args: vec![],
+                });
+            let error = ctx.symposium(&["use", "crate-a"]).await.unwrap_err();
+            assert!(error.to_string().contains("--pm"), "{error:#}");
+            assert!(used_names(&ctx).is_empty());
+
+            ctx.symposium(&["use", "crate-a", "--pm", "cargo"]).await?;
+            assert_eq!(used_names(&ctx), vec!["cargo:crate-a"]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// An ambiguous CLI query must leave both plugins dormant. Selecting a
+/// registry records the full name and enables just that registry's plugin.
+#[tokio::test]
+async fn an_ambiguous_use_query_requires_a_pm() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["dormant-plugin0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let workspace_root = ctx.workspace_root.clone().unwrap();
+            let skills_dir = ctx.sym.home_dir().join(".claude/skills");
+
+            // A second registry offering a dormant plugin of the same name.
+            let other = workspace_root.join("other-registry/gateless-plugin");
+            std::fs::create_dir_all(other.join("skills/other-guidance"))?;
+            std::fs::write(
+                other.join("Symposium.toml"),
+                "name = \"gateless-plugin\"\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                other.join("skills/other-guidance/SKILL.md"),
+                "---\nname: other-guidance\ndescription: d\n---\nBody.\n",
+            )?;
+            ctx.sym
+                .config
+                .registries
+                .push(symposium::config::RegistryConfig {
+                    name: "other".to_string(),
+                    git: None,
+                    path: Some(workspace_root.join("other-registry").display().to_string()),
+                    auto_update: false,
+                });
+            ctx.sym.save_config()?;
+            let error = ctx
+                .symposium(&["use", "gateless-plugin", "--global"])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("--pm"), "{error}");
+            assert!(ctx.sym.config.plugins.used.is_empty());
+            ctx.symposium(&["sync"]).await?;
+            assert!(find_installed_skills(&skills_dir, "gateless-guidance").is_empty());
+            assert!(find_installed_skills(&skills_dir, "other-guidance").is_empty());
+
+            ctx.symposium(&["use", "gateless-plugin", "--global", "--pm", "other"])
+                .await?;
+            let saved = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+            assert_eq!(
+                saved.config.plugins.used,
+                [symposium::config::UseEntry::global(
+                    symposium::config::PluginRef::new("other", "gateless-plugin"),
+                )]
+            );
+            find_installed_skill(&skills_dir, "other-guidance");
             assert!(find_installed_skills(&skills_dir, "gateless-guidance").is_empty());
             Ok(())
         },
@@ -1038,7 +1309,7 @@ async fn use_remove_forgets_a_consent_answer() {
             let workspace_root = ctx.workspace_root.clone().unwrap();
             let skills_dir = workspace_root.join(".agents/skills");
 
-            ctx.sym.config.plugins.auto_enable = vec!["crate_a".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_a")];
             ctx.symposium(&["sync"]).await?;
             find_installed_skill(&skills_dir, "a-guidance");
             ctx.symposium(&["use", "--remove", "crate-a"]).await?;
@@ -1063,7 +1334,10 @@ async fn use_remove_forgets_a_consent_answer() {
             );
             ctx.symposium(&["use", "--remove", "crate-a"]).await?;
             assert!(ctx.sym.config.plugins.disable.is_empty());
-            assert_eq!(ctx.sym.config.plugins.auto_enable, ["*"]);
+            assert_eq!(
+                ctx.sym.config.plugins.auto_enable,
+                [symposium::config::PluginRef::bare("*")]
+            );
             find_installed_skill(&skills_dir, "a-guidance");
 
             ctx.sym.config.plugins.disable = vec!["*".into()];
@@ -1091,7 +1365,7 @@ async fn use_remove_forgets_an_approval_a_registry_plugin_shares_a_name_with() {
             ctx.symposium(&["init", "--add-agent", "claude", "--hook-scope", "global"])
                 .await?;
             decide_crate_d(&mut ctx, true).await?;
-            ctx.sym.config.plugins.auto_enable = vec!["crate_d".into()];
+            ctx.sym.config.plugins.auto_enable = vec![PluginRef::new("cargo", "crate_d")];
             ctx.symposium(&["sync"]).await?;
             let user_mcp = ctx.sym.home_dir().join(".claude.json");
             let registered = || std::fs::read_to_string(&user_mcp).unwrap_or_default();
@@ -1233,14 +1507,11 @@ async fn use_on_a_disabled_plugin_errors() {
         &["auto-enable0"],
         async |mut ctx| {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
-            let pms = ctx.sym.detached_managers();
             symposium::discovery::apply_consent(
                 &mut ctx.sym,
-                &pms,
                 &[],
-                &[PackageId::any_version("cargo", "crate-a")],
-            )
-            .await?;
+                &[symposium::pm::PackageId::any_version("cargo", "crate-a")],
+            )?;
 
             let err = ctx
                 .symposium(&["use", "crate-a"])
@@ -1282,14 +1553,14 @@ async fn status_reports_candidate_then_used() {
             assert!(candidate.root.contains("awaiting consent"), "{candidate:?}");
 
             ctx.symposium(&["use", "crate-a"]).await?;
-            let pms = ctx.sym.detached_managers();
             symposium::discovery::apply_consent(
                 &mut ctx.sym,
-                &pms,
                 &[],
-                &[PackageId::any_version("cargo", "noisy-crate")],
-            )
-            .await?;
+                &[symposium::pm::PackageId::any_version(
+                    "cargo",
+                    "noisy-crate",
+                )],
+            )?;
 
             let deps = ctx.sym.workspace(&workspace_root);
             let entries = symposium::status_command::workspace_status(&ctx.sym, &deps).await?;
@@ -1345,6 +1616,35 @@ async fn status_reports_a_chained_dependency_as_active_through_its_plugin() {
                 .expect("crate-a listed");
             assert_eq!(chained.state, StatusState::Active);
             assert_eq!(chained.root, "chained by `a-recs`");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Granting consent does not satisfy a plugin's dependency predicates.
+/// Status must agree with sync even when the dependency offers a plugin.
+#[tokio::test]
+async fn status_reports_an_enabled_package_with_an_unmet_gate_as_dormant() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            let root = ctx.workspace_root.clone().unwrap();
+            std::fs::write(
+                root.join("crate-a/Symposium.toml"),
+                r#"depends-on = ["npm:crate-a"]"#,
+            )?;
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.symposium(&["use", "crate-a"]).await?;
+            assert!(find_installed_skills(&root.join(".claude/skills"), "a-guidance").is_empty());
+
+            let ws = ctx.sym.workspace(&root);
+            let entries = symposium::status_command::workspace_status(&ctx.sym, &ws).await?;
+            let entry = entries.iter().find(|e| e.name == "crate-a").unwrap();
+            assert_eq!(entry.state, StatusState::Dormant);
+            assert_eq!(entry.root, "`[plugins] use`");
             Ok(())
         },
     )
@@ -1477,24 +1777,22 @@ async fn apply_consent_records_both_answers() {
             ctx.symposium(&["init", "--add-agent", "codex"]).await?;
             let workspace_root = ctx.workspace_root.clone().unwrap();
 
-            let pms = ctx.sym.detached_managers();
             symposium::discovery::apply_consent(
                 &mut ctx.sym,
-                &pms,
+                &[symposium::pm::PackageId::any_version("cargo", "crate-a")],
+                &[],
+            )?;
+            assert!(read_config(&ctx).contains("auto-enable"));
+            // Discovery supplies canonical identities; repeated consent is idempotent.
+            symposium::discovery::apply_consent(
+                &mut ctx.sym,
                 &[PackageId::any_version("cargo", "crate-a")],
                 &[],
-            )
-            .await?;
-            assert!(read_config(&ctx).contains("auto-enable"));
-            // Cargo's two spellings still record one decision.
-            symposium::discovery::apply_consent(
-                &mut ctx.sym,
-                &pms,
-                &[PackageId::any_version("cargo", "crate_a")],
-                &[],
-            )
-            .await?;
-            assert_eq!(ctx.sym.config.plugins.auto_enable, ["crate-a"]);
+            )?;
+            assert_eq!(
+                ctx.sym.config.plugins.auto_enable,
+                [symposium::config::PluginRef::new("cargo", "crate-a")]
+            );
 
             ctx.symposium(&["sync"]).await?;
             find_installed_skill(&workspace_root.join(".agents/skills"), "a-guidance");
@@ -1507,14 +1805,11 @@ async fn apply_consent_records_both_answers() {
                 "a decided dependency is not offered again"
             );
 
-            let pms = ctx.sym.detached_managers();
             symposium::discovery::apply_consent(
                 &mut ctx.sym,
-                &pms,
                 &[],
-                &[PackageId::any_version("cargo", "other-dep")],
-            )
-            .await?;
+                &[symposium::pm::PackageId::any_version("cargo", "other-dep")],
+            )?;
             assert!(read_config(&ctx).contains("disable"));
             Ok(())
         },
@@ -1537,7 +1832,7 @@ async fn decide_crate_d(ctx: &mut TestContext, approve: bool) -> anyhow::Result<
     } else {
         (vec![], vec![candidate.id])
     };
-    symposium::discovery::apply_consent(&mut ctx.sym, deps.pms(), &approved, &declined).await
+    symposium::discovery::apply_consent(&mut ctx.sym, &approved, &declined)
 }
 
 async fn crate_d_is_offered(ctx: &mut TestContext) -> anyhow::Result<(bool, bool)> {
@@ -1615,7 +1910,10 @@ async fn declined_dependency_plugin_stays_inactive() {
             assert_eq!(crate_d_is_offered(&mut ctx).await?, (true, true));
 
             decide_crate_d(&mut ctx, false).await?;
-            assert_eq!(ctx.sym.config.plugins.disable, ["crate-d"]);
+            assert_eq!(
+                ctx.sym.config.plugins.disable,
+                [symposium::config::PluginRef::new("cargo", "crate-d")]
+            );
             ctx.sym.config.plugins.auto_enable = vec!["*".into()];
             ctx.symposium(&["sync"]).await?;
 
@@ -1663,10 +1961,10 @@ async fn sync_without_a_terminal_names_the_dependency_plugins_awaiting_consent()
         async |mut ctx| {
             ctx.sym.config.auto_update = symposium::config::AutoUpdate::Off;
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
-            let hint = "dependency plugins awaiting the user's consent: `crate-d` (1 skill group, \
+            let hint = "dependency plugins awaiting the user's consent: `cargo:crate-d` (1 skill group, \
                         1 hook, 1 MCP server, 1 subcommand). They stay off until the user runs \
                         `symposium sync` in a terminal, which asks about each one, or \
-                        `symposium use <name>`.";
+                        `symposium use <name> --pm <pm>`.";
 
             let reported = with_report(async || {
                 ctx.symposium(&["sync"]).await.unwrap();
@@ -1724,7 +2022,7 @@ async fn explicit_sync_in_a_terminal_asks_about_a_dependency_added_by_hand() {
             let errors = String::from_utf8_lossy(&piped.stderr);
             assert!(piped.status.success(), "{printed}{errors}");
             assert!(
-                printed.contains("dependency plugins awaiting the user's consent: `crate-d`"),
+                printed.contains("dependency plugins awaiting the user's consent: `cargo:crate-d`"),
                 "{printed}{errors}"
             );
             let config = read_config(&ctx);
@@ -1739,7 +2037,7 @@ async fn explicit_sync_in_a_terminal_asks_about_a_dependency_added_by_hand() {
             let menu = terminal.screen();
             assert!(
                 menu.contains(
-                    "Dependency `crate-d` provides 1 skill group, 1 hook, 1 MCP server, \
+                    "Dependency `cargo:crate-d` provides 1 skill group, 1 hook, 1 MCP server, \
                      1 subcommand. Enable it?:"
                 ),
                 "{menu}"
@@ -1751,12 +2049,15 @@ async fn explicit_sync_in_a_terminal_asks_about_a_dependency_added_by_hand() {
             assert!(transcript.contains("> Enable"), "{transcript}");
             assert!(transcript.contains("Enable it?: Enable"), "{transcript}");
             assert!(
-                transcript.contains("enabled dependency plugins: crate-d"),
+                transcript.contains("enabled dependency plugins: cargo:crate-d"),
                 "{transcript}"
             );
 
             ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
-            assert_eq!(ctx.sym.config.plugins.auto_enable, ["crate-d"]);
+            assert_eq!(
+                ctx.sym.config.plugins.auto_enable,
+                [symposium::config::PluginRef::new("cargo", "crate-d")]
+            );
             assert!(ctx.sym.config.plugins.disable.is_empty());
             assert!(skill.is_file());
             let mcp = std::fs::read_to_string(&mcp_servers)?;
@@ -1834,7 +2135,7 @@ async fn session_start_hints_pending_candidates() {
             // audit answer at all.
             assert!(
                 context.contains(
-                    "not enabled yet: crate-a. They stay off until the user consents. Tell"
+                    "not enabled yet: cargo:crate-a. They stay off until the user consents. Tell"
                 ),
                 "{context}"
             );
@@ -1862,14 +2163,11 @@ async fn status_reports_a_used_but_disabled_plugin_as_declined() {
             ctx.symposium(&["use", "crate-a"]).await?;
             // Straight into the config: `use` itself now refuses this pairing,
             // but a hand-edited config can still hold both.
-            let pms = ctx.sym.detached_managers();
             symposium::discovery::apply_consent(
                 &mut ctx.sym,
-                &pms,
                 &[],
-                &[PackageId::any_version("cargo", "crate-a")],
-            )
-            .await?;
+                &[symposium::pm::PackageId::any_version("cargo", "crate-a")],
+            )?;
 
             let deps = ctx.sym.workspace(&workspace_root);
             let entries = symposium::status_command::workspace_status(&ctx.sym, &deps).await?;
@@ -1894,7 +2192,7 @@ async fn status_lists_each_declined_name_once() {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
             let workspace_root = ctx.workspace_root.clone().unwrap();
             ctx.sym.config.plugins.disable = ["crate_a", "*", "never-seen", "never_seen"]
-                .map(String::from)
+                .map(symposium::config::PluginRef::from)
                 .to_vec();
 
             let deps = ctx.sym.workspace(&workspace_root);
@@ -1932,11 +2230,17 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
             ctx.symposium(&["init", "--add-agent", "claude"]).await?;
             let workspace_root = ctx.workspace_root.clone().unwrap();
             ctx.sym.config.plugins.auto_enable = vec!["*".into()];
-            ctx.sym
-                .config
-                .plugins
-                .used
-                .push(symposium::config::UseEntry::Global("not-a-dep".into()));
+            ctx.sym.config.defaults.user_plugins = true;
+            std::fs::create_dir_all(ctx.sym.config_dir().join("plugins"))?;
+            for pm in ["cargo", "missing-pm", "user-plugins"] {
+                ctx.sym
+                    .config
+                    .plugins
+                    .used
+                    .push(symposium::config::UseEntry::global(
+                        symposium::config::PluginRef::new(pm, format!("unavailable-{pm}")),
+                    ));
+            }
 
             let deps = ctx.sym.workspace(&workspace_root);
             let entries = symposium::status_command::workspace_status(&ctx.sym, &deps).await?;
@@ -1950,13 +2254,20 @@ async fn status_reports_a_pluginless_dependency_only_when_used() {
                 .expect("crate-a present");
             assert_eq!(crate_a.state, StatusState::Active);
             assert_eq!(crate_a.root, "`[plugins] auto-enable`");
-            let not_a_dep = entries
-                .iter()
-                .find(|e| e.name == "not-a-dep")
-                .expect("not-a-dep present");
-            assert_eq!(not_a_dep.state, StatusState::Dormant);
-            assert!(not_a_dep.root.contains("cached crate"), "{not_a_dep:?}");
-
+            // A configured grant alone does not show that a package was
+            // available to the agent, even when the grant names a PM.
+            for name in [
+                "unavailable-cargo",
+                "unavailable-missing-pm",
+                "unavailable-user-plugins",
+            ] {
+                assert!(
+                    entries
+                        .iter()
+                        .any(|e| e.name == name && e.state == StatusState::Dormant),
+                    "{entries:?}"
+                );
+            }
             ctx.sym.config.plugins.auto_enable.clear();
             ctx.symposium(&["use", "plain-dep"]).await?;
             let deps = ctx.sym.workspace(&workspace_root);
@@ -2128,4 +2439,266 @@ mod terminal {
             }
         }
     }
+}
+
+/// A recommendation is named after the crate it advises. Consenting to the
+/// crate's own plugin still loads it beside the recommendation: the two share a
+/// name, not an identity.
+#[tokio::test]
+async fn a_consented_crate_loads_beside_a_recommendation_of_the_same_name() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            let advice = ctx.sym.config_dir().join("plugins/crate-a");
+            std::fs::create_dir_all(advice.join("skills/crate-a-advice"))?;
+            std::fs::write(
+                advice.join("Symposium.toml"),
+                "name = \"crate-a\"\ndepends-on = [\"crate-a\"]\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                advice.join("skills/crate-a-advice/SKILL.md"),
+                "---\nname: crate-a-advice\ndescription: A recommendation about crate-a\n---\nAdvice.\n",
+            )?;
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "crate-a-advice");
+            assert!(find_installed_skills(&skills_dir, "a-guidance").is_empty());
+
+            symposium::discovery::apply_consent(
+                &mut ctx.sym,
+                &[symposium::pm::PackageId::any_version("cargo", "crate-a")],
+                &[],
+            )?;
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "crate-a-advice");
+            find_installed_skill(&skills_dir, "a-guidance");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A name that no package manager offers is rejected before anything is
+/// recorded, and `--pm` narrows to one that does not offer it either.
+#[tokio::test]
+async fn use_with_an_unknown_pm_errors() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let err = ctx
+                .symposium(&["use", "crate-a", "--pm", "npm"])
+                .await
+                .expect_err("no npm package manager is configured");
+            assert!(
+                err.to_string().contains("no package manager `npm`"),
+                "{err}"
+            );
+            assert!(!read_config(&ctx).contains("crate-a"), "nothing recorded");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// `disable` turns off a registry plugin too: a trusted source is what lets a
+/// plugin activate without being asked about, not a claim the user cannot
+/// change their mind.
+#[tokio::test]
+async fn disable_turns_off_a_registry_plugin() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            let advice = ctx.sym.config_dir().join("plugins/advice");
+            std::fs::create_dir_all(advice.join("skills/advice"))?;
+            std::fs::write(
+                advice.join("Symposium.toml"),
+                "name = \"advice\"\ndepends-on = [\"*\"]\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                advice.join("skills/advice/SKILL.md"),
+                "---\nname: advice\ndescription: Advice\n---\nAdvice.\n",
+            )?;
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "advice");
+
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(symposium::config::PluginRef::new("user-plugins", "advice"));
+            ctx.symposium(&["sync"]).await?;
+            assert!(find_installed_skills(&skills_dir, "advice").is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disable_turns_off_a_crate_reached_through_a_chain() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["crate-facets0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let mcp = ctx.workspace_root.clone().unwrap().join(".mcp.json");
+            let registered = || {
+                std::fs::read_to_string(&mcp)
+                    .unwrap_or_default()
+                    .contains("facet-server")
+            };
+            ctx.symposium(&["sync"]).await?;
+            assert!(registered(), "chained crate before disable");
+
+            ctx.sym.config.plugins.disable = vec![symposium::config::PluginRef::bare("crate-f")];
+            ctx.symposium(&["sync"]).await?;
+            assert!(!registered(), "chained crate after disable");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disable_naming_an_unknown_pm_does_not_leave_the_plugin_on() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            let advice = ctx.sym.config_dir().join("plugins/advice");
+            std::fs::create_dir_all(advice.join("skills/advice"))?;
+            std::fs::write(
+                advice.join("Symposium.toml"),
+                "name = \"advice\"\ndepends-on = [\"*\"]\n\n[[skills]]\nsource.path = \"skills\"\n",
+            )?;
+            std::fs::write(
+                advice.join("skills/advice/SKILL.md"),
+                "---\nname: advice\ndescription: Advice\n---\nAdvice.\n",
+            )?;
+            let skills_dir = ctx.workspace_root.clone().unwrap().join(".claude/skills");
+            ctx.symposium(&["sync"]).await?;
+            find_installed_skill(&skills_dir, "advice");
+
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(symposium::config::PluginRef::new("user-plugin", "advice"));
+            ctx.sym.save_config()?;
+            ctx.sym = symposium::config::Symposium::from_dir(ctx.sym.config_dir());
+
+            let ws = ctx.sym.workspace(ctx.workspace_root.as_ref().unwrap());
+            symposium::status_command::workspace_status(&ctx.sym, &ws)
+                .await
+                .expect_err("status must reject an unknown disable PM before evaluating plugins");
+            let error = ctx
+                .symposium(&["sync"])
+                .await
+                .expect_err("unknown disable PM must be reported");
+            assert!(
+                error
+                    .to_string()
+                    .contains("unknown package manager or registry `user-plugin`"),
+                "{error:#}"
+            );
+
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// An enabled user registry may be empty after removing the last trial.
+/// Its disable entries must keep working when a plugin is added again.
+#[tokio::test]
+async fn an_empty_user_registry_is_a_valid_disable_target() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            ctx.sym.config.defaults.user_plugins = true;
+            ctx.sym
+                .config
+                .plugins
+                .disable
+                .push(PluginRef::new("user-plugins", "advice"));
+            assert!(!ctx.sym.config_dir().join("plugins").exists());
+            ctx.symposium(&["sync"]).await?;
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// An approval outlives the workspace in which it was made. Either Cargo
+/// spelling must revoke it without touching another PM's entry.
+#[tokio::test]
+async fn remove_matches_a_saved_approval_after_the_dependency_is_gone() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            let other = PluginRef::new("other", "widget-lib");
+            ctx.sym.config.plugins.auto_enable =
+                vec![PluginRef::new("cargo", "widget-lib"), other.clone()];
+            ctx.symposium(&["use", "widget_lib", "--remove", "--global", "--pm", "cargo"])
+                .await?;
+            assert_eq!(ctx.sym.config.plugins.auto_enable, vec![other]);
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn use_remove_drops_an_exact_entry_while_its_pm_is_broken() {
+    with_fixture(
+        TestMode::SimulationOnly,
+        &["auto-enable0"],
+        async |mut ctx| {
+            ctx.symposium(&["init", "--add-agent", "claude"]).await?;
+            add_pm_that_finds_everything(&mut ctx);
+            ctx.symposium(&["use", "crate-a", "--global", "--pm", "other"])
+                .await?;
+            assert_eq!(used_names(&ctx), vec!["other:crate-a"]);
+
+            let other = ctx
+                .sym
+                .config
+                .package_managers
+                .iter_mut()
+                .find(|pm| pm.name == "other")
+                .unwrap();
+            other.command = "symposium-test-missing-pm".to_string();
+            other.args.clear();
+
+            ctx.symposium(&["use", "--remove", "crate-a", "--global", "--pm", "other"])
+                .await?;
+            assert!(used_names(&ctx).is_empty());
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
 }

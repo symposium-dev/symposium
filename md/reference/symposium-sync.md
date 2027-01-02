@@ -59,8 +59,9 @@ Claude Code then gets no per-skill copies of those skills, and the copies an ear
 
 Before syncing, an interactive `symposium sync` asks about each dependency
 whose source embeds an agent plugin that you have not decided about yet.
-Depending on a crate means compiling its code, not letting its author inject
-agent context, so these stay off until you say otherwise. Three answers:
+The prompt shows the package manager and name together. Enabling
+`cargo:widget-lib` leaves a package of the same name from another manager
+undecided. You have three choices.
 
 - **Ask me later** (the default) — records nothing; you are asked again next time.
 - **Enable** — recorded in `[plugins] auto-enable`, and installed by this same sync.
@@ -69,8 +70,8 @@ agent context, so these stay off until you say otherwise. Three answers:
 Only explicit answers are recorded, so hitting Enter through the prompt never
 permanently declines anything. Escape leaves the remaining questions undecided.
 
-To change an answer later, [`symposium use <crate> --remove`](./symposium-use.md#--remove)
-drops it, and unless another entry still covers the crate, the next
+To change an answer later, [`symposium use <name> --pm <pm> --remove`](./symposium-use.md#--remove)
+drops it, and unless another entry still covers the package, the next
 interactive sync asks again.
 
 Each question also says what the [audits list](./audits.md) says about the
@@ -81,10 +82,10 @@ default, or has never been fetched), the question has no audit part at all,
 since nothing was checked:
 
 ```text
-Dependency `tidy-crate` provides 1 skill group — audited by the `symposium-audits` list. Enable it?
-Dependency `widget-lib` provides 1 skill group, 1 hook — not audited. Enable it?
-Dependency `remote-skills` provides 1 skill group — not audited: its payload cannot be checked against an audit because it fetches skills with `source.git`. Enable it?
-Dependency `widget-lib` provides 1 skill group, 1 hook. Enable it?   # no list read
+Dependency `cargo:tidy-crate` provides 1 skill group — audited by the `symposium-audits` list. Enable it?
+Dependency `cargo:widget-lib` provides 1 skill group, 1 hook — not audited. Enable it?
+Dependency `cargo:remote-skills` provides 1 skill group — not audited: its payload cannot be checked against an audit because it fetches skills with `source.git`. Enable it?
+Dependency `cargo:widget-lib` provides 1 skill group, 1 hook. Enable it?   # no list read
 ```
 
 An audit is information for your decision, not a decision: an audited plugin
@@ -98,7 +99,7 @@ how you decide. It speaks of "the user" so an agent that ran it leaves the
 decision to you:
 
 ```text
-dependency plugins awaiting the user's consent: `widget-lib` (1 skill group, 1 hook; not audited). They stay off until the user runs `symposium sync` in a terminal, which asks about each one, or `symposium use <name>`.
+dependency plugins awaiting the user's consent: `cargo:widget-lib` (1 skill group, 1 hook; not audited). They stay off until the user runs `symposium sync` in a terminal, which asks about each one, or `symposium use <name> --pm <pm>`.
 ```
 
 The prompt only runs in a real terminal session. The automatic sync below —

@@ -9,8 +9,8 @@ use serde_json::json;
 use symposium_install::UpdateLevel;
 
 use crate::agents::CompiledPlugin;
-use crate::config::{PluginsConfig, Symposium, UseEntry};
-use crate::plugins::{Plugin, PluginRegistry};
+use crate::config::{PluginsConfig, Spellings, Symposium};
+use crate::plugins::{ActivePlugins, Plugin};
 use crate::pm::{PackageId, PmRegistry};
 use crate::predicate::PredicateContext;
 use crate::report::ReportEvent;
@@ -26,44 +26,32 @@ const MAX_NAME_LEN: usize = 64;
 const PROJECT_DIR: &str = ".symposium";
 const PROJECT_PLUGINS_SUBDIR: &str = "plugins";
 
-async fn globally_used(
+/// Match grants against the plugins actually loaded. An explicitly used
+/// package need not appear in the current workspace's dependency list.
+pub(crate) async fn installed_for_user<'a>(
     config: &PluginsConfig,
     pms: &PmRegistry,
-    plugins: &[Plugin],
-) -> Vec<PackageId> {
-    let mut used = Vec::new();
-    for entry in &config.used {
-        if let UseEntry::Global(name) = entry
-            && let Ok(id) = pms.identify(plugins, name, UpdateLevel::None).await
-        {
-            used.push(id);
-        }
-    }
-    used
-}
-
-async fn installs_globally(pms: &PmRegistry, used: &[PackageId], plugin: &Plugin) -> bool {
-    plugin.origin != crate::plugins::PluginOrigin::Workspace
-        && pms
-            .identity(&plugin.canonical)
-            .await
-            .is_ok_and(|id| used.contains(&id))
-}
-
-pub(crate) async fn installed_for_user<'a>(
-    sym: &Symposium,
-    pms: &PmRegistry,
-    registry_plugins: &[Plugin],
     plugins: impl IntoIterator<Item = &'a Plugin>,
 ) -> Vec<&'a Plugin> {
-    let used = globally_used(&sym.config.plugins, pms, registry_plugins).await;
-    let mut selected = Vec::new();
-    for plugin in plugins {
-        if installs_globally(pms, &used, plugin).await {
-            selected.push(plugin);
-        }
-    }
-    selected
+    let mut plugins: Vec<_> = plugins
+        .into_iter()
+        .filter(|p| p.origin != crate::plugins::PluginOrigin::Workspace)
+        .collect();
+    let grants = config
+        .used
+        .iter()
+        .filter(|e| e.is_global())
+        .map(|e| e.plugin());
+    let mut spellings = Spellings::default();
+    spellings
+        .resolve(pms, grants.clone(), plugins.iter().map(|p| &p.canonical))
+        .await;
+    plugins.retain(|p| {
+        grants
+            .clone()
+            .any(|entry| spellings.names(entry, &p.canonical))
+    });
+    plugins
 }
 
 pub(crate) fn is_plugin_dir(dir: &Path) -> bool {
@@ -76,6 +64,7 @@ pub(crate) fn project_plugins_root(project_root: &Path) -> PathBuf {
 }
 
 pub(crate) struct PluginSkills {
+    owner: PackageId,
     name: String,
     version: String,
     skills: Vec<SkillWithGroupContext>,
@@ -111,21 +100,19 @@ pub(crate) fn compiled_version(plugin_dir: &Path) -> Result<String> {
 pub(crate) async fn global_plugins(
     sym: &Symposium,
     pms: &PmRegistry,
-    registry: &PluginRegistry,
-    active: &[Plugin],
+    resolved: &ActivePlugins,
     ctx: &mut PredicateContext<'_>,
     update: UpdateLevel,
 ) -> Vec<PluginSkills> {
-    let inactive = registry
-        .plugins
-        .iter()
-        .filter(|plugin| !active.iter().any(|a| a.canonical == plugin.canonical));
-    let mut plugins: Vec<Plugin> =
-        installed_for_user(sym, pms, &registry.plugins, active.iter().chain(inactive))
-            .await
-            .into_iter()
-            .cloned()
-            .collect();
+    let mut plugins: Vec<Plugin> = installed_for_user(
+        &sym.config.plugins,
+        pms,
+        resolved.active.iter().chain(&resolved.gated),
+    )
+    .await
+    .into_iter()
+    .cloned()
+    .collect();
     ctx.set_conditions_met(true);
     plugins.retain(|plugin| plugin.applies(ctx));
     let skills = crate::skills::collect_skills(sym, &plugins, ctx, update).await;
@@ -157,6 +144,7 @@ fn group_skills(plugins: Vec<Plugin>, skills: Vec<SkillWithGroupContext>) -> Vec
         .map(|plugin| PluginSkills {
             version: plugin_version(&plugin),
             name: plugin.manifest.name,
+            owner: plugin.canonical,
             skills: Vec::new(),
         })
         .collect();
@@ -204,7 +192,14 @@ pub(crate) fn compile(
         };
         let dir = root.join(&name);
         let manifest = manifest(&name, &plugin.version);
-        match write_plugin(&dir, &manifest, &skill_dirs(plugin), debounce, warned) {
+        match write_plugin(
+            &dir,
+            &manifest,
+            &skill_dirs(plugin),
+            &plugin.owner,
+            debounce,
+            warned,
+        ) {
             Ok(updated) => {
                 let origins = plugin.skills.iter().map(|s| s.origin_hash.clone());
                 compiled
@@ -336,15 +331,19 @@ fn write_plugin(
     dir: &Path,
     manifest: &serde_json::Value,
     skills: &[(String, &SkillWithGroupContext)],
+    owner: &PackageId,
     debounce: Duration,
     warned: &mut BTreeSet<String>,
 ) -> Result<bool> {
     let names = skills.iter().map(|(dir, _)| OsString::from(dir)).collect();
-    if sync::recently_synced(dir, debounce) && skill_dir_names(dir) == names {
+    if sync::recently_synced(dir, debounce)
+        && sync::installed_owner(dir).as_ref() == Some(owner)
+        && skill_dir_names(dir) == names
+    {
         return Ok(false);
     }
     let (contents, skipped) = plugin_contents(manifest, skills)?;
-    let updated = sync::sync_tree(dir, &contents)?;
+    let updated = sync::sync_tree(dir, &contents, Some(owner))?;
     if updated {
         sync::report_skipped(skipped, warned);
     }

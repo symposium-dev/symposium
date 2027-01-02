@@ -60,7 +60,7 @@ fn package_fixture(root: &Path, portable_server: &Value) -> Result<(PathBuf, Pat
                 user-plugins = true
 
                 [plugins]
-                use = ["portable-cwd"]
+                use = [{ pm = "user-plugins", name = "portable-cwd" }]
             "#},
     )?;
     fs::write(

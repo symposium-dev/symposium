@@ -332,14 +332,14 @@ pub struct Plugin {
     /// a plugin loaded through a `[[plugins]] source.cargo` chained reference (a
     /// crate carrying its own manifest). Registry and workspace plugins have no
     /// real package identity, so this is a placeholder id tagged with the source
-    /// name (registry) or `"local"` (workspace).
+    /// name (registry) or `"(workspace)"` (workspace).
     ///
     /// Keys chained-plugin cycle/diamond detection on its package identity
     /// ([`PmRegistry::identity`](crate::pm::PmRegistry::identity)). It does
     /// *not* affect skill identity, which is the `SKILL.md` path hash.
     ///
     /// FIXME: the registry/workspace placeholder `pm` tags (`"user-plugins"`,
-    /// `"local"`, …) should become real `path` PM ids once that PM lands.
+    /// `"(workspace)"`, …) should become real `path` PM ids once that PM lands.
     pub canonical: crate::pm::PackageId,
 }
 
@@ -1301,7 +1301,14 @@ async fn load_registry_impl(
 
     tracing::debug!(plugins = plugins.len(), "plugin registry loaded");
 
-    let custom_predicates = build_custom_predicate_registry(&plugins, &mut warnings);
+    // A disabled plugin's predicates are neither installed, nor callable by
+    // other plugins, nor in the way of another plugin's of the same name.
+    let spellings = crate::discovery::Names::new(&plugins, &[], &pms)
+        .spellings(&sym.config.plugins)
+        .await;
+    let custom_predicates = build_custom_predicate_registry(&plugins, &mut warnings, |p| {
+        sym.config.plugins.is_disabled(&p.canonical, &spellings)
+    });
 
     PluginRegistry {
         plugins,
@@ -1336,16 +1343,19 @@ pub async fn active_plugins(
         .active
 }
 
-/// What [`resolve_active_plugins`] found: the active set, and the packages
-/// withheld from it because the audits list revoked them.
+/// Plugins grouped by the outcome of [`resolve_active_plugins`].
+#[derive(Default)]
 pub struct ActivePlugins {
     pub active: Vec<Plugin>,
+    /// Plugins named by `use` that failed only their plugin-level gate.
+    /// A global grant still installs their skills for the user.
+    pub(crate) gated: Vec<Plugin>,
     /// Never active. Sync reads them to retire what they installed before the
     /// revocation landed.
     pub revoked: Vec<Plugin>,
 }
 
-/// [`active_plugins`], also returning the revoked packages it withheld.
+/// [`active_plugins`], also retaining gated and revoked plugins for sync.
 pub async fn resolve_active_plugins(
     sym: &Symposium,
     registry: &PluginRegistry,
@@ -1354,8 +1364,15 @@ pub async fn resolve_active_plugins(
     ctx: &mut crate::predicate::PredicateContext<'_>,
     update: UpdateLevel,
 ) -> ActivePlugins {
-    let mut active = Vec::new();
-    let mut revoked = Vec::new();
+    let mut resolved = ActivePlugins::default();
+    if let Err(error) = sym.validate_disable_managers(pms) {
+        tracing::warn!(
+            report = %crate::report::ReportEvent::Warning {
+                message: format!("not activating plugins: {error}"),
+            },
+        );
+        return resolved;
+    }
     // Crate identities already loaded through the set, keyed on `(pm, name)` so
     // a crate reached through two chains — or a chain and dependency enablement —
     // loads once (its hooks don't double-fire, its subcommands aren't a false
@@ -1364,26 +1381,28 @@ pub async fn resolve_active_plugins(
     let mut visited = std::collections::HashSet::new();
     // Package ids still to resolve through the set.
     let mut worklist: Vec<crate::pm::PackageId> = Vec::new();
+    let names = crate::discovery::Names::new(&registry.plugins, ctx.deps, pms);
+    let mut spellings = names.spellings(&sym.config.plugins).await;
 
     // Seed with the trust-root plugins (registry + workspace), gated.
     for parsed in &registry.plugins {
-        record_active(parsed.clone(), ctx, &mut active, &mut worklist);
+        record_active(
+            parsed.clone(),
+            &sym.config.plugins,
+            &spellings,
+            ctx,
+            &mut resolved,
+            &mut worklist,
+        );
     }
 
     // Enabled packages: consented dependencies and what `use` entries name,
     // each resolved by the package managers.
     if let Some(root) = workspace_root {
-        worklist.extend(
-            crate::discovery::enabled_dependencies(
-                sym,
-                pms,
-                &registry.plugins,
-                ctx.deps,
-                root,
-                update,
-            )
-            .await,
-        );
+        let used = crate::discovery::used(sym, root, &names).await;
+        worklist.extend(crate::discovery::enabled_dependencies(
+            sym, pms, ctx.deps, &used, &spellings,
+        ));
     }
 
     // Fixed-point: resolve each id through the set, record any new plugin, and
@@ -1393,19 +1412,27 @@ pub async fn resolve_active_plugins(
     let audits = crate::audits::AuditIndex::configured(sym);
     while let Some(id) = worklist.pop() {
         for plugin in pms.load_plugin(&id, update).await {
-            if let Ok(identity) = pms.identity(&plugin.canonical).await
-                && visited.insert(identity)
-            {
+            if visited.insert(pms.identity(&plugin.canonical)) {
                 if withheld(pms, &audits, &plugin).await {
-                    revoked.push(plugin);
+                    resolved.revoked.push(plugin);
                 } else {
-                    record_active(plugin, ctx, &mut active, &mut worklist);
+                    names
+                        .spell(&sym.config.plugins, &plugin.canonical, &mut spellings)
+                        .await;
+                    record_active(
+                        plugin,
+                        &sym.config.plugins,
+                        &spellings,
+                        ctx,
+                        &mut resolved,
+                        &mut worklist,
+                    );
                 }
             }
         }
     }
 
-    ActivePlugins { active, revoked }
+    resolved
 }
 
 /// Whether the audits list revokes `plugin`, a package the package managers
@@ -1441,10 +1468,25 @@ async fn withheld(
 /// onto `worklist`.
 fn record_active(
     plugin: Plugin,
+    disabled: &crate::config::PluginsConfig,
+    spellings: &crate::config::Spellings,
     ctx: &mut crate::predicate::PredicateContext<'_>,
-    active: &mut Vec<Plugin>,
+    resolved: &mut ActivePlugins,
     worklist: &mut Vec<crate::pm::PackageId>,
 ) {
+    // `disable` names a plugin whatever offers it. A trusted source is what
+    // lets a plugin activate without being asked about, not a claim the user
+    // cannot change their mind.
+    if disabled.is_disabled(&plugin.canonical, spellings) {
+        tracing::debug!(
+            report = %crate::report::ReportEvent::PluginConsidered {
+                plugin: plugin.manifest.name.clone(),
+                matched: false,
+                reason: Some("disabled in `[plugins] disable`".into()),
+            },
+        );
+        return;
+    }
     if !plugin.applies(ctx) {
         tracing::debug!(
             report = %crate::report::ReportEvent::PluginConsidered {
@@ -1453,6 +1495,11 @@ fn record_active(
                 reason: Some("plugin-level predicates not satisfied".into()),
             },
         );
+        // A package may have been loaded under a different spelling of
+        // its global grant. Global skill selection compares those in a batch.
+        if plugin.origin == PluginOrigin::Package || ctx.is_used(&plugin.canonical) {
+            resolved.gated.push(plugin);
+        }
         return;
     }
     tracing::debug!(
@@ -1464,7 +1511,7 @@ fn record_active(
     );
     warn_undispatched_crate_features(&plugin);
     worklist.extend(chained_references(&plugin, ctx));
-    active.push(plugin);
+    resolved.active.push(plugin);
 }
 
 pub(crate) fn chained_references(
@@ -1599,7 +1646,7 @@ fn workspace_plugin_for_dir(
         .with_context(|| format!("validating `{}`", manifest_path.display()))?;
 
     Ok(Some(Plugin {
-        canonical: PackageId::new("local", &plugin.name, ANY_VERSION),
+        canonical: PackageId::new(crate::config::WORKSPACE_PM, &plugin.name, ANY_VERSION),
         manifest: plugin,
         origin: PluginOrigin::Workspace,
         agent_plugin_root,
@@ -2346,15 +2393,20 @@ fn validate_custom_predicate(
     })
 }
 
-/// Collect custom predicates from all plugins, detecting collisions.
+/// Collect custom predicates from all plugins except the `skip`ped ones,
+/// detecting collisions.
 fn build_custom_predicate_registry(
     plugins: &[Plugin],
     warnings: &mut Vec<LoadWarning>,
+    skip: impl Fn(&Plugin) -> bool,
 ) -> CustomPredicateRegistry {
     let mut entries = std::collections::HashMap::new();
     let mut collisions: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for (plugin_idx, parsed) in plugins.iter().enumerate() {
+        if skip(parsed) {
+            continue;
+        }
         for cp in &parsed.manifest.custom_predicates {
             if collisions.contains(&cp.name) {
                 continue;
@@ -3775,10 +3827,16 @@ mod tests {
         assert!(plugin.manifest.requires_use);
 
         let deps: Vec<PackageId> = Vec::new();
-        let other = PackageId::any_version("reg", "something-else");
+        let used = |pm: &str, name: &str| crate::config::PluginRef::new(pm, name);
+        let applies_with =
+            |entry: crate::config::PluginRef| plugin.applies(&mut ctx(&deps).with_used(&[entry]));
         assert!(!plugin.applies(&mut ctx(&deps)));
-        assert!(!plugin.applies(&mut ctx(&deps).with_used(&[other])));
-        assert!(plugin.applies(&mut ctx(&deps).with_used(std::slice::from_ref(&plugin.canonical))));
+        assert!(!applies_with(used("reg", "something-else")));
+        assert!(applies_with(used("reg", "gate-less")));
+        // A registry compares its plugins' names exactly.
+        assert!(!applies_with(used("reg", "gate_less")));
+        // Another package manager's package of the same name does not.
+        assert!(!applies_with(used("cargo", "gate-less")));
     }
 
     #[test]
@@ -5642,7 +5700,7 @@ mod tests {
             make_plugin_with_predicate("beta", "bar"),
         ];
         let mut warnings = vec![];
-        let registry = build_custom_predicate_registry(&plugins, &mut warnings);
+        let registry = build_custom_predicate_registry(&plugins, &mut warnings, |_| false);
         assert!(warnings.is_empty());
         assert_eq!(registry.len(), 2);
         assert!(registry.contains_key("foo"));
@@ -5656,7 +5714,7 @@ mod tests {
             make_plugin_with_predicate("beta", "shared"),
         ];
         let mut warnings = vec![];
-        let registry = build_custom_predicate_registry(&plugins, &mut warnings);
+        let registry = build_custom_predicate_registry(&plugins, &mut warnings, |_| false);
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].message.contains("shared"));
         assert!(warnings[0].message.contains("alpha"));
@@ -5675,7 +5733,7 @@ mod tests {
             make_plugin_with_predicate("gamma", "shared"),
         ];
         let mut warnings = vec![];
-        let registry = build_custom_predicate_registry(&plugins, &mut warnings);
+        let registry = build_custom_predicate_registry(&plugins, &mut warnings, |_| false);
         // Warning is emitted only on the second occurrence (alpha vs beta);
         // the third (gamma) sees the name in the collision set and skips.
         assert_eq!(warnings.len(), 1);
