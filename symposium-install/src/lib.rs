@@ -46,9 +46,10 @@ impl InstallContext {
         }
     }
 
-    /// Run installers and the git probe in the caller's process group, so
-    /// Ctrl-C and terminal prompts reach them. Dropping an acquisition then
-    /// stops only the command itself, not what it started.
+    /// Run installers in the caller's process group, so Ctrl-C and terminal
+    /// prompts reach them. Dropping an acquisition then stops only the command
+    /// itself, not what it started. The git probe never prompts and always
+    /// runs apart.
     pub fn in_foreground(mut self) -> Self {
         self.foreground = true;
         self
@@ -734,18 +735,13 @@ fn single_cached_binary(bin_dir: &Path) -> Option<String> {
 }
 
 /// Resolve the remote default-branch (`HEAD`) commit of a git URL via `git
-/// ls-remote` — cheap, no clone. `None` on any failure, leaving the caller to
-/// fall back to a force reinstall.
+/// ls-remote`: cheap, no clone. `None` on any failure, leaving the caller to
+/// keep what it has.
 async fn remote_git_head_sha(ctx: &InstallContext, url: &str) -> Option<String> {
-    let mut command = std::process::Command::new("git");
-    command
-        .args(["ls-remote", url, "HEAD"])
-        .env("GIT_TERMINAL_PROMPT", "0");
-    let output = run(ctx, command).await.ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_ls_remote_sha(&String::from_utf8_lossy(&output.stdout))
+    git::remote_head(ctx, url)
+        .await
+        .inspect_err(|error| tracing::debug!(%error, "could not read the remote HEAD"))
+        .ok()
 }
 
 /// Parse the commit SHA from `git ls-remote <url> HEAD` output, whose first
@@ -964,6 +960,7 @@ mod tests {
     use super::*;
 
     mod cache_replacement;
+    mod git_probe;
 
     #[test]
     fn parse_ls_remote_typical() {

@@ -779,6 +779,7 @@ async fn prewarm_hook_sources(sym: &Symposium, deps: &Arc<Workspace>) {
     )
     .await;
 
+    let mut refreshed = std::collections::HashSet::new();
     for parsed in &plugins {
         if !parsed.applies(&mut ctx) {
             continue;
@@ -795,9 +796,20 @@ async fn prewarm_hook_sources(sym: &Symposium, deps: &Arc<Workspace>) {
                 }
             };
             for req in &resolved.requirements {
+                if !refreshed.insert((&parsed.canonical, req.name.clone(), None)) {
+                    continue;
+                }
                 if let Err(e) = refresh_installation_if_present(sym, req, None).await {
                     tracing::debug!(name = %req.name, error = %e, "prewarm: requirement refresh failed");
                 }
+            }
+            let command = (
+                &parsed.canonical,
+                resolved.command.name.clone(),
+                resolved.hook_executable.clone(),
+            );
+            if !refreshed.insert(command) {
+                continue;
             }
             if let Err(e) = refresh_installation_if_present(
                 sym,

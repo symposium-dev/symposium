@@ -191,6 +191,8 @@ git = "https://github.com/example/tool"
 executable = "tool"   # required for git sources (crates.io is not consulted)
 ```
 
+When an agent session starts, Symposium asks the repository for the commit its default branch points at, with your own `git` (`git ls-remote`), and reinstalls when it moved. Like the [automatic refresh of a git registry](./configuration.md#git-registries), that check never asks anything and gives up after a few seconds, so it needs credentials that work without a prompt; when it fails, the installed binary keeps being used.
+
 To install into the user's global cargo location (`~/.cargo/bin`) instead of a symposium-managed cache, set `global = true`. No `--root` is passed; `$PATH` is not augmented (the binary is expected to already be on `$PATH`). This can be useful if you are using scripts which require globally-installed programs, or if you want to use tools separately in a CLI. A `global = true` installation must set `executable`.
 
 ```toml
