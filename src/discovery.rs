@@ -122,6 +122,7 @@ pub struct Discovery {
     /// Revoked by the audits list. Never loaded, whatever else
     /// says it may be, and never offered for consent.
     pub revoked: Vec<DiscoveredPlugin>,
+    pub incomplete: bool,
 }
 
 impl Discovery {
@@ -167,7 +168,17 @@ pub async fn discover(
     // are embedded in dependencies and run only with consent. Classify
     // each against the `[plugins]` config.
     for inst in pms.instances().filter(|i| !i.trusted) {
-        for plugin in inst.active_plugins(dep_ids).await {
+        let plugins = match inst.try_active_plugins(dep_ids).await {
+            Ok(listing) => {
+                discovery.incomplete |= !listing.errors.is_empty();
+                listing.plugins
+            }
+            Err(_) => {
+                discovery.incomplete = true;
+                Vec::new()
+            }
+        };
+        for plugin in plugins {
             let name = plugin.canonical.name.clone();
             let description = Some(match plugin.format() {
                 Some(_) => format!(
@@ -367,10 +378,18 @@ pub async fn discover_for(sym: &Symposium, ws: &Arc<Workspace>) -> Discovery {
 /// name — what a consent prompt would ask about, and what the
 /// non-interactive hint names, each with its audit answer.
 pub async fn pending_candidates(sym: &Symposium, deps: &Arc<Workspace>) -> Vec<DiscoveredPlugin> {
-    let mut candidates = discover_for(sym, deps).await.candidates;
+    pending_offers(sym, deps).await.0
+}
+
+pub async fn pending_offers(
+    sym: &Symposium,
+    deps: &Arc<Workspace>,
+) -> (Vec<DiscoveredPlugin>, bool) {
+    let discovery = discover_for(sym, deps).await;
+    let mut candidates = discovery.candidates;
     candidates.sort_by(|a, b| a.id.name.cmp(&b.id.name));
     candidates.dedup_by(|a, b| a.id.name == b.id.name);
-    candidates
+    (candidates, !discovery.incomplete)
 }
 
 /// Record consent decisions: approvals into `[plugins] auto-enable`,
