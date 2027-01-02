@@ -156,12 +156,14 @@ impl AuditIndex {
         }
     }
 
-    /// The configured list: the builtin `symposium-audits` list's cache, or
-    /// no list while it is off.
+    /// The configured list: the builtin `symposium-audits` list's cache, held
+    /// for reading, or no list while it is off.
     pub fn configured(sym: &Symposium) -> Self {
-        Self {
-            dir: sym.audits_dir(),
+        let dir = sym.audits_dir();
+        if let Some(dir) = &dir {
+            symposium_install::git::hold(dir);
         }
+        Self { dir }
     }
 
     /// Whether there is a list to read: it is on and its `audits/` directory
@@ -348,7 +350,7 @@ pub async fn refresh_audits(sym: &Symposium, update: UpdateLevel) -> Result<bool
     }
     let fetched =
         symposium_install::git::GitCacheManager::new(&sym.install_context(), REGISTRY_CACHE_SUBDIR)
-            .fetch_url(BUILTIN_AUDITS_URL, update)
+            .fetch_registry_url(BUILTIN_AUDITS_URL, update)
             .await;
     match fetched {
         Ok(_) => {

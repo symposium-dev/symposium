@@ -198,6 +198,7 @@ pub(crate) fn skills_on_disk(sym: &Symposium, plugins: &[Plugin]) -> Vec<(String
                 PluginSource::Git(url) => git_cache.cache_path_for_url(url),
             };
             let Some(dir) = dir else { continue };
+            symposium_install::git::hold(&dir);
             for skill in discover_skills(&dir, group.workspace_member, &group.predicates)
                 .into_iter()
                 .flatten()
@@ -372,6 +373,7 @@ async fn fetch_git_skill_source(
             return None;
         }
     };
+    symposium_install::git::hold(&cache_dir);
     let Some(meta) = cache_mgr.read_meta_for(&cache_dir) else {
         tracing::warn!(
             git = %git_url,
