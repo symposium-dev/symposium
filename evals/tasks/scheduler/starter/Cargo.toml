@@ -1,0 +1,10 @@
+[package]
+name = "schedule"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
