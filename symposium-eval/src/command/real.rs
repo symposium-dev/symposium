@@ -61,9 +61,12 @@ impl Scenario {
     }
 
     fn run(&self) {
+        // Answer the credential check locally; the stand-in's key is not real.
+        let url = super::credential_server("200 OK", &["x-api-key: sk-test"]);
         run(&self.request, &self.checkout, |name| match name {
             "PATH" => Some(self.path.clone()),
             "ANTHROPIC_API_KEY" => Some(OsString::from("sk-test")),
+            "SYMPOSIUM_EVAL_TEST_API_URL" => Some(url.clone().into()),
             _ => None,
         })
         .unwrap();

@@ -32,6 +32,10 @@ impl ApiKey {
     pub(crate) fn name(&self) -> &'static str {
         self.name
     }
+
+    pub(crate) fn value(&self) -> &OsString {
+        &self.value
+    }
 }
 
 /// Never prints the key, so it cannot reach a log or a result.

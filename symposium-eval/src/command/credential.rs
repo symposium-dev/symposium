@@ -3,6 +3,8 @@
 
 use std::ffi::OsString;
 
+use anyhow::Context;
+
 use thiserror::Error;
 
 use crate::run::ApiKey;
@@ -30,6 +32,44 @@ pub(crate) fn claude(var: impl Fn(&str) -> Option<OsString>) -> Result<ApiKey, C
         (Some((name, value)), None) => Ok(ApiKey::new(name, value)),
         (None, _) => Err(CredentialError::Missing),
         (Some(_), Some(_)) => Err(CredentialError::Ambiguous),
+    }
+}
+
+pub(crate) fn preflight(
+    key: &ApiKey,
+    var: &impl Fn(&str) -> Option<OsString>,
+) -> anyhow::Result<()> {
+    let name = key.name();
+    let node = super::host::require(&var("PATH").context("PATH is not set")?, "node")?;
+    let url = format!("https://{}/v1/models", super::CLAUDE_API_HOST);
+    #[cfg(test)]
+    let url = var("SYMPOSIUM_EVAL_TEST_API_URL")
+        .map_or(url.clone(), |url| url.to_string_lossy().into_owned());
+    // The eval runner already requires Node. Pass the credential through the environment
+    // so it does not appear in the process list.
+    let output = std::process::Command::new(node)
+        .args([
+            "-e",
+            r"const [name, url] = process.argv.slice(1), value = process.env[name];
+const headers = {'anthropic-version': '2023-06-01'};
+if (name === 'ANTHROPIC_API_KEY') headers['x-api-key'] = value;
+else Object.assign(headers, {authorization: 'Bearer ' + value, 'anthropic-beta': 'oauth-2025-04-20'});
+fetch(url, {headers, redirect: 'error', signal: AbortSignal.timeout(15000)})
+  .then(r => process.stdout.write(String(r.status)))
+  .catch(() => process.exit(1));",
+        ])
+        .args([name, url.as_str()])
+        .env(name, key.value())
+        .output()
+        .context("cannot run node to check the credential")?;
+    let status = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success() {
+        anyhow::bail!("could not verify {name}: cannot reach the Anthropic API");
+    }
+    match status.as_ref() {
+        "200" => Ok(()),
+        "401" => anyhow::bail!("{name} is invalid or expired; set a valid credential"),
+        _ => anyhow::bail!("could not verify {name}: the API returned HTTP {status}"),
     }
 }
 
