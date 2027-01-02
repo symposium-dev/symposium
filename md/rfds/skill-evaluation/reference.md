@@ -194,7 +194,7 @@ Every step has a deadline. A failure is either the submission's or the runner's:
 
 ## Expectations
 
-An expectation is the task author's assertion, in `[expected]`. The runner decides each one from what it observed, as `pass`, `fail`, or `inconclusive`. Inconclusive means the evidence cannot decide, and it is never silently turned into a pass or a fail. Expectations apply to the Symposium configuration only.
+An expectation is the task author's assertion, in `[expected]`. Claim findings call the three answers `satisfied`, `contradicted`, and `unknown`; the outcome boundary maps them directly to `pass`, `fail`, and `inconclusive`. Inconclusive means the evidence cannot decide, and it is never silently turned into a pass or a fail. Expectations apply to the Symposium configuration only.
 
 ### Skills installed
 
@@ -300,7 +300,7 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 
 ```json
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "task": { "name": "store-durability", "kind": "capability", "content_hash": "<sha256 of the batch's inputs/, encoded as in Preparing a trial>" },
   "client": { "name": "claude", "version": "<version>" },
   "model": { "name": "<model as requested>", "settings": {}, "reported": "<model the client says it ran>" },
@@ -343,11 +343,30 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
       "fixture-store": {
         "installed": { "verdict": "pass", "evidence": "matching", "evidence_verdict": "pass", "concerns": [] },
         "used": {
-          "verdict": "pass",
-          "finding": "loaded",
-          "sources": [
-            { "kind": "attempt", "call_line": 17, "result_line": 18 }
-          ]
+          "status": "satisfied",
+          "ruleset_version": 1,
+          "proof": {
+            "status": "satisfied",
+            "kind": "rule",
+            "rule": "successful_load_satisfies_use",
+            "premises": [
+              {
+                "status": "satisfied",
+                "kind": "load_finding",
+                "finding": "loaded",
+                "premises": [
+                  {
+                    "kind": "evidence",
+                    "source": {
+                      "kind": "attempt",
+                      "call_line": 17,
+                      "result_line": 18
+                    }
+                  }
+                ]
+              }
+            ]
+          }
         }
       }
     },
@@ -360,7 +379,7 @@ A trial's `result.json`. `schema_version` changes only when a field is removed o
 }
 ```
 
-`session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. The expectation's `sources` then show the exact attempt, terminal line, or gaps from which its finding was derived.
+`session.skill_loads` is the adapter's observation, before an expectation interprets it. A complete record names the terminal line that closes the search. An incomplete record instead contains `gaps`, each with a stable reason such as `transcript_damaged`, `session_end_missing`, `unattributed_attempt`, or `unreadable_attempt`, plus a line when one is known. Attempts and gaps remain in the session record even when another attempt settles the finding. A skill-use expectation's proof then retains the rule, derived load finding, and exact attempt, terminal line, or gaps behind that finding. Only derivation steps have statuses; evidence is a known, status-free leaf, even when it explains why a step's result is unknown. An `attempted` finding cites both the failed attempt and the terminal line, because the latter proves that no later successful load was hidden.
 
 The batch's `benchmark.json`:
 

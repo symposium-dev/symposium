@@ -3,7 +3,7 @@ source: symposium-eval/src/result/tests/mod.rs
 expression: "result_of(Configuration::Symposium, reached)"
 ---
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "task": {
     "name": "formatting",
     "kind": "regression",
